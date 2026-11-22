@@ -42,6 +42,18 @@ pub(super) fn optimizer() -> Option<&'static Path> {
 
 /// Otimiza (em várias threads) cada `.spv` do bundle. Um módulo que o otimizador recusa, ou que não valida depois (quando o
 /// `spirv-validator` existe), fica como estava.
+/// O programa filho que se derruba não gera relatório de travamento (o sistema mostraria um aviso a cada módulo, e aqui a falha é esperada e tratada):
+/// o limite de arquivos de núcleo vale 0 só para ele.
+fn quiet_crashes(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: só uma chamada de sistema (`setrlimit`) entre o `fork` e o `exec`, sem alocar nem travar nada.
+    unsafe {
+        command.pre_exec(|| {
+            rustix::process::setrlimit(rustix::process::Resource::Core, rustix::process::Rlimit { current: Some(0), maximum: Some(0) }).map_err(std::io::Error::from)
+        });
+    }
+}
+
 pub(super) fn optimize_bundle(dir: &Path, tool: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "spv")).collect();
@@ -59,7 +71,15 @@ pub(super) fn optimize_bundle(dir: &Path, tool: &Path) {
                     // calculado em tempo de execução: o `spirv-opt` o troca por `ConstOffset`, o único que o Vulkan 1.0 aceita em amostragem
                     // (o gerador do ReShade emite `Offset`, que o driver pode executar de qualquer jeito: um Xid 69 da NVIDIA no
                     // ExposureFusion do iMMERSE). `--skip-validation`: a entrada ainda é a inválida; a saída é validada abaixo.
-                    let optimized = Command::new(tool).arg("--skip-validation").arg("--loop-unroll").arg("-O").arg("--target-env=vulkan1.0").arg(file).arg("-o").arg(&out).output().is_ok_and(|o| o.status.success());
+                    // O `spirv-opt` 2026.2 (Fedora 45) derruba-se com `-O` em alguns módulos (Deband, crt-royale): se o otimizador completo falha, tenta só o
+                    // `--loop-unroll` (o que importa para o `ConstOffset`) em vez de largar o módulo sem nada.
+                    let run = |extra: &[&str]| {
+                        let mut command = Command::new(tool);
+                        command.arg("--skip-validation").arg("--loop-unroll").args(extra).arg("--target-env=vulkan1.0").arg(file).arg("-o").arg(&out);
+                        quiet_crashes(&mut command);
+                        command.output().is_ok_and(|o| o.status.success())
+                    };
+                    let optimized = run(&["-O"]) || run(&[]);
                     let valid = optimized && (!validator || Command::new("spirv-val").arg("--target-env").arg("vulkan1.0").arg(&out).output().is_ok_and(|o| o.status.success()));
                     if valid {
                         let _ = std::fs::rename(&out, file);
