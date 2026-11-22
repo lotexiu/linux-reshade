@@ -63,6 +63,14 @@ pub fn run(state: &ipc::Writer) -> Result<(), Error> {
         ipc::daemon_lock::publish(&lock, &stamp);
     }
     let _lock = lock;
+    // As cópias da layer que os apps Flatpak usam ficam em dia com a layer atual (em segundo plano: o `flatpak` leva alguns segundos).
+    std::thread::spawn(|| {
+        if control_core::flatpak::available() {
+            for version in control_core::flatpak::refresh_stale_extensions() {
+                control_core::logln!("{}", fmt("the layer of the Flatpak runtime {} was brought up to date", &[&version]));
+            }
+        }
+    });
     let config = config::Config::load();
     let techs = config.presets_dir.as_deref().map(control_core::tech_keys::scan).unwrap_or_default();
     // A troca de tecla no painel vale na hora: o daemon reinicia a si mesmo ao ver o `config.ini` mudar.

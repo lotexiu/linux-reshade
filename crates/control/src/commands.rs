@@ -155,6 +155,11 @@ pub fn run(command: Command, state: &ipc::Writer) -> ExitCode {
                     eprintln!("lrctl: aviso: {e}");
                 }
                 println!("{}", fmt("layer installed: {}\nmanifest: {}", &[&lib.display(), &control_core::install::manifest_path().display()]));
+                if control_core::flatpak::available() {
+                    for version in control_core::flatpak::refresh_stale_extensions() {
+                        println!("{}", fmt("the layer of the Flatpak runtime {} was brought up to date", &[&version]));
+                    }
+                }
                 ExitCode::SUCCESS
             }
             Err(e) => fail(e),

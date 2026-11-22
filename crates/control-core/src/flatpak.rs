@@ -259,6 +259,27 @@ pub fn ensure_extension(version: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Põe em dia as extensões da layer que já estão instaladas para o Flatpak: cada app Flatpak usa uma CÓPIA da biblioteca da layer, e sem isto a cópia
+/// ficava com a versão de quando o app foi ligado (o Roblox/Sober rodou semanas com uma layer velha, sem as estatísticas de FPS do contador).
+/// Devolve as versões do runtime que foram refeitas.
+pub fn refresh_stale_extensions() -> Vec<String> {
+    let Ok(lib) = layer_library() else { return Vec::new() };
+    let stamp = lib_stamp(&lib);
+    let Ok(entries) = std::fs::read_dir(work_dir()) else { return Vec::new() };
+    let mut redone = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(version) = name.strip_prefix("ext-").and_then(|n| n.strip_suffix(".stamp")) else { continue };
+        if std::fs::read_to_string(entry.path()).is_ok_and(|s| s == stamp) {
+            continue;
+        }
+        if ensure_extension(version).is_ok() {
+            redone.push(version.to_string());
+        }
+    }
+    redone
+}
+
 fn override_with(app: Option<&str>, flags: &[String]) -> Result<(), String> {
     let mut args: Vec<&str> = vec!["override", "--user"];
     args.extend(flags.iter().map(String::as_str));
