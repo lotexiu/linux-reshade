@@ -39,6 +39,8 @@ struct FrameWindow {
     total_ms: f32,
     stats: [f32; 4],
     since: u32,
+    /// Quando as estatísticas foram ao log pela última vez (a cada 5 s, para conferir o que a layer entrega ao contador de FPS).
+    logged: Option<Instant>,
 }
 
 /// Quantos segundos de quadros entram nas estatísticas, e de quantos em quantos quadros elas são refeitas (ordenar a janela a todo present

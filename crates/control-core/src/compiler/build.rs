@@ -114,6 +114,9 @@ impl Compiler {
         if self.is_current(&key, width, height) {
             return Ok(Ensured::Cached(dir));
         }
+        // Compilar de verdade (quem pediu não importa: o vigia do daemon, o painel ao editar uma definição, a análise): o jogo mostra o ícone de
+        // "processando" enquanto o marcador existe. Antes só o vigia marcava, e o painel costuma compilar primeiro, então o ícone nunca aparecia.
+        let _busy = ipc::busy_guard();
         std::fs::create_dir_all(&self.cache).map_err(|e| CompileError::Io(format!("{}: {e}", self.cache.display())))?;
         // O bundle é montado numa pasta de trabalho e só entra no lugar pronto (já otimizado, com as imagens): o compilador grava
         // primeiro o SPIR-V que o Vulkan não perdoa, e uma layer que carregasse o bundle nessa hora (um jogo abrindo enquanto o
