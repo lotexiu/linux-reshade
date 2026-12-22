@@ -45,7 +45,7 @@ pub use markers::*;
 
 const MAGIC: u32 = 0x4C52_5348; // "LRSH"
 
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 /// Etiqueta do bloco de seleção (o bloco de parâmetros usa o `bundle_id` do efeito).
 const SELECTION_TAG: u64 = 1;
@@ -213,6 +213,10 @@ impl Writer {
         let map = Mapping::new(&file, true)?;
         let state = map.state();
         if fresh || state.magic.load(Ordering::Acquire) != MAGIC {
+            // Layout novo ou arquivo estranho: os blocos voltam ao nunca publicado, para conteúdo
+            // velho/corrompido não voltar a valer com o cabeçalho novo.
+            map.params().reset();
+            map.selection().reset();
             state.version.store(VERSION, Ordering::Relaxed);
             state.flags.store(0, Ordering::Relaxed);
             state.magic.store(MAGIC, Ordering::Release);

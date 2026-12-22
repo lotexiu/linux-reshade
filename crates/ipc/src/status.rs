@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAGIC: u32 = 0x4C52_5354; // "LRST"
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 /// Etiqueta do bloco de texto (só há um por arquivo).
 const TAG: u64 = 1;
 /// Tamanho máximo do texto de status.
