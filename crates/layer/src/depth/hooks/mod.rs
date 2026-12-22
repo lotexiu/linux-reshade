@@ -45,22 +45,26 @@ pub(super) fn observe(data: &DeviceData, hook: &str, work: impl FnOnce()) {
 }
 
 fn data_of(raw: u64) -> Option<DeviceRef> {
-    // SAFETY: `raw` é um handle despachável entregue pelo loader.
-    let key = unsafe { dispatch_key(raw) };
-    let generation = crate::state::DEVICES_GENERATION.load(Ordering::Acquire);
-    LAST_DEVICE.with(|cell| {
-        let mut cache = cell.borrow_mut();
-        if let Some((k, g, data)) = cache.as_ref()
-            && *k == key
-            && *g == generation
-        {
-            return Some(DeviceRef(Arc::as_ptr(data)));
-        }
-        let data = DEVICES.get(key)?;
-        let reference = DeviceRef(Arc::as_ptr(&data));
-        *cache = Some((key, generation, data));
-        Some(reference)
-    })
+    // Guardado também: sem o dado não há tabela do próximo elo para repassar, então um pânico
+    // aqui degrada para "sem dado" (o gancho volta sem repassar) em vez de abortar o jogo.
+    guarded(|| {
+        // SAFETY: `raw` é um handle despachável entregue pelo loader.
+        let key = unsafe { dispatch_key(raw) };
+        let generation = crate::state::DEVICES_GENERATION.load(Ordering::Acquire);
+        LAST_DEVICE.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            if let Some((k, g, data)) = cache.as_ref()
+                && *k == key
+                && *g == generation
+            {
+                return Some(DeviceRef(Arc::as_ptr(data)));
+            }
+            let data = DEVICES.get(key)?;
+            let reference = DeviceRef(Arc::as_ptr(&data));
+            *cache = Some((key, generation, data));
+            Some(reference)
+        })
+    }).unwrap_or(None)
 }
 
 /// O gancho de um comando de profundidade, pelo nome (e pelos apelidos de extensão).
