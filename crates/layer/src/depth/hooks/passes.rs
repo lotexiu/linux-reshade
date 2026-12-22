@@ -179,6 +179,7 @@ pub(super) unsafe extern "system" fn cmd_begin_rendering(cmd: vk::CommandBuffer,
         };
         let Some(next) = data.depth.next.cmd_begin_rendering else { return };
         // O que o passe novo vai passar adiante (corrigido, se for o caso: ver `fixed` abaixo).
+        let mut fixed_colors: Vec<vk::RenderingAttachmentInfo<'_>> = Vec::new();
         let mut fixed: Option<(vk::RenderingAttachmentInfo<'_>, Option<vk::RenderingAttachmentInfo<'_>>)> = None;
         let mut fixed_info;
         let mut p_info = p_info;
@@ -199,27 +200,60 @@ pub(super) unsafe extern "system" fn cmd_begin_rendering(cmd: vk::CommandBuffer,
                 let a = &*info.p_depth_attachment;
                 let image = data.depth.views.lock().unwrap().get(&a.image_view.as_raw()).copied();
                 if let Some(image) = image {
-                    // Partir este passe numa limpeza (ver `split_rendering`) fecha a primeira metade com o `storeOp` do jogo: com
-                    // `DONT_CARE` a profundidade (e o estêncil) ficaria indefinida e a segunda metade a leria com `LOAD`. Na imagem observada,
-                    // o passe passa a guardar (o que a maioria dos drivers já faz de qualquer forma).
-                    if data.depth.split_on() && image == data.depth.watched_image.load(Ordering::Relaxed) {
-                        let keeps = |op: vk::AttachmentStoreOp| !matches!(op, vk::AttachmentStoreOp::DONT_CARE | vk::AttachmentStoreOp::NONE);
+                    // Partir este passe numa limpeza (ver `split_rendering`) fecha a primeira metade com o `storeOp` do
+                    // jogo e reabre a segunda com `LOAD` em todos os anexos: com `DONT_CARE`/`NONE` o conteúdo (cor,
+                    // profundidade e estêncil) ficaria indefinido e a segunda metade leria lixo. No passe da imagem
+                    // observada, quando a partição pode acontecer, todos os anexos passam a guardar. O custo, em GPU de
+                    // tile, é escrever e reler os anexos de cor no meio do passe (e guardá-los no fim); em GPU de
+                    // desktop o conteúdo já mora na memória e o custo é pequeno. Só vale a pena onde a partição é
+                    // alcançável: com profundidade MSAA a regra da limpeza não parte o passe (a foto é o resolve depois
+                    // dos passes), então a cor MSAA — a mais cara de guardar — não é forçada. Se o passe não pode ser
+                    // partido por outro motivo (`pNext`, anexo transitório, suspender/retomar: ver `split_blocked`),
+                    // forçar não adianta e nada muda. `lrctl depth policy split=off` desliga a partição e o custo.
+                    let may_split = image == data.depth.watched_image.load(Ordering::Relaxed)
+                        && data.depth.snapshot_on()
+                        && (data.depth.split_on() || data.depth.pick.lock().unwrap().clear.is_some());
+                    if may_split && rendering_blocked(&data, info).is_none_or(|reason| reason == STORE_BLOCKED) {
+                        let single_sample = data.depth.images.lock().unwrap().get(&image).is_some_and(|i| i.samples <= 1);
+                        let keeps = |a: &vk::RenderingAttachmentInfo<'_>| a.image_view.as_raw() == 0 || a.store_op == vk::AttachmentStoreOp::STORE;
                         let stencil_a = (!info.p_stencil_attachment.is_null()).then(|| *info.p_stencil_attachment);
-                        if !keeps(a.store_op) || stencil_a.is_some_and(|s| !keeps(s.store_op)) {
+                        if single_sample && !info.p_color_attachments.is_null() {
+                            let colors = std::slice::from_raw_parts(info.p_color_attachments, info.color_attachment_count as usize);
+                            if colors.iter().any(|c| !keeps(c)) {
+                                fixed_colors = colors
+                                    .iter()
+                                    .map(|c| {
+                                        let mut c = *c;
+                                        if c.image_view.as_raw() != 0 {
+                                            c.store_op = vk::AttachmentStoreOp::STORE;
+                                        }
+                                        c
+                                    })
+                                    .collect();
+                            }
+                        }
+                        if !keeps(a) || stencil_a.is_some_and(|s| !keeps(&s)) {
                             let mut d = *a;
                             d.store_op = vk::AttachmentStoreOp::STORE;
                             let s = stencil_a.map(|mut s| {
-                                s.store_op = vk::AttachmentStoreOp::STORE;
+                                if s.image_view.as_raw() != 0 {
+                                    s.store_op = vk::AttachmentStoreOp::STORE;
+                                }
                                 s
                             });
                             fixed = Some((d, s));
                         }
                     }
-                    if let Some((d, s)) = &fixed {
+                    if fixed.is_some() || !fixed_colors.is_empty() {
                         fixed_info = *info;
-                        fixed_info.p_depth_attachment = d;
-                        if let Some(s) = s {
-                            fixed_info.p_stencil_attachment = s;
+                        if !fixed_colors.is_empty() {
+                            fixed_info.p_color_attachments = fixed_colors.as_ptr();
+                        }
+                        if let Some((d, s)) = &fixed {
+                            fixed_info.p_depth_attachment = d;
+                            if let Some(s) = s {
+                                fixed_info.p_stencil_attachment = s;
+                            }
                         }
                         p_info = &fixed_info;
                     }

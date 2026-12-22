@@ -54,6 +54,14 @@ pub(super) unsafe extern "system" fn create_image(
                 data.depth.images.lock().unwrap().remove(&(*p_image).as_raw());
                 data.depth.image_layouts.lock().unwrap().remove(&(*p_image).as_raw());
             }
+            // Anexo transitório não pode ser partido numa limpeza (o conteúdo morre no fim do passe): anota a imagem
+            // para reconhecer as views dela depois. Handle reusado troca de lado conforme o uso novo.
+            let mut transient = data.depth.transient_images.lock().unwrap();
+            if c.usage.contains(vk::ImageUsageFlags::TRANSIENT_ATTACHMENT) {
+                transient.insert((*p_image).as_raw());
+            } else {
+                transient.remove(&(*p_image).as_raw());
+            }
         }
         if result == vk::Result::SUCCESS && is_depth {
             let info = ImageInfo {
@@ -130,6 +138,16 @@ pub(super) unsafe extern "system" fn create_image_view(
         if result == vk::Result::SUCCESS {
             let image = (*p_create_info).image.as_raw();
             let view = (*p_view).as_raw();
+            {
+                // Idem para a view: só interessa se ela é de uma imagem transitória (handle reusado troca de lado).
+                let transient_image = data.depth.transient_images.lock().unwrap().contains(&image);
+                let mut transient_views = data.depth.transient_views.lock().unwrap();
+                if transient_image {
+                    transient_views.insert((*p_view).as_raw());
+                } else {
+                    transient_views.remove(&(*p_view).as_raw());
+                }
+            }
             if data.depth.images.lock().unwrap().contains_key(&image) {
                 data.depth.views.lock().unwrap().insert(view, image);
             } else {

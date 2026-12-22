@@ -214,6 +214,9 @@ pub(crate) struct RenderingCopy {
     pub stencil: Option<vk::RenderingAttachmentInfo<'static>>,
     /// A imagem de profundidade do passe.
     pub image: u64,
+    /// Por que este passe não pode ser partido (`None` = pode): estrutura encadeada que a layer não sabe reconstruir,
+    /// anexo cujo conteúdo não sobrevive ao fim da primeira metade, e afins. Ver `split_blocked` em `hooks/clears.rs`.
+    pub blocked: Option<&'static str>,
 }
 
 /// A imagem própria da layer onde se guarda a cópia da profundidade de um passe.
@@ -242,6 +245,10 @@ pub struct Depth {
     pub(crate) images: Mutex<HashMap<u64, ImageInfo>>,
     /// view -> imagem (só views de imagens de profundidade).
     pub(crate) views: Mutex<HashMap<u64, u64>>,
+    /// Imagens e views transitórias (`TRANSIENT_ATTACHMENT`): o conteúdo não sobrevive ao fim do passe, então um passe
+    /// com um anexo desses não pode ser partido (nem adianta forçar `STORE`: a memória pode nem existir fora do tile).
+    pub(crate) transient_images: Mutex<std::collections::HashSet<u64>>,
+    pub(crate) transient_views: Mutex<std::collections::HashSet<u64>>,
     /// framebuffer -> views dos anexos (só os que têm alguma view de profundidade).
     pub(crate) framebuffers: Mutex<HashMap<u64, Vec<u64>>>,
     pub(crate) render_passes: Mutex<HashMap<u64, RenderPassInfo>>,
@@ -400,6 +407,8 @@ impl Depth {
             next,
             images: Mutex::new(HashMap::new()),
             views: Mutex::new(HashMap::new()),
+            transient_images: Mutex::new(std::collections::HashSet::new()),
+            transient_views: Mutex::new(std::collections::HashSet::new()),
             framebuffers: Mutex::new(HashMap::new()),
             render_passes: Mutex::new(HashMap::new()),
             pipelines: std::sync::RwLock::new(FastMap::default()),
@@ -500,6 +509,7 @@ impl Depth {
     /// `vkDestroyImageView`: sai dos mapas de profundidade e de tela, com os framebuffers que a citavam.
     pub(crate) fn forget_view(&self, view: u64) {
         self.views.lock().unwrap().remove(&view);
+        self.transient_views.lock().unwrap().remove(&view);
         self.framebuffers.lock().unwrap().retain(|_, views| !views.contains(&view));
         self.screen.forget_view(view);
     }
@@ -554,7 +564,19 @@ impl Depth {
     pub(crate) fn forget_image(&self, image: u64) -> bool {
         let tracked = self.images.lock().unwrap().remove(&image).is_some();
         self.image_layouts.lock().unwrap().remove(&image);
-        self.views.lock().unwrap().retain(|_, owner| *owner != image);
+        self.transient_images.lock().unwrap().remove(&image);
+        {
+            let mut views = self.views.lock().unwrap();
+            let mut transient_views = self.transient_views.lock().unwrap();
+            views.retain(|view, owner| {
+                if *owner == image {
+                    transient_views.remove(view);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
         self.screen.forget_image(image);
         // A cópia da hora dos efeitos não pode ler de uma imagem destruída (nem de um handle
         // reusado por outra imagem): `live`, a escolhida e a observada saem junto.
