@@ -167,20 +167,28 @@ unsafe fn depth_transition(device: &ash::Device, cb: vk::CommandBuffer, d: &Dept
         return;
     }
     let aspect = if d.stencil { vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL } else { vk::ImageAspectFlags::DEPTH };
+    // Entrando em leitura: quem escreveu foi o jogo (estágio desconhecido, ALL) e quem lê é shader
+    // (vértice/fragmento/compute — os bindings declaram os três). Saindo: o inverso, porque o próximo
+    // uso do jogo é desconhecido. Estreitar o lado do jogo seria sync intermitente.
+    let shader = vk::PipelineStageFlags::VERTEX_SHADER | vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::COMPUTE_SHADER;
+    let (src_stage, src_access, dst_stage, dst_access) = if new == vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL {
+        (vk::PipelineStageFlags::ALL_COMMANDS, vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE, shader, vk::AccessFlags::SHADER_READ)
+    } else {
+        (shader, vk::AccessFlags::SHADER_READ, vk::PipelineStageFlags::ALL_COMMANDS, vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
+    };
     let barrier = vk::ImageMemoryBarrier::default()
         .image(d.image)
         .old_layout(old)
         .new_layout(new)
-        .src_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
-        .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
+        .src_access_mask(src_access)
+        .dst_access_mask(dst_access)
         .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .subresource_range(vk::ImageSubresourceRange { aspect_mask: aspect, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1 });
     counts.barrier_calls += 1;
     counts.image_barriers += 1;
-    counts.global_barriers += 1;
     unsafe {
-        device.cmd_pipeline_barrier(cb, vk::PipelineStageFlags::ALL_COMMANDS, vk::PipelineStageFlags::ALL_COMMANDS, vk::DependencyFlags::empty(), &[], &[], &[barrier]);
+        device.cmd_pipeline_barrier(cb, src_stage, dst_stage, vk::DependencyFlags::empty(), &[], &[], &[barrier]);
     }
 }
 

@@ -96,7 +96,7 @@ fn a_depth_step_counts_its_layout_transitions() {
         let (counts, _) = counts_of(&gpu, &[step], FORMAT, Some(live));
         assert_eq!(counts.copies, 0, "{counts:?}");
         assert_eq!(counts.barrier_calls, 5, "{counts:?}"); // global + depth entra/sai + frame entra/sai
-        assert_eq!(counts.global_barriers, 3, "{counts:?}");
+        assert_eq!(counts.global_barriers, 1, "{counts:?}"); // só a global do efeito; as de depth estreitaram para shader
         // A foto da layer já está no layout de leitura: as transições de depth são do layout para ele mesmo.
         let foto = DepthInput { layout: vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL, ..live };
         let (counts, _) = counts_of(&gpu, &[step], FORMAT, Some(foto));
