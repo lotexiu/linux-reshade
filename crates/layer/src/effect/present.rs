@@ -49,7 +49,7 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
         if !enabled || fx.unusable.is_some() || index >= fx.images.len() {
             if !enabled && crate::stats::enabled() {
                 // Sem efeitos rodando, a medição da GPU de antes não vale mais.
-                crate::stats::set_gpu(Vec::new());
+                crate::stats::set_gpu(None, &[]);
             }
             return None;
         }
@@ -268,7 +268,7 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
             if let Some(timer) = built.gpu.as_mut() {
                 timer.collect(&data.device, index);
                 if data.presents.load(std::sync::atomic::Ordering::Relaxed) % 30 == 0 {
-                    crate::stats::set_gpu(timer.steps.clone());
+                    crate::stats::set_gpu(Some(timer.depth_us), &timer.steps);
                 }
             }
         }
@@ -292,31 +292,15 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
         built.chain.set_active_control(active_control().as_deref());
         built.chain.update_sources(index, &frame_info(now, previous, data.presents.load(std::sync::atomic::Ordering::Relaxed)));
 
-        let waits = std::slice::from_raw_parts(info.p_wait_semaphores, info.wait_semaphore_count as usize);
-        // ALL_COMMANDS: nada do efeito pode começar antes de o jogo terminar de desenhar o frame.
-        let stages = vec![vk::PipelineStageFlags::ALL_COMMANDS; waits.len()];
-        let mut command_buffers = built.chain.command_buffers(index);
-        let mut timed = false;
-        if measure && let Some(timer) = &built.gpu && timer.stamps.get(index).is_some_and(|c| c.len() == command_buffers.len() + 1) {
-            // Um carimbo antes do primeiro efeito e um depois de cada um.
-            let stamps = &timer.stamps[index];
-            let mut all = Vec::with_capacity(command_buffers.len() * 2 + 1);
-            all.push(stamps[0]);
-            for (i, cb) in command_buffers.iter().enumerate() {
-                all.push(*cb);
-                all.push(stamps[i + 1]);
-            }
-            command_buffers = all;
-            timed = true;
-        }
         // A profundidade que a cadeia lê é a foto: se nenhuma regra copiou neste quadro, copia agora (como o ReShade faz na hora dos
         // efeitos), com o layout de agora, no mesmo envio e antes dos efeitos.
+        let mut depth_copy = None;
         if let (Some(key), Some(snapshot)) = (built.depth_key, data.depth.snapshot_raw())
             && key.0 == snapshot
         {
             let family = data.queues.lock_recover().get(&queue.as_raw()).copied().unwrap_or(0);
             match crate::depth::copy_for_present(data, family, index) {
-                crate::depth::PresentCopy::Recorded(cb) => command_buffers.insert(0, cb),
+                crate::depth::PresentCopy::Recorded(cb) => depth_copy = Some(cb),
                 crate::depth::PresentCopy::NotNeeded => {}
                 crate::depth::PresentCopy::Unavailable => {
                     // Sem cópia nunca gravada a foto está sem layout: não dá para os efeitos a lerem. A fence já foi resetada: um lote
@@ -327,6 +311,29 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
                     }
                 }
             }
+        }
+
+        let waits = std::slice::from_raw_parts(info.p_wait_semaphores, info.wait_semaphore_count as usize);
+        // ALL_COMMANDS: nada do efeito pode começar antes de o jogo terminar de desenhar o frame.
+        let stages = vec![vk::PipelineStageFlags::ALL_COMMANDS; waits.len()];
+        let effects = built.chain.command_buffers(index);
+        let mut command_buffers = Vec::with_capacity(effects.len() * 2 + 3);
+        let mut timed = false;
+        if measure && let Some(timer) = &built.gpu && timer.stamps.get(index).is_some_and(|c| c.len() == effects.len() + 2) {
+            // Carimbos: antes da cópia de profundidade, depois dela (o intervalo dela é o primeiro) e
+            // depois de cada efeito. A soma dos intervalos fecha com o total da cadeia.
+            let stamps = &timer.stamps[index];
+            command_buffers.push(stamps[0]);
+            command_buffers.extend(depth_copy);
+            command_buffers.push(stamps[1]);
+            for (i, cb) in effects.iter().enumerate() {
+                command_buffers.push(*cb);
+                command_buffers.push(stamps[i + 2]);
+            }
+            timed = true;
+        } else {
+            command_buffers.extend(depth_copy);
+            command_buffers.extend(effects);
         }
         // Modo "ressinalizar": o envio dos efeitos espera os semáforos do jogo e os sinaliza DE NOVO, e o present segue esperando os mesmos
         // semáforos que o jogo entregou (a lista de espera do present não é trocada). O DXVK novo (3.x) usa `VK_EXT_swapchain_maintenance1`

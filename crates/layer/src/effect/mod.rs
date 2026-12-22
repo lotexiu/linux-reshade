@@ -111,6 +111,10 @@ struct GpuTimer {
     period: f32,
     /// O tempo suavizado de cada efeito, em microssegundos, e o nome dele.
     steps: Vec<(String, f32)>,
+    /// O tempo suavizado da cópia de profundidade do present (o intervalo antes da primeira etapa).
+    depth_us: f32,
+    /// Buffer de leitura dos carimbos, reutilizado: medir não aloca por quadro.
+    ticks: Vec<u64>,
 }
 
 /// De onde uma etapa tira os uniforms a cada frame.

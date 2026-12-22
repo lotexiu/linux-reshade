@@ -11,7 +11,9 @@ impl GpuTimer {
             return None;
         }
         let period = unsafe { instance.get_physical_device_properties(data.physical_device) }.limits.timestamp_period;
-        let boundaries = names.len() + 1;
+        // Um limite a mais que as etapas: o primeiro intervalo é a cópia de profundidade do present
+        // (antes ela entrava antes do primeiro carimbo e o custo dela sumia da medição).
+        let boundaries = names.len() + 2;
         let device = &data.device;
         unsafe {
             let pool = device.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count((images * boundaries) as u32), None).ok()?;
@@ -22,7 +24,7 @@ impl GpuTimer {
                     return None;
                 }
             };
-            let mut timer = Self { pool, command_pool, stamps: Vec::new(), written: vec![false; images], period, steps: names.into_iter().map(|n| (n, 0.0)).collect() };
+            let mut timer = Self { pool, command_pool, stamps: Vec::new(), written: vec![false; images], period, steps: names.into_iter().map(|n| (n, 0.0)).collect(), depth_us: 0.0, ticks: vec![0; boundaries] };
             for image in 0..images {
                 let cbs = device.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(command_pool).command_buffer_count(boundaries as u32)).ok();
                 let Some(cbs) = cbs else {
@@ -58,13 +60,13 @@ impl GpuTimer {
         if !self.written.get(image).copied().unwrap_or(false) {
             return;
         }
-        let boundaries = self.steps.len() + 1;
-        let mut ticks = vec![0u64; boundaries];
-        let read = unsafe { device.get_query_pool_results(self.pool, (image * boundaries) as u32, &mut ticks, vk::QueryResultFlags::TYPE_64) };
+        let boundaries = self.steps.len() + 2;
+        let read = unsafe { device.get_query_pool_results(self.pool, (image * boundaries) as u32, &mut self.ticks, vk::QueryResultFlags::TYPE_64) };
         if read.is_ok() {
+            let smooth = |old: f32, us: f32| if old == 0.0 { us } else { old * 0.9 + us * 0.1 };
+            self.depth_us = smooth(self.depth_us, interval_us(&self.ticks, 0, self.period));
             for (i, (_, smoothed)) in self.steps.iter_mut().enumerate() {
-                let us = ticks[i + 1].saturating_sub(ticks[i]) as f32 * self.period / 1000.0;
-                *smoothed = if *smoothed == 0.0 { us } else { *smoothed * 0.9 + us * 0.1 };
+                *smoothed = smooth(*smoothed, interval_us(&self.ticks, i + 1, self.period));
             }
         }
     }
@@ -75,5 +77,27 @@ impl GpuTimer {
             device.destroy_query_pool(self.pool, None);
         }
         self.stamps.clear();
+    }
+}
+
+/// Microssegundos do intervalo `i` (do carimbo `i` ao `i + 1`).
+fn interval_us(ticks: &[u64], i: usize, period_ns: f32) -> f32 {
+    ticks[i + 1].saturating_sub(ticks[i]) as f32 * period_ns / 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::interval_us;
+
+    /// A soma dos intervalos (cópia de profundidade + etapas) fecha com o total da cadeia
+    /// (último carimbo menos o primeiro): nenhum custo fica fora nem entra duas vezes.
+    #[test]
+    fn the_intervals_add_up_to_the_chain_total() {
+        let ticks = [100u64, 160, 460, 510, 1510];
+        let period = 2.0; // ns por tick
+        let parts: f32 = (0..ticks.len() - 1).map(|i| interval_us(&ticks, i, period)).sum();
+        let total = (ticks[ticks.len() - 1] - ticks[0]) as f32 * period / 1000.0;
+        assert!((parts - total).abs() < 0.001, "{parts} != {total}");
+        assert!((interval_us(&ticks, 0, period) - 0.12).abs() < 0.001, "o primeiro intervalo é a cópia de profundidade");
     }
 }
