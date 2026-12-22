@@ -202,8 +202,9 @@ pub unsafe extern "system" fn destroy_device(device: vk::Device, p_allocator: *c
             // Os efeitos dos swapchains que o jogo não destruiu ainda usam o dispositivo.
             crate::effect::wait_cleanups(std::time::Duration::from_secs(10));
             let _ = data.device.device_wait_idle();
-            for (_, mut fx) in data.swapchains.lock().unwrap().drain() {
-                fx.destroy(&data.device);
+            let drained: Vec<_> = data.swapchains.lock().unwrap().drain().collect();
+            for (_, fx) in drained {
+                fx.lock().unwrap().destroy(&data.device);
             }
             crate::effect::reap_semaphores(&data.device, true);
             crate::depth::destroy(&data);

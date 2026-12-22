@@ -233,8 +233,8 @@ pub struct SwapchainFx {
     last_present: Option<Instant>,
 }
 
-// SAFETY: contém handles do Vulkan (inteiros/ponteiros opacos) e é sempre acessado sob o `Mutex`
-// de `DeviceData::swapchains`.
+// SAFETY: contém handles do Vulkan (inteiros/ponteiros opacos) e é sempre acessado sob o mutex
+// próprio de cada swapchain (ver a ordem de locks em `DeviceData::swapchains`).
 
 unsafe impl Send for SwapchainFx {}
 

@@ -58,22 +58,48 @@ pub(super) unsafe fn reap_retired(data: &DeviceData) {
 /// # Safety
 /// `data.device` válido; nenhuma GPU executando a imagem antiga (quem chama espera o dispositivo ficar ocioso se for trocar).
 pub(super) unsafe fn ensure(data: &DeviceData, format: vk::Format, width: u32, height: u32, msaa: bool) -> Option<vk::Image> {
-    let mut slot = data.depth.snapshot.lock().unwrap();
-    if let Some(s) = slot.as_mut().filter(|s| s.format == format && s.width == width && s.height == height) {
-        // Para uma fonte MSAA a foto também precisa do passe de resolve.
-        if msaa && !unsafe { super::resolve::ensure_target(data, s) } {
-            return None;
-        }
-        return Some(s.image);
-    }
-    unsafe {
-        data.depth.snapshot_written.store(false, std::sync::atomic::Ordering::Relaxed);
-        if let Some(old) = slot.take() {
-            // Os efeitos construídos com a foto antiga têm uma view dela: saem antes (o `device_wait_idle` é deles). Command buffers
+    // O lock `snapshot` nunca é segurado ao avisar os efeitos: `on_depth_image_destroyed` pega o
+    // mutex de cada swapchain, e o present pega o do swapchain antes do `snapshot` — segurar os
+    // dois nesta ordem invertia a ordem de locks e dois presents podiam travar um no outro.
+    // Aqui a foto antiga sai do slot, o lock cai, e só então os efeitos são avisados. Se outro
+    // `ensure` instalar uma foto no meio, a nossa (nunca usada) é liberada e o laço confere a dele.
+    loop {
+        let old = {
+            let mut slot = data.depth.snapshot.lock().unwrap();
+            if let Some(s) = slot.as_mut().filter(|s| s.format == format && s.width == width && s.height == height) {
+                // Para uma fonte MSAA a foto também precisa do passe de resolve.
+                if msaa && !unsafe { super::resolve::ensure_target(data, s) } {
+                    return None;
+                }
+                return Some(s.image);
+            }
+            data.depth.snapshot_written.store(false, std::sync::atomic::Ordering::Relaxed);
+            slot.take()
+        };
+        if let Some(old) = old {
+            // Os efeitos construídos com a foto antiga têm uma view dela: saem antes. Command buffers
             // do jogo já gravados com a foto antiga ainda podem ir à fila: ela só é destruída bem depois (`retire`).
             crate::effect::on_depth_image_destroyed(data, old.image.as_raw());
             data.depth.retired.lock().unwrap().push((old, RETIRED_FRAMES));
         }
+        let Some(snapshot) = (unsafe { create(data, format, width, height, msaa) }) else {
+            return None;
+        };
+        let image = snapshot.image;
+        let mut slot = data.depth.snapshot.lock().unwrap();
+        if slot.is_none() {
+            *slot = Some(snapshot);
+            return Some(image);
+        }
+        drop(slot);
+        // Outro `ensure` chegou primeiro: a nossa foto nunca foi usada, pode sair já.
+        unsafe { free(&data.device, snapshot) };
+    }
+}
+
+/// Cria a imagem da foto (e o alvo do resolve MSAA, se pedido), sem nenhum lock da profundidade.
+unsafe fn create(data: &DeviceData, format: vk::Format, width: u32, height: u32, msaa: bool) -> Option<Snapshot> {
+    unsafe {
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
             .format(format)
@@ -104,8 +130,7 @@ pub(super) unsafe fn ensure(data: &DeviceData, format: vk::Format, width: u32, h
             free(&data.device, snapshot);
             return None;
         }
-        *slot = Some(snapshot);
-        Some(image)
+        Some(snapshot)
     }
 }
 
