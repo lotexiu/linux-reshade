@@ -15,6 +15,8 @@ use i18n::{fmt, tr};
 const MAGIC: &[u8; 4] = b"LRIM";
 /// Limite de uma imagem: 128 MiB de pixels (por exemplo 5000x6500), para um bundle corrompido não esgotar a memória.
 pub const MAX_IMAGE_BYTES: u64 = 128 << 20;
+/// Teto somado das imagens de um bundle: muitas texturas de arquivo não podem esgotar a memória.
+pub const MAX_TOTAL_IMAGE_BYTES: u64 = 256 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextureImage {
@@ -95,6 +97,7 @@ pub fn write(bundle_dir: &Path, index: usize, image: &TextureImage) -> std::io::
 /// sem arquivo é omitida (quem usa decide se isso é um erro). Confere que o tamanho bate com o declarado.
 pub fn load_all(dir: &Path, manifest: &Manifest) -> Result<Vec<(usize, TextureImage)>, Error> {
     let mut out = Vec::new();
+    let mut total: u64 = 0;
     for (index, texture) in manifest.textures.iter().enumerate() {
         if source_of(texture).is_none() {
             continue;
@@ -107,6 +110,10 @@ pub fn load_all(dir: &Path, manifest: &Manifest) -> Result<Vec<(usize, TextureIm
         };
         if len > MAX_IMAGE_BYTES {
             return Err(Error::Invalid(fmt("{} has {} bytes (maximum {})", &[&file.display(), &len, &MAX_IMAGE_BYTES])));
+        }
+        total += len;
+        if total > MAX_TOTAL_IMAGE_BYTES {
+            return Err(Error::Invalid(fmt("texture images total of {} bytes (maximum {})", &[&total, &MAX_TOTAL_IMAGE_BYTES])));
         }
         let bytes = {
             use std::io::Read;
