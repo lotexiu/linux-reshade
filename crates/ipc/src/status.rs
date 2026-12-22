@@ -181,7 +181,12 @@ pub struct PerfStats {
     /// Estimativa do que os ganchos de desenho (observação da profundidade) custam por quadro, nas threads do jogo.
     pub hooks_us: u32,
     /// Tempo da GPU com os efeitos, por quadro, e de cada etapa da cadeia (nome, microssegundos).
+    /// `gpu_us` é a soma da cópia de profundidade do present com as etapas (fecha com o total da cadeia).
     pub gpu_us: u32,
+    /// A cópia da profundidade feita na hora dos efeitos (no present), em microssegundos; `None` numa
+    /// layer antiga ou sem cadeia medida. Quando a foto sai no ponto de captura (limpeza/passe), essa
+    /// cópia roda dentro do command buffer do jogo e este intervalo fica ~0: o custo dela não está aqui.
+    pub gpu_depth_us: Option<u32>,
     pub gpu_steps: Vec<(String, u32)>,
 }
 
@@ -311,7 +316,8 @@ impl LayerStatus {
                 text.push_str(&format!("depthpass={}\t{}\t{}\t{}\t{}x{}\t{},{}\n", p.draws, p.indirect, one_line(&p.load, 12), one_line(&p.store, 12), p.area.0, p.area.1, p.area_offset.0, p.area_offset.1));
             }
             if let Some(p) = &self.perf {
-                text.push_str(&format!("perf={}\t{}\t{}\t{}\t{}\t{}\t{}\n", p.fps_centi, p.frame_us, p.layer_us, p.effects_us, p.depth_us, p.hooks_us, p.gpu_us));
+                let depth = p.gpu_depth_us.map_or_else(|| "-".to_string(), |v| v.to_string());
+                text.push_str(&format!("perf={}\t{}\t{}\t{}\t{}\t{}\t{}\t{depth}\n", p.fps_centi, p.frame_us, p.layer_us, p.effects_us, p.depth_us, p.hooks_us, p.gpu_us));
                 for (name, us) in p.gpu_steps.iter().take(MAX_TECHNIQUES) {
                     text.push_str(&format!("gpustep={}\t{us}\n", one_line(name, 60)));
                 }
@@ -414,9 +420,20 @@ impl LayerStatus {
                     }
                 }
                 "perf" => {
-                    let f: Vec<u32> = value.split('\t').filter_map(|v| v.parse().ok()).collect();
-                    if f.len() == 7 {
-                        status.perf = Some(PerfStats { fps_centi: f[0], frame_us: f[1], layer_us: f[2], effects_us: f[3], depth_us: f[4], hooks_us: f[5], gpu_us: f[6], gpu_steps: Vec::new() });
+                    let f: Vec<&str> = value.split('\t').collect();
+                    let n = |i: usize| f.get(i).and_then(|v| v.parse().ok());
+                    if f.len() >= 7 {
+                        status.perf = Some(PerfStats {
+                            fps_centi: n(0).unwrap_or(0),
+                            frame_us: n(1).unwrap_or(0),
+                            layer_us: n(2).unwrap_or(0),
+                            effects_us: n(3).unwrap_or(0),
+                            depth_us: n(4).unwrap_or(0),
+                            hooks_us: n(5).unwrap_or(0),
+                            gpu_us: n(6).unwrap_or(0),
+                            gpu_depth_us: n(7),
+                            gpu_steps: Vec::new(),
+                        });
                     }
                 }
                 "gpustep" => {

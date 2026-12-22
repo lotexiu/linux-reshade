@@ -678,3 +678,4 @@ no snapshot yet	sem foto ainda
 snapshot age {} frame(s)	idade da foto: {} quadro(s)
 Rule: {}; capture {}; margin {} draws; {}.	Regra: {}; captura {}; margem de {} desenhos; {}.
 usage: lrctl depth diag [--json]  (--layer <game> optional)	uso: lrctl depth diag [--json]  (--layer <jogo> opcional)
+    depth copy (at present): {}\n	    cópia da profundidade (no present): {}\n

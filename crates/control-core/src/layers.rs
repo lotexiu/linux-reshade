@@ -147,6 +147,9 @@ pub fn perf_text(p: &ipc::PerfStats) -> String {
         "  {} frames/s ({} per frame)\n  CPU, per frame: layer {} (effects {}, depth {}); draw hooks on the game threads ~{}\n  GPU of the effects: {}\n",
         &[&format!("{:.1}", f64::from(p.fps_centi) / 100.0), &ms(p.frame_us), &ms(p.layer_us), &ms(p.effects_us), &ms(p.depth_us), &ms(p.hooks_us), &ms(p.gpu_us)],
     );
+    if let Some(us) = p.gpu_depth_us {
+        text.push_str(&fmt("    depth copy (at present): {}\n", &[&ms(us)]));
+    }
     for (name, us) in &p.gpu_steps {
         text.push_str(&format!("    {name}: {}\n", ms(*us)));
     }
