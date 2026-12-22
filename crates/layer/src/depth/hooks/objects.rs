@@ -51,12 +51,12 @@ pub(super) unsafe extern "system" fn create_image(
             // Imagem nova (talvez num handle reusado): nenhuma resposta/registro da anterior vale.
             data.depth.screen.forget_image((*p_image).as_raw());
             if !is_depth {
-                data.depth.images.lock().unwrap().remove(&(*p_image).as_raw());
-                data.depth.image_layouts.lock().unwrap().remove(&(*p_image).as_raw());
+                data.depth.images.lock_recover().remove(&(*p_image).as_raw());
+                data.depth.image_layouts.lock_recover().remove(&(*p_image).as_raw());
             }
             // Anexo transitório não pode ser partido numa limpeza (o conteúdo morre no fim do passe): anota a imagem
             // para reconhecer as views dela depois. Handle reusado troca de lado conforme o uso novo.
-            let mut transient = data.depth.transient_images.lock().unwrap();
+            let mut transient = data.depth.transient_images.lock_recover();
             if c.usage.contains(vk::ImageUsageFlags::TRANSIENT_ATTACHMENT) {
                 transient.insert((*p_image).as_raw());
             } else {
@@ -71,7 +71,7 @@ pub(super) unsafe extern "system" fn create_image(
                 samples: c.samples.as_raw(),
                 sampled: (*forward).usage.contains(vk::ImageUsageFlags::SAMPLED),
             };
-            data.depth.images.lock().unwrap().insert((*p_image).as_raw(), info);
+            data.depth.images.lock_recover().insert((*p_image).as_raw(), info);
         }
         result
     }
@@ -95,7 +95,7 @@ pub(super) unsafe fn format_supports(data: &DeviceData, format: vk::Format, tili
     if tiling != vk::ImageTiling::OPTIMAL {
         return false;
     }
-    let mut cache = data.depth.formats.lock().unwrap();
+    let mut cache = data.depth.formats.lock_recover();
     *cache.entry(format.as_raw()).or_insert_with(|| {
         unsafe { data.instance.instance.get_physical_device_format_properties(data.physical_device, format) }.optimal_tiling_features.as_raw() as u64
     }) & u64::from(feature.as_raw())
@@ -143,18 +143,18 @@ pub(super) unsafe extern "system" fn create_image_view(
             let view = (*p_view).as_raw();
             {
                 // Idem para a view: só interessa se ela é de uma imagem transitória (handle reusado troca de lado).
-                let transient_image = data.depth.transient_images.lock().unwrap().contains(&image);
-                let mut transient_views = data.depth.transient_views.lock().unwrap();
+                let transient_image = data.depth.transient_images.lock_recover().contains(&image);
+                let mut transient_views = data.depth.transient_views.lock_recover();
                 if transient_image {
                     transient_views.insert((*p_view).as_raw());
                 } else {
                     transient_views.remove(&(*p_view).as_raw());
                 }
             }
-            if data.depth.images.lock().unwrap().contains_key(&image) {
-                data.depth.views.lock().unwrap().insert(view, image);
+            if data.depth.images.lock_recover().contains_key(&image) {
+                data.depth.views.lock_recover().insert(view, image);
             } else {
-                data.depth.views.lock().unwrap().remove(&view);
+                data.depth.views.lock_recover().remove(&view);
             }
             if data.depth.is_on() && crate::effect::is_swapchain_image(&data, image) {
                 data.depth.screen.add_view(view);
@@ -188,13 +188,13 @@ pub(super) unsafe extern "system" fn create_framebuffer(
                 let views: Vec<u64> = std::slice::from_raw_parts(c.p_attachments, c.attachment_count as usize).iter().map(|v| v.as_raw()).collect();
                 data.depth.screen.forget_framebuffer((*p_framebuffer).as_raw());
                 data.depth.screen.add_framebuffer((*p_framebuffer).as_raw(), &views);
-                let depth_views = data.depth.views.lock().unwrap();
+                let depth_views = data.depth.views.lock_recover();
                 if views.iter().any(|v| depth_views.contains_key(v)) {
                     drop(depth_views);
-                    data.depth.framebuffers.lock().unwrap().insert((*p_framebuffer).as_raw(), views);
+                    data.depth.framebuffers.lock_recover().insert((*p_framebuffer).as_raw(), views);
                 } else {
                     drop(depth_views);
-                    data.depth.framebuffers.lock().unwrap().remove(&(*p_framebuffer).as_raw());
+                    data.depth.framebuffers.lock_recover().remove(&(*p_framebuffer).as_raw());
                 }
             }
         }
@@ -247,10 +247,10 @@ pub(super) unsafe extern "system" fn create_render_pass(
                 });
                 match recorded {
                     Some(info) => {
-                        data.depth.render_passes.lock().unwrap().insert((*p_render_pass).as_raw(), info);
+                        data.depth.render_passes.lock_recover().insert((*p_render_pass).as_raw(), info);
                     }
                     None => {
-                        data.depth.render_passes.lock().unwrap().remove(&(*p_render_pass).as_raw());
+                        data.depth.render_passes.lock_recover().remove(&(*p_render_pass).as_raw());
                     }
                 }
             }
@@ -304,10 +304,10 @@ pub(super) unsafe extern "system" fn create_render_pass2(
                 });
                 match recorded {
                     Some(info) => {
-                        data.depth.render_passes.lock().unwrap().insert((*p_render_pass).as_raw(), info);
+                        data.depth.render_passes.lock_recover().insert((*p_render_pass).as_raw(), info);
                     }
                     None => {
-                        data.depth.render_passes.lock().unwrap().remove(&(*p_render_pass).as_raw());
+                        data.depth.render_passes.lock_recover().remove(&(*p_render_pass).as_raw());
                     }
                 }
             }
@@ -337,7 +337,7 @@ pub(super) unsafe extern "system" fn create_graphics_pipelines(
         if result == vk::Result::SUCCESS && !p_create_infos.is_null() {
             let infos = std::slice::from_raw_parts(p_create_infos, count as usize);
             let pipelines = std::slice::from_raw_parts(p_pipelines, count as usize);
-            let mut map = data.depth.pipelines.write().unwrap();
+            let mut map = data.depth.pipelines.write_recover();
             for (info, pipeline) in infos.iter().zip(pipelines) {
                 let compare = if info.p_depth_stencil_state.is_null() {
                     Compare::Unknown

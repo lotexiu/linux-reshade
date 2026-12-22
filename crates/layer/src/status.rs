@@ -7,6 +7,7 @@ use crate::log::log;
 use ipc::{LayerStatus, StatusWriter, SwapchainStatus, TechniqueStatus};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use vk_layer::guard::MutexRecover as _;
 
 struct State {
     app: String,
@@ -29,7 +30,7 @@ static INSTANCES: AtomicUsize = AtomicUsize::new(0);
 /// Registra uma instância Vulkan criada. `app` é o nome que o jogo deu (ou vazio).
 pub fn instance_created(app: &str) {
     INSTANCES.fetch_add(1, Ordering::AcqRel);
-    let mut state = STATE.lock().unwrap();
+    let mut state = STATE.lock_recover();
     if state.app.is_empty() || state.app == "?" {
         state.app = if app.is_empty() || app == "?" { process_name() } else { app.to_string() };
     }
@@ -38,7 +39,7 @@ pub fn instance_created(app: &str) {
 /// A última instância foi destruída: o arquivo de status deixa de fazer sentido.
 pub fn instance_destroyed() {
     if INSTANCES.fetch_sub(1, Ordering::AcqRel) == 1 {
-        let mut state = STATE.lock().unwrap();
+        let mut state = STATE.lock_recover();
         state.swapchains.clear();
         state.writer = None; // o Drop apaga o arquivo
         state.writer_failed = false;
@@ -94,7 +95,7 @@ fn publish(state: &mut State) {
 
 /// Conta ao app de controle o que aconteceu com cada técnica da cadeia (vazio: nenhuma cadeia construída).
 pub fn set_techniques(techniques: Vec<TechniqueStatus>) {
-    let mut state = STATE.lock().unwrap();
+    let mut state = STATE.lock_recover();
     if state.techniques != techniques {
         state.techniques = techniques;
         publish(&mut state);
@@ -103,7 +104,7 @@ pub fn set_techniques(techniques: Vec<TechniqueStatus>) {
 
 /// Conta ao app de controle as candidatas a profundidade da cena do último quadro.
 pub fn set_depth(depth: Vec<ipc::DepthStatus>, passes: String) {
-    let mut state = STATE.lock().unwrap();
+    let mut state = STATE.lock_recover();
     if state.depth != depth || state.depth_passes != passes {
         state.depth = depth;
         state.depth_passes = passes;
@@ -113,7 +114,7 @@ pub fn set_depth(depth: Vec<ipc::DepthStatus>, passes: String) {
 
 /// Conta ao app de controle o desempenho medido (`None`: a medição foi desligada).
 pub fn set_perf(perf: Option<ipc::PerfStats>) {
-    let mut state = STATE.lock().unwrap();
+    let mut state = STATE.lock_recover();
     if state.perf != perf {
         state.perf = perf;
         publish(&mut state);
@@ -122,12 +123,12 @@ pub fn set_perf(perf: Option<ipc::PerfStats>) {
 
 /// O identificador desta layer para o app de controle; só existe depois do primeiro swapchain.
 pub fn id() -> Option<String> {
-    STATE.lock().unwrap().writer.as_ref().map(StatusWriter::id)
+    STATE.lock_recover().writer.as_ref().map(StatusWriter::id)
 }
 
 /// Registra ou atualiza o estado de um swapchain. Não escreve se nada mudou.
 pub fn update(handle: u64, status: SwapchainStatus) {
-    let mut state = STATE.lock().unwrap();
+    let mut state = STATE.lock_recover();
     match state.swapchains.iter_mut().find(|(h, _)| *h == handle) {
         Some((_, current)) if *current == status => return,
         Some((_, current)) => *current = status,
@@ -138,7 +139,7 @@ pub fn update(handle: u64, status: SwapchainStatus) {
 
 /// O swapchain foi destruído.
 pub fn remove(handle: u64) {
-    let mut state = STATE.lock().unwrap();
+    let mut state = STATE.lock_recover();
     let before = state.swapchains.len();
     state.swapchains.retain(|(h, _)| *h != handle);
     if state.swapchains.len() != before {

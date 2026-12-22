@@ -9,7 +9,7 @@ pub(super) fn register_clear_event(data: &DeviceData, image: u64, splittable: bo
     }
     let ordinal = data.depth.clear_counter.fetch_add(1, Ordering::Relaxed) + 1;
     let draws_before = data.depth.draws_since_event.swap(0, Ordering::Relaxed);
-    data.depth.frame_clears.lock().unwrap().push(crate::depth::ClearEvent { draws_before, splittable });
+    data.depth.frame_clears.lock_recover().push(crate::depth::ClearEvent { draws_before, splittable });
     ordinal == data.depth.snapshot_clear.load(Ordering::Relaxed)
 }
 
@@ -33,16 +33,16 @@ fn snapshot_will_copy(data: &DeviceData, image: u64, layout: vk::ImageLayout) ->
     if !data.depth.snapshot_on() {
         return false;
     }
-    let info = data.depth.images.lock().unwrap().get(&image).copied();
-    let foto = data.depth.snapshot.lock().unwrap().as_ref().map(|s| (s.format.as_raw(), s.width, s.height, s.resolve.is_some()));
+    let info = data.depth.images.lock_recover().get(&image).copied();
+    let foto = data.depth.snapshot.lock_recover().as_ref().map(|s| (s.format.as_raw(), s.width, s.height, s.resolve.is_some()));
     copy_will_happen(info, foto, layout)
 }
 
 /// Grava a cópia da profundidade de `image` (no layout `layout`) para a foto da layer, fora de um passe de renderização.
 /// Devolve se a cópia foi gravada de fato (sem foto, ou com formato/tamanho que não confere, não grava nada).
 pub(super) unsafe fn snapshot_now(data: &DeviceData, cmd: vk::CommandBuffer, image: u64, layout: vk::ImageLayout) -> bool {
-    let Some(info) = data.depth.images.lock().unwrap().get(&image).copied() else { return false };
-    let Some((dst, format, width, height)) = data.depth.snapshot.lock().unwrap().as_ref().map(|s| (s.image, s.format, s.width, s.height)) else { return false };
+    let Some(info) = data.depth.images.lock_recover().get(&image).copied() else { return false };
+    let Some((dst, format, width, height)) = data.depth.snapshot.lock_recover().as_ref().map(|s| (s.image, s.format, s.width, s.height)) else { return false };
     if layout == vk::ImageLayout::UNDEFINED || width != info.width || height != info.height {
         return false;
     }
@@ -130,7 +130,7 @@ pub(super) unsafe fn rendering_blocked(data: &DeviceData, info: &vk::RenderingIn
         let colors: &[vk::RenderingAttachmentInfo<'_>] = if info.p_color_attachments.is_null() { &[] } else { std::slice::from_raw_parts(info.p_color_attachments, info.color_attachment_count as usize) };
         let depth = (!info.p_depth_attachment.is_null()).then(|| &*info.p_depth_attachment);
         let stencil = (!info.p_stencil_attachment.is_null()).then(|| &*info.p_stencil_attachment);
-        let transient_views = data.depth.transient_views.lock().unwrap();
+        let transient_views = data.depth.transient_views.lock_recover();
         split_blocked(info.flags, !info.p_next.is_null(), colors, depth, stencil, |view| transient_views.contains(&view))
     }
 }
@@ -211,7 +211,7 @@ pub(super) unsafe extern "system" fn cmd_clear_attachments(cmd: vk::CommandBuffe
             };
             // Partir o passe só se pedido: o ReShade não copia dentro de um passe ativo (é inválido, e consultas ou renderização condicional
             // abertas no passe não sobrevivem ao fim dele). O "antes da limpeza N" explícito da pessoa vale como pedido.
-            let pick_clear = data.depth.pick.lock().unwrap().clear.is_some();
+            let pick_clear = data.depth.pick.lock_recover().clear.is_some();
             let wanted = copy.is_some() && (data.depth.split_on() || pick_clear);
             // Só se parte com o passe válido de partir: nenhuma consulta, renderização condicional ou transform feedback
             // aberta nele, e nenhum motivo estrutural (ver `split_blocked`).
@@ -256,7 +256,7 @@ pub(super) unsafe extern "system" fn cmd_clear_depth_stencil_image(
             }
             return;
         };
-        if data.depth.is_on() && data.depth.images.lock().unwrap().contains_key(&image.as_raw()) {
+        if data.depth.is_on() && data.depth.images.lock_recover().contains_key(&image.as_raw()) {
             data.depth.frame_clear_images.fetch_add(1, Ordering::Relaxed);
             // Fora de um passe: dá para copiar logo antes.
             if register_clear_event(&data, image.as_raw(), true) {

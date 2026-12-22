@@ -7,6 +7,7 @@
 use super::Snapshot;
 use crate::state::DeviceData;
 use ash::vk::{self, Handle};
+use vk_layer::guard::MutexRecover as _;
 
 fn aspect(format: vk::Format) -> vk::ImageAspectFlags {
     if postfx::effect::depth_has_stencil(format) { vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL } else { vk::ImageAspectFlags::DEPTH }
@@ -38,7 +39,7 @@ pub(super) unsafe fn free(device: &ash::Device, old: Snapshot) {
 /// # Safety
 /// `data.device` válido.
 pub(super) unsafe fn reap_retired(data: &DeviceData) {
-    let mut retired = data.depth.retired.lock().unwrap();
+    let mut retired = data.depth.retired.lock_recover();
     if retired.is_empty() {
         return;
     }
@@ -65,7 +66,7 @@ pub(super) unsafe fn ensure(data: &DeviceData, format: vk::Format, width: u32, h
     // `ensure` instalar uma foto no meio, a nossa (nunca usada) é liberada e o laço confere a dele.
     loop {
         let old = {
-            let mut slot = data.depth.snapshot.lock().unwrap();
+            let mut slot = data.depth.snapshot.lock_recover();
             if let Some(s) = slot.as_mut().filter(|s| s.format == format && s.width == width && s.height == height) {
                 // Para uma fonte MSAA a foto também precisa do passe de resolve.
                 if msaa && !unsafe { super::resolve::ensure_target(data, s) } {
@@ -85,14 +86,14 @@ pub(super) unsafe fn ensure(data: &DeviceData, format: vk::Format, width: u32, h
                 crate::effect::note_leak(&format!("foto de profundidade {:#x} ainda referenciada por cadeia aposentada", old.image.as_raw()));
                 std::mem::forget(old);
             } else {
-                data.depth.retired.lock().unwrap().push((old, RETIRED_FRAMES));
+                data.depth.retired.lock_recover().push((old, RETIRED_FRAMES));
             }
         }
         let Some(snapshot) = (unsafe { create(data, format, width, height, msaa) }) else {
             return None;
         };
         let image = snapshot.image;
-        let mut slot = data.depth.snapshot.lock().unwrap();
+        let mut slot = data.depth.snapshot.lock_recover();
         if slot.is_none() {
             *slot = Some(snapshot);
             return Some(image);
@@ -226,14 +227,14 @@ pub(crate) unsafe fn copy_for_present(data: &DeviceData, family: u32, index: usi
     if rule_active && data.depth.snapshot_written.load(std::sync::atomic::Ordering::Relaxed) {
         return PresentCopy::NotNeeded;
     }
-    let Some(live) = *data.depth.live.lock().unwrap() else { return PresentCopy::Unavailable };
-    let layout = data.depth.image_layouts.lock().unwrap().get(&live.image).copied().unwrap_or(0);
-    let Some((dst, format)) = data.depth.snapshot.lock().unwrap().as_ref().map(|s| (s.image, s.format)) else { return PresentCopy::Unavailable };
+    let Some(live) = *data.depth.live.lock_recover() else { return PresentCopy::Unavailable };
+    let layout = data.depth.image_layouts.lock_recover().get(&live.image).copied().unwrap_or(0);
+    let Some((dst, format)) = data.depth.snapshot.lock_recover().as_ref().map(|s| (s.image, s.format)) else { return PresentCopy::Unavailable };
     if layout == 0 || layout == vk::ImageLayout::UNDEFINED.as_raw() || format.as_raw() != live.format {
         return PresentCopy::Unavailable;
     }
     let device = &data.device;
-    let mut slot = data.depth.frame_copier.lock().unwrap();
+    let mut slot = data.depth.frame_copier.lock_recover();
     unsafe {
         if slot.as_ref().is_some_and(|c| c.family != family) {
             if let Some(old) = slot.take() {
@@ -275,13 +276,13 @@ pub(crate) unsafe fn copy_for_present(data: &DeviceData, family: u32, index: usi
 /// # Safety
 /// A GPU não pode estar usando a imagem.
 pub(super) unsafe fn destroy(data: &DeviceData) {
-    for (old, _) in data.depth.retired.lock().unwrap().drain(..) {
+    for (old, _) in data.depth.retired.lock_recover().drain(..) {
         unsafe { free(&data.device, old) };
     }
-    if let Some(s) = data.depth.snapshot.lock().unwrap().take() {
+    if let Some(s) = data.depth.snapshot.lock_recover().take() {
         unsafe { free(&data.device, s) };
     }
-    if let Some(copier) = data.depth.frame_copier.lock().unwrap().take() {
+    if let Some(copier) = data.depth.frame_copier.lock_recover().take() {
         unsafe { data.device.destroy_command_pool(copier.pool, None) };
     }
     unsafe { super::resolve::destroy_resolver(data) };

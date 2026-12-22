@@ -8,6 +8,7 @@ use ash::vk::{self, Handle};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use vk_layer::chain;
 use vk_layer::dispatch::dispatch_key;
+use vk_layer::guard::MutexRecover as _;
 
 /// Comandos de dispositivo que a layer intercepta e pode precisar repassar para um objeto que
 /// não registrou (ver `state::remember_next_function`).
@@ -204,7 +205,7 @@ pub unsafe extern "system" fn destroy_device(device: vk::Device, p_allocator: *c
             // thread de limpeza destruindo recursos de um device que não existe mais.
             if !crate::effect::wait_cleanups(device.as_raw(), std::time::Duration::from_secs(10)) {
                 crate::effect::note_leak(&format!("dispositivo {:#x} com limpeza em segundo plano pendente", device.as_raw()));
-                let drained: Vec<_> = data.swapchains.lock().unwrap().drain().collect();
+                let drained: Vec<_> = data.swapchains.lock_recover().drain().collect();
                 for (handle, _) in drained {
                     crate::status::remove(handle);
                 }
@@ -215,7 +216,7 @@ pub unsafe extern "system" fn destroy_device(device: vk::Device, p_allocator: *c
             // destruições são inúteis no mínimo, e com trabalho pendente seriam uso em execução.
             // O dispositivo vaza inteiro (contado), junto com o que ele ainda segura.
             let idle = data.device.device_wait_idle();
-            let drained: Vec<_> = data.swapchains.lock().unwrap().drain().collect();
+            let drained: Vec<_> = data.swapchains.lock_recover().drain().collect();
             if let Err(e) = idle {
                 crate::effect::note_leak(&format!("dispositivo {:#x}: device_wait_idle falhou (erro {})", device.as_raw(), e.as_raw()));
                 for (handle, _) in drained {
@@ -226,7 +227,7 @@ pub unsafe extern "system" fn destroy_device(device: vk::Device, p_allocator: *c
                 return;
             }
             for (_, fx) in drained {
-                fx.lock().unwrap().destroy(&data.device);
+                fx.lock_recover().destroy(&data.device);
             }
             // O destroy de um swapchain pode ter entregue criação lenta à limpeza; e cadeias
             // aposentadas por fence agora sinalizam (dispositivo ocioso): destrói todas.
@@ -242,7 +243,7 @@ pub unsafe extern "system" fn destroy_device(device: vk::Device, p_allocator: *c
             crate::depth::destroy(&data);
             // Solta a guarda do dispositivo (grava e destrói o cache se era a última) e força o
             // resto: nenhum `VkPipelineCache` pode sobrar para o `vkDestroyDevice` abaixo.
-            drop(data.pipeline_cache.lock().unwrap().take());
+            drop(data.pipeline_cache.lock_recover().take());
             postfx::pipeline_cache::release(&data.device);
             (data.device.fp_v1_0().destroy_device)(device, p_allocator);
         } else if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkDestroyDevice>("vkDestroyDevice") {
@@ -267,7 +268,7 @@ pub unsafe extern "system" fn get_device_queue(
             return;
         };
         (data.device.fp_v1_0().get_device_queue)(device, queue_family_index, queue_index, p_queue);
-        data.queues.lock().unwrap().insert((*p_queue).as_raw(), queue_family_index);
+        data.queues.lock_recover().insert((*p_queue).as_raw(), queue_family_index);
     }
 }
 
@@ -285,7 +286,7 @@ pub unsafe extern "system" fn get_device_queue2(
         };
         (data.device.fp_v1_1().get_device_queue2)(device, p_queue_info, p_queue);
         if *p_queue != vk::Queue::null() {
-            data.queues.lock().unwrap().insert((*p_queue).as_raw(), (*p_queue_info).queue_family_index);
+            data.queues.lock_recover().insert((*p_queue).as_raw(), (*p_queue_info).queue_family_index);
         }
     }
 }

@@ -3,21 +3,22 @@
 use super::*;
 use std::collections::HashMap;
 use std::sync::Mutex;
+use vk_layer::guard::MutexRecover as _;
 
 /// Limpezas em segundo plano ainda correndo, por dispositivo (handle bruto): destruir um swapchain
 /// ou o dispositivo espera as dele, e só as dele — a limpeza de outro jogo não segura este.
 static PENDING_CLEANUPS: Mutex<Option<HashMap<u64, usize>>> = Mutex::new(None);
 
 fn pending_cleanups(device: u64) -> usize {
-    PENDING_CLEANUPS.lock().unwrap().as_ref().and_then(|map| map.get(&device)).copied().unwrap_or(0)
+    PENDING_CLEANUPS.lock_recover().as_ref().and_then(|map| map.get(&device)).copied().unwrap_or(0)
 }
 
 fn cleanup_started(device: u64) {
-    *PENDING_CLEANUPS.lock().unwrap().get_or_insert_with(HashMap::new).entry(device).or_default() += 1;
+    *PENDING_CLEANUPS.lock_recover().get_or_insert_with(HashMap::new).entry(device).or_default() += 1;
 }
 
 fn cleanup_finished(device: u64) {
-    if let Some(map) = PENDING_CLEANUPS.lock().unwrap().as_mut()
+    if let Some(map) = PENDING_CLEANUPS.lock_recover().as_mut()
         && let Some(count) = map.get_mut(&device)
     {
         *count = count.saturating_sub(1);
@@ -101,7 +102,7 @@ pub(super) fn discard_parts(thread: Option<std::thread::JoinHandle<()>>, result:
         let slot = slot.clone();
         let device = device.clone();
         move || {
-            if let Some((thread, result)) = slot.lock().unwrap().take() {
+            if let Some((thread, result)) = slot.lock_recover().take() {
                 // SAFETY: a cadeia acabou de ser criada e nunca foi enviada à GPU.
                 unsafe { finish_discard(thread, result, &device, owner) };
             }
@@ -110,7 +111,7 @@ pub(super) fn discard_parts(thread: Option<std::thread::JoinHandle<()>>, result:
     });
     if let Err(e) = spawned {
         log!("não consegui criar a thread de limpeza ({e}): espero a criação da cadeia aqui mesmo");
-        if let Some((thread, result)) = slot.lock().unwrap().take() {
+        if let Some((thread, result)) = slot.lock_recover().take() {
             // SAFETY: como acima.
             unsafe { finish_discard(thread, result, device, owner) };
         }
@@ -155,7 +156,7 @@ pub(super) fn may_destroy(wait: Result<(), vk::Result>) -> bool {
 
 /// Aposenta a cadeia em vez de destruí-la (ver [`RetiredChain`]).
 pub(super) fn retire_built(device: &ash::Device, owner: u64, built: Built, why: &str) {
-    let mut retired = RETIRED_CHAINS.lock().unwrap();
+    let mut retired = RETIRED_CHAINS.lock_recover();
     retired.push(RetiredChain { device: device.handle().as_raw(), owner, built });
     log!("cadeia aposentada sem destruir ({why}): {} aguardando as fences sinalizarem", retired.len());
 }
@@ -172,7 +173,7 @@ fn fences_signaled(device: &ash::Device, built: &Built) -> bool {
 pub unsafe fn reap_retired_chains(device: &ash::Device, all: bool) -> usize {
     let key = device.handle().as_raw();
     let (to_destroy, remaining) = {
-        let mut retired = RETIRED_CHAINS.lock().unwrap();
+        let mut retired = RETIRED_CHAINS.lock_recover();
         let (mut mine, mut keep) = (Vec::new(), Vec::new());
         for chain in retired.drain(..) {
             if chain.device == key && (all || fences_signaled(device, &chain.built)) {
@@ -206,7 +207,7 @@ pub fn retired_chains_touching(device: u64, owner: Option<u64>, depth_image: Opt
 /// Vaza de propósito as cadeias aposentadas deste dispositivo (ele vai vazar junto, ou já se
 /// perdeu): devolve quantas eram.
 pub fn leak_retired_chains(device: u64) -> usize {
-    let mut retired = RETIRED_CHAINS.lock().unwrap();
+    let mut retired = RETIRED_CHAINS.lock_recover();
     let (mine, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut *retired).into_iter().partition(|chain| chain.device == device);
     *retired = keep;
     let count = mine.len();
@@ -216,14 +217,14 @@ pub fn leak_retired_chains(device: u64) -> usize {
 
 pub(crate) fn retire_semaphores(device: &ash::Device, semaphores: impl Iterator<Item = vk::Semaphore>) {
     let key = device.handle().as_raw();
-    let mut retired = RETIRED_SEMAPHORES.lock().unwrap();
+    let mut retired = RETIRED_SEMAPHORES.lock_recover();
     retired.extend(semaphores.map(|s| (key, s, SEMAPHORE_RETIRE_PRESENTS)));
 }
 
 /// Conta um present para os semáforos aposentados deste dispositivo e destrói os que chegaram ao fim (todos, com `all`).
 pub unsafe fn reap_semaphores(device: &ash::Device, all: bool) {
     let key = device.handle().as_raw();
-    let mut retired = RETIRED_SEMAPHORES.lock().unwrap();
+    let mut retired = RETIRED_SEMAPHORES.lock_recover();
     retired.retain_mut(|(owner, semaphore, left)| {
         if *owner != key {
             return true;

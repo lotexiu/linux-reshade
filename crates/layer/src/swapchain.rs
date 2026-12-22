@@ -6,6 +6,7 @@ use crate::state::{DEVICES, DeviceData};
 use ash::vk::{self, Handle};
 use std::sync::{Arc, Mutex};
 use vk_layer::dispatch::dispatch_key;
+use vk_layer::guard::MutexRecover as _;
 
 /// Criação patcheada com volta ao pedido original: a layer acrescenta uso/flags para o efeito
 /// funcionar, mas capacidade declarada não garante criação (formato, memória, combinação
@@ -111,7 +112,7 @@ pub unsafe extern "system" fn create_swapchain(
             if unusable.is_none() { "possível" } else { "indisponível" },
         );
         let fx = SwapchainFx::new(swapchain.as_raw(), images, info.image_format, info.image_extent, unusable);
-        data.swapchains.lock().unwrap().insert(swapchain.as_raw(), Arc::new(Mutex::new(fx)));
+        data.swapchains.lock_recover().insert(swapchain.as_raw(), Arc::new(Mutex::new(fx)));
         vk::Result::SUCCESS
     }
 }
@@ -133,9 +134,9 @@ pub unsafe extern "system" fn destroy_swapchain(
         };
         // Uma criação descartada em segundo plano guarda views das imagens do swapchain: espera ela acabar.
         let mut clean = crate::effect::wait_cleanups(device.as_raw(), std::time::Duration::from_secs(10));
-        let removed = data.swapchains.lock().unwrap().remove(&swapchain.as_raw());
+        let removed = data.swapchains.lock_recover().remove(&swapchain.as_raw());
         if let Some(fx) = removed {
-            let mut fx = fx.lock().unwrap();
+            let mut fx = fx.lock_recover();
             // As imagens morrem com o swapchain: a resposta cacheada de "é imagem de swapchain?"
             // não pode valer para um handle reusado depois.
             for image in fx.image_handles() {

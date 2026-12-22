@@ -22,7 +22,7 @@ pub(super) fn merge_submitted(data: &DeviceData, buffers: &[vk::CommandBuffer]) 
     };
     // O layout de cada imagem segue a ordem dos envios (a ordem em que a GPU os executa).
     if !layouts.is_empty() {
-        let mut map = data.depth.image_layouts.lock().unwrap();
+        let mut map = data.depth.image_layouts.lock_recover();
         for (image, layout) in layouts {
             map.insert(image, layout);
         }
@@ -30,8 +30,8 @@ pub(super) fn merge_submitted(data: &DeviceData, buffers: &[vk::CommandBuffer]) 
     if passes.is_empty() {
         return;
     }
-    let images = data.depth.images.lock().unwrap().clone();
-    data.depth.frame.lock().unwrap().merge(&passes, &images);
+    let images = data.depth.images.lock_recover().clone();
+    data.depth.frame.lock_recover().merge(&passes, &images);
 }
 
 pub(super) unsafe extern "system" fn queue_submit(queue: vk::Queue, count: u32, p_submits: *const vk::SubmitInfo<'_>, fence: vk::Fence) -> vk::Result {
@@ -89,13 +89,13 @@ pub(super) fn poll_pick(data: &DeviceData) {
     let flag = |key: &str| policy_text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=').map(|v| v.trim() == "on").filter(|_| matches!(l.split_once('=').map(|(_, v)| v.trim()), Some("on" | "off"))));
     let policy = crate::depth::Policy { split: flag("split"), copy: flag("copy"), snapshot: flag("snapshot"), resignal: flag("resignal") };
     {
-        let mut current = data.depth.policy.lock().unwrap();
+        let mut current = data.depth.policy.lock_recover();
         if *current != policy {
             log!("política da profundidade: {:?}", policy);
             *current = policy;
         }
     }
-    let mut current = data.depth.pick.lock().unwrap();
+    let mut current = data.depth.pick.lock_recover();
     if *current != pick {
         log!("pedido para a profundidade: candidata {:?}, passe {:?}, limpeza {:?}", pick.candidate, pick.pass, pick.clear);
         *current = pick;
@@ -111,26 +111,26 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
     data.depth.pass_counter.store(0, Ordering::Relaxed);
     data.depth.clear_counter.store(0, Ordering::Relaxed);
     data.depth.draws_since_event.store(0, Ordering::Relaxed);
-    let clear_events = std::mem::take(&mut *data.depth.frame_clears.lock().unwrap());
+    let clear_events = std::mem::take(&mut *data.depth.frame_clears.lock_recover());
     let clear_count = clear_events.len();
     poll_pick(data);
     // O present já usou a marca deste quadro (`copy_for_present`, antes de `end_frame`): começa a do próximo.
     data.depth.copied_frame.store(false, Ordering::Relaxed);
     let (frame_draws, frame_depth_draws) = (data.depth.frame_draws.swap(0, Ordering::Relaxed), data.depth.frame_depth_draws.swap(0, Ordering::Relaxed));
     let (frame_clear_attachments, frame_clear_images) = (data.depth.frame_clear_attachments.swap(0, Ordering::Relaxed), data.depth.frame_clear_images.swap(0, Ordering::Relaxed));
-    let stats = std::mem::take(&mut *data.depth.frame.lock().unwrap());
+    let stats = std::mem::take(&mut *data.depth.frame.lock_recover());
     let screen_summary = data.depth.screen.take_summary();
     if stats.is_empty() {
         return;
     }
-    let layouts = data.depth.image_layouts.lock().unwrap().clone();
+    let layouts = data.depth.image_layouts.lock_recover().clone();
     let mut candidates = stats.candidates(frame, &layouts);
     // O pedido da pessoa manda sobre a heurística. O número da candidata vira a IMAGEM daquele momento e ela fica: a ordem da lista
     // muda entre quadros e cenas, e o número sozinho alternava entre imagens diferentes. Se a imagem some, volta à heurística.
-    let pick = *data.depth.pick.lock().unwrap();
+    let pick = *data.depth.pick.lock_recover();
     let mut picked_by_number = false;
     {
-        let mut picked = data.depth.picked_image.lock().unwrap();
+        let mut picked = data.depth.picked_image.lock_recover();
         match pick.candidate {
             Some(n) => {
                 if picked.0 != n {
@@ -164,7 +164,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
     // Histerese: a imagem em uso só perde o lugar depois de o desafiante vencer vários quadros seguidos (não vale para um pedido).
     if !picked_by_number {
         let winner = candidates.iter().find(|c| c.chosen).map_or(0, |c| c.image);
-        let mut sticky = data.depth.sticky.lock().unwrap();
+        let mut sticky = data.depth.sticky.lock_recover();
         let keeps = sticky.0 != 0 && sticky.0 != winner && candidates.iter().any(|c| c.image == sticky.0 && c.unusable.is_none());
         if keeps {
             if sticky.1 == winner {
@@ -206,7 +206,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         // quadro, a primeira que apaga uma parte relevante deles é a da cena (a de mais desenhos vem depois, e o índice dela varia). O número da limpeza é estável de um quadro para o outro (o de
         // passes não é: o DXVK os divide como quer), e a escolha só muda depois de vários quadros discordando.
         let auto_clear = || {
-            let mut state = data.depth.auto_clear.lock().unwrap();
+            let mut state = data.depth.auto_clear.lock_recover();
             if state.0 != c.image {
                 *state = (c.image, 0, 0, 0);
             }
@@ -264,7 +264,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             // Com histerese: depois de usar a foto de um passe, só volta à imagem original se o jogo ficar muito tempo sem
             // recomeçar a imagem; o número do passe acompanha o último visto. Sem isso, a escolha trocava entre foto e
             // original a cada poucos quadros e a cadeia era reconstruída toda vez.
-            let mut state = data.depth.auto_scene.lock().unwrap();
+            let mut state = data.depth.auto_scene.lock_recover();
             if state.0 != c.image {
                 *state = (c.image, None, 0);
             }
@@ -283,7 +283,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         let wanted_pass = if no_snapshot { None } else if msaa { Some(ALL_PASSES) } else if wanted_clear.is_some() { None } else { pick.pass.or_else(auto_pass) };
         // Modo cópia (o do ReShade): sempre há foto, e a cópia da hora dos efeitos a renova quando nenhuma regra copiou no quadro.
         let copy_live = data.depth.copy_on() && !no_snapshot && !msaa && c.sampled && c.layout != 0;
-        *data.depth.live.lock().unwrap() = copy_live.then_some(crate::depth::Live { image: c.image, format: c.format, width: c.width, height: c.height });
+        *data.depth.live.lock_recover() = copy_live.then_some(crate::depth::Live { image: c.image, format: c.format, width: c.width, height: c.height });
         let snapshot = (wanted_pass.is_some() || wanted_clear.is_some() || copy_live).then_some(()).and_then(|()| {
             // A foto: precisa da imagem da foto, e a imagem original precisa ter TRANSFER_SRC (armado). MSAA: foto de uma amostra.
             let format = if msaa { crate::depth::resolve::RESOLVED_FORMAT } else { vk::Format::from_raw(c.format) };
@@ -304,9 +304,9 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             None => {}
         }
     }
-    *data.depth.chosen.lock().unwrap() = chosen;
+    *data.depth.chosen.lock_recover() = chosen;
 
-    let mut last = data.depth.last_published.lock().unwrap();
+    let mut last = data.depth.last_published.lock_recover();
     // Para entender o que o jogo desenha na profundidade (e achar o ponto certo de usá-la): os passes da escolhida.
     let mut passes_summary = String::new();
     if let Some(c) = &active {
@@ -323,7 +323,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         }
         // Os contadores mudam a cada quadro: só se atualizam de 90 em 90, para não reescrever o status sem parar.
         {
-            let mut diag = data.depth.diag.lock().unwrap();
+            let mut diag = data.depth.diag.lock_recover();
             if data.depth.diag_frames.fetch_add(1, Ordering::Relaxed) % 90 == 0 || diag.is_empty() {
                 *diag = format!(
                     "trocas da imagem: {}, reconstruções da cadeia: {}; um quadro: {} desenhos ({} em passes com profundidade), limpezas de profundidade fora de passe: {} de anexos e {} de imagens; limpeza escolhida: {} de {} [desenhos antes de cada uma: {}]; última mudança que reconstruiu: {}; presents sem efeito/com efeito: {}/{}; passes partidos/pulados: {}/{}",
@@ -336,7 +336,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
                     data.depth.snapshot_clear.load(Ordering::Relaxed),
                     clear_count,
                     clear_events.iter().map(|e| format!("{}{}", e.draws_before, if e.splittable { "" } else { "!" })).collect::<Vec<_>>().join(" "),
-                    data.depth.last_key_change.lock().unwrap(),
+                    data.depth.last_key_change.lock_recover(),
                     data.depth.fx_presents[0].load(Ordering::Relaxed),
                     data.depth.fx_presents[1].load(Ordering::Relaxed),
                     data.depth.splits_done.load(Ordering::Relaxed),
@@ -345,7 +345,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             }
             passes_summary = format!("{} | {passes_summary}", *diag);
         }
-        let mut logged = data.depth.passes_logged.lock().unwrap();
+        let mut logged = data.depth.passes_logged.lock_recover();
         // O resumo muda quase a cada quadro em alguns jogos: só se registra de vez em quando.
         if *logged != passes_summary && data.depth.diag_frames.load(Ordering::Relaxed) % 90 == 1 {
             log!("passes da profundidade escolhida: {passes_summary}");
@@ -372,10 +372,10 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         }
         // Para entender jogos em que a comparação de profundidade não aparece: o que os pipelines criados declaram.
         {
-            let pipelines = data.depth.pipelines.read().unwrap();
+            let pipelines = data.depth.pipelines.read_recover();
             let count = |c: Compare| pipelines.values().filter(|v| **v == c).count();
             let (greater, less, other) = (count(Compare::Greater), count(Compare::Less), count(Compare::Other));
-            let mut logged = data.depth.pipelines_logged.lock().unwrap();
+            let mut logged = data.depth.pipelines_logged.lock_recover();
             if *logged != (greater, less, other) {
                 *logged = (greater, less, other);
                 log!("pipelines com teste de profundidade fixo: {greater} comparam 'maior', {less} 'menor', {other} outros");

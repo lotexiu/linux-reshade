@@ -19,11 +19,11 @@ pub(super) unsafe extern "system" fn begin_command_buffer(cmd: vk::CommandBuffer
 
 /// Começa o registro de um passe com profundidade, se o render pass tem uma.
 pub(super) fn start_pass(data: &DeviceData, cmd: vk::CommandBuffer, render_pass: vk::RenderPass, views: Option<Vec<u64>>, framebuffer: vk::Framebuffer, area: vk::Rect2D, clear_depth: impl Fn(u32) -> Option<f32>) {
-    let rp = data.depth.render_passes.lock().unwrap().get(&render_pass.as_raw()).copied();
+    let rp = data.depth.render_passes.lock_recover().get(&render_pass.as_raw()).copied();
     let Some(rp) = rp else { return };
-    let views = views.or_else(|| data.depth.framebuffers.lock().unwrap().get(&framebuffer.as_raw()).cloned());
+    let views = views.or_else(|| data.depth.framebuffers.lock_recover().get(&framebuffer.as_raw()).cloned());
     let Some(view) = views.and_then(|v| v.get(rp.depth_attachment as usize).copied()) else { return };
-    let Some(image) = data.depth.views.lock().unwrap().get(&view).copied() else { return };
+    let Some(image) = data.depth.views.lock_recover().get(&view).copied() else { return };
     let record = PassRecord {
         image,
         load: rp.load,
@@ -198,7 +198,7 @@ pub(super) unsafe extern "system" fn cmd_begin_rendering(cmd: vk::CommandBuffer,
             }
             if !info.p_depth_attachment.is_null() {
                 let a = &*info.p_depth_attachment;
-                let image = data.depth.views.lock().unwrap().get(&a.image_view.as_raw()).copied();
+                let image = data.depth.views.lock_recover().get(&a.image_view.as_raw()).copied();
                 if let Some(image) = image {
                     // Partir este passe numa limpeza (ver `split_rendering`) fecha a primeira metade com o `storeOp` do
                     // jogo e reabre a segunda com `LOAD` em todos os anexos: com `DONT_CARE`/`NONE` o conteúdo (cor,
@@ -212,9 +212,9 @@ pub(super) unsafe extern "system" fn cmd_begin_rendering(cmd: vk::CommandBuffer,
                     // forçar não adianta e nada muda. `lrctl depth policy split=off` desliga a partição e o custo.
                     let may_split = image == data.depth.watched_image.load(Ordering::Relaxed)
                         && data.depth.snapshot_on()
-                        && (data.depth.split_on() || data.depth.pick.lock().unwrap().clear.is_some());
+                        && (data.depth.split_on() || data.depth.pick.lock_recover().clear.is_some());
                     if may_split && rendering_blocked(&data, info).is_none_or(|reason| reason == STORE_BLOCKED) {
-                        let single_sample = data.depth.images.lock().unwrap().get(&image).is_some_and(|i| i.samples <= 1);
+                        let single_sample = data.depth.images.lock_recover().get(&image).is_some_and(|i| i.samples <= 1);
                         let keeps = |a: &vk::RenderingAttachmentInfo<'_>| a.image_view.as_raw() == 0 || a.store_op == vk::AttachmentStoreOp::STORE;
                         let stencil_a = (!info.p_stencil_attachment.is_null()).then(|| *info.p_stencil_attachment);
                         if single_sample && !info.p_color_attachments.is_null() {

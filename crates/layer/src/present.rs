@@ -7,6 +7,7 @@ use crate::state::DEVICES;
 use ash::vk::{self, Handle};
 use std::sync::atomic::Ordering;
 use vk_layer::dispatch::dispatch_key;
+use vk_layer::guard::MutexRecover as _;
 
 /// Um log a cada tantos presents (a primeira apresentação sempre é registrada).
 const PRESENT_LOG_EVERY: u64 = 300;
@@ -52,7 +53,7 @@ pub unsafe extern "system" fn queue_present(
             && let Some(request) = crate::screenshot::poll()
         {
             let (swapchain, index) = (*info.p_swapchains, *info.p_image_indices as usize);
-            let family = data.queues.lock().unwrap().get(&queue.as_raw()).copied();
+            let family = data.queues.lock_recover().get(&queue.as_raw()).copied();
             if let (Some(target), Some(family)) = (effect::frame_target(&data, swapchain.as_raw(), index), family) {
                 let waits = std::slice::from_raw_parts(info.p_wait_semaphores, info.wait_semaphore_count as usize);
                 before = crate::screenshot::capture(&data, queue, family, target, waits, request.number);
@@ -77,7 +78,7 @@ pub unsafe extern "system" fn queue_present(
         // O que o present espera: o efeito; ou, sem efeito mas com captura, a cópia (que consumiu os semáforos do jogo).
         let mut final_wait = effect_semaphore.or(before.as_ref().map(|c| c.semaphore));
         if let Some(pre) = before {
-            let family = data.queues.lock().unwrap().get(&queue.as_raw()).copied().unwrap_or(0);
+            let family = data.queues.lock_recover().get(&queue.as_raw()).copied().unwrap_or(0);
             match (effect_semaphore, effect::frame_target(&data, (*info.p_swapchains).as_raw(), *info.p_image_indices as usize)) {
                 (Some(effect_done), Some(target)) => {
                     // Com efeitos: a cópia do resultado espera o efeito e o present espera a cópia.
