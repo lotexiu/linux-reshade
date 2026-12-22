@@ -199,8 +199,18 @@ pub unsafe extern "system" fn destroy_device(device: vk::Device, p_allocator: *c
         if let Some(data) = DEVICES.remove(dispatch_key(device.as_raw())) {
             crate::state::DEVICES_GENERATION.fetch_add(1, Ordering::AcqRel);
             log!("vkDestroyDevice (presents={})", data.presents.load(Ordering::Relaxed));
-            // Os efeitos dos swapchains que o jogo não destruiu ainda usam o dispositivo.
-            crate::effect::wait_cleanups(std::time::Duration::from_secs(10));
+            // Os efeitos dos swapchains que o jogo não destruiu ainda usam o dispositivo. Com
+            // limpeza pendente depois do prazo, o dispositivo vaza inteiro: destruí-lo deixaria a
+            // thread de limpeza destruindo recursos de um device que não existe mais.
+            if !crate::effect::wait_cleanups(device.as_raw(), std::time::Duration::from_secs(10)) {
+                crate::effect::note_leak(&format!("dispositivo {:#x} com limpeza em segundo plano pendente", device.as_raw()));
+                let drained: Vec<_> = data.swapchains.lock().unwrap().drain().collect();
+                for (handle, _) in drained {
+                    crate::status::remove(handle);
+                }
+                std::mem::forget(data);
+                return;
+            }
             let _ = data.device.device_wait_idle();
             let drained: Vec<_> = data.swapchains.lock().unwrap().drain().collect();
             for (_, fx) in drained {

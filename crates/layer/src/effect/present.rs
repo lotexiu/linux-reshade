@@ -121,16 +121,18 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
             }
             let incremental = plan.is_some();
             let steps_for_job = fx.steps.clone();
+            let (result_tx, result_rx) = std::sync::mpsc::channel();
             let work = move || {
-                SendOut(match plan {
+                let out = SendOut(match plan {
                     Some(SendPlan(reuse, shared)) => build_partial(args, reuse, shared),
                     None => build_chain(args).map(Output::Full).map_err(|why| Failure { why, shared: None }),
-                })
+                });
+                let _ = result_tx.send(out);
             };
             match std::thread::Builder::new().name("lr-build".into()).spawn(work) {
                 Ok(thread) => {
                     log!("criação da cadeia iniciada noutra thread ({} etapa(s){})", fx.steps.len(), if incremental { ", só as que mudaram" } else { "" });
-                    fx.fx = Fx::Building(Job { thread: Some(thread), steps: steps_for_job, incremental, signature, depth_image: depth.map(|d| d.image), depth_key: depth_key_now, started: Instant::now() });
+                    fx.fx = Fx::Building(Job { thread: Some(thread), result: Some(result_rx), steps: steps_for_job, incremental, signature, depth_image: depth.map(|d| d.image), depth_key: depth_key_now, started: Instant::now() });
                 }
                 Err(e) => {
                     log!("não consegui criar a thread da cadeia: {e}");
@@ -152,7 +154,15 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
             let built_with = job.depth_key;
             let job_steps = std::mem::take(&mut job.steps);
             let incremental = job.incremental;
-            let result = job.thread.take().map(|t| t.join()).unwrap_or(Err(Box::new("sem thread")));
+            // A thread já terminou (conferido acima): o resultado está no canal e o join não espera.
+            let result = match (job.result.take(), job.thread.take()) {
+                (Some(result), Some(thread)) => {
+                    let out = result.recv();
+                    let _ = thread.join();
+                    out.map_err(|_| -> Box<dyn std::any::Any + Send> { Box::new("sem resultado") })
+                }
+                _ => Err(Box::new("sem thread") as Box<dyn std::any::Any + Send>),
+            };
             let outcome: Result<Built, (String, Option<postfx::shared::Shared>)> = match result {
                 Ok(SendOut(Ok(Output::Full(built)))) => Ok(built),
                 Ok(SendOut(Ok(Output::Partial(partial)))) => assemble_partial(fx.retiring.take(), partial, &job_steps, built_with, &data.device),
@@ -193,7 +203,7 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
                             let why = e.to_string();
                             log!("efeito indisponível no swapchain {:#x}: {why}", swapchain.as_raw());
                             let mut dead = Fx::Ready(built);
-                            SwapchainFx::destroy_fx(&mut dead, &data.device);
+                            SwapchainFx::destroy_fx(&mut dead, &data.device, fx.handle);
                             fx.failed_depth = built_with;
                             fx.set_state(EffectState::Failed(why.clone()));
                             Fx::Failed(why)
@@ -370,7 +380,7 @@ pub fn on_depth_image_destroyed(data: &DeviceData, image: u64) {
             unsafe { fx.drop_retiring(&data.device) };
         }
         if matches!(&fx.fx, Fx::Ready(b) if b.depth_key.is_some_and(|k| k.0 == image)) || matches!(&fx.fx, Fx::Building(j) if j.depth_image == Some(image)) {
-            unsafe { SwapchainFx::destroy_fx(&mut fx.fx, &data.device) };
+            unsafe { SwapchainFx::destroy_fx(&mut fx.fx, &data.device, fx.handle) };
             fx.fx = Fx::Unbuilt;
             log!("efeito descartado: o jogo destruiu a imagem de profundidade que ele usava");
         }
