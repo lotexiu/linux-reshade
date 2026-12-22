@@ -25,16 +25,29 @@ warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 # Pacotes de sistema por gerenciador. Rust não entra aqui (asdf/rustup, sem root).
+# A lista é a mesma em todos: compilador C e C++ (o fx2spv compila com g++), make, pkg-config,
+# vkcube/vulkaninfo, a validation layer, glslangValidator, spirv-val/spirv-opt, o GTK4 de
+# desenvolvimento (painel), git (o fx-tool baixa as dependências) e curl (rustup/AppImage).
+# No Fedora, gcc+make NÃO trazem o g++: sem gcc-c++ o setup passava e o fx-tool quebrava.
 pkg_cmd() {
   if have apt-get; then
-    echo "sudo apt-get install -y build-essential pkg-config vulkan-tools vulkan-validationlayers glslang-tools spirv-tools libgtk-4-dev"
+    echo "sudo apt-get install -y build-essential pkg-config vulkan-tools vulkan-validationlayers glslang-tools spirv-tools libgtk-4-dev git curl"
   elif have pacman; then
-    echo "sudo pacman -S --needed base-devel pkgconf vulkan-tools vulkan-validation-layers glslang spirv-tools gtk4"
+    echo "sudo pacman -S --needed base-devel pkgconf vulkan-tools vulkan-validation-layers glslang spirv-tools gtk4 git curl"
   elif have dnf; then
-    echo "sudo dnf install -y gcc make pkgconf-pkg-config vulkan-tools vulkan-validation-layers glslang spirv-tools gtk4-devel"
+    echo "sudo dnf install -y gcc gcc-c++ make pkgconf-pkg-config vulkan-tools vulkan-validation-layers glslang spirv-tools gtk4-devel git curl"
+  elif have zypper; then
+    echo "sudo zypper install -y gcc gcc-c++ make pkg-config vulkan-tools vulkan-validationlayers glslang spirv-tools gtk4-devel git curl"
+  elif have apk; then
+    echo "sudo apk add build-base pkgconf vulkan-tools vulkan-validation-layers glslang spirv-tools gtk4.0-dev git curl"
   else
     echo ""
   fi
+}
+
+# As dependências de sistema já estão todas aqui? (o que o setup/doctor conferem)
+system_deps_present() {
+  have cc && have g++ && have git && have curl && have vkcube && pkg-config --exists gtk4 2>/dev/null
 }
 
 cmd_setup() {
@@ -43,14 +56,27 @@ cmd_setup() {
     asdf plugin list | grep -qx rust || asdf plugin add rust
     (cd "$ROOT" && asdf install rust)
   elif ! have rustc; then
+    if ! have curl; then
+      warn "Sem asdf, sem rustc e sem curl: instale o curl (e os pacotes de sistema abaixo) e rode de novo."
+      local missing_curl_cmd; missing_curl_cmd="$(pkg_cmd)"
+      [ -n "$missing_curl_cmd" ] && echo "    $missing_curl_cmd" >&2
+      return 1
+    fi
     say "asdf ausente; instalando Rust via rustup (usuário, sem root)"
     curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
   fi
   local cmd; cmd="$(pkg_cmd)"
-  if [ -z "$cmd" ]; then
-    warn "Gerenciador de pacotes não reconhecido. Instale manualmente: compilador C, vulkan-tools (vkcube)."
-  elif have cc && have vkcube && pkg-config --exists gtk4 2>/dev/null; then
+  if system_deps_present; then
     say "Dependências de sistema já presentes"
+  elif [ -z "$cmd" ]; then
+    # Sem gerenciador conhecido não há o que rodar: lista tudo o que falta e sai limpo (sem
+    # fingir que o setup deu certo), para a pessoa instalar pelos meios da distro dela.
+    warn "Gerenciador de pacotes não reconhecido (conhecidos: apt-get, pacman, dnf, zypper, apk)."
+    warn "Instale manualmente: compilador C e C++ (gcc/g++), make, pkg-config, vulkan-tools (vkcube/vulkaninfo),"
+    warn "  a validation layer do Vulkan, glslang (glslangValidator), spirv-tools (spirv-val/spirv-opt),"
+    warn "  o GTK4 de desenvolvimento (>= 4.10, para o painel), git e curl. Depois rode de novo: scripts/dev.sh setup"
+    cmd_doctor
+    return 1
   else
     say "Faltam pacotes de sistema (precisa de root):"
     echo "    $cmd"
