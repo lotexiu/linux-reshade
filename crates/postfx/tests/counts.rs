@@ -139,3 +139,32 @@ fn cpu_do_present_benchmark() {
         gpu.destroy_targets(targets);
     }
 }
+
+/// Só a variante lida é copiada e alocada: leitura sRGB não copia a UNORM, e efeito que não amostra
+/// `COLOR` não mantém cópia nenhuma.
+#[test]
+fn only_the_copy_variant_a_pass_reads_is_made() {
+    let gpu = gpu_or_skip!();
+    unsafe {
+        // Invert com o sampler sRGB: antes copiava UNORM+sRGB (2 cópias, 2 imagens); agora só a sRGB.
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/Invert");
+        let dst = std::env::temp_dir().join(format!("counts-srgb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dst);
+        std::fs::create_dir_all(&dst).unwrap();
+        for entry in std::fs::read_dir(&src).unwrap().flatten() {
+            std::fs::copy(entry.path(), dst.join(entry.file_name())).unwrap();
+        }
+        let manifest = std::fs::read_to_string(dst.join("manifest.json")).unwrap().replace("\"srgb\":false", "\"srgb\":true");
+        std::fs::write(dst.join("manifest.json"), manifest).unwrap();
+        let srgb_read = Bundle::load(&dst).unwrap();
+        let _ = std::fs::remove_dir_all(&dst);
+        let (counts, allocated) = counts_of(&gpu, &[Step::named(&srgb_read, "Invert").unwrap()], FORMAT, None);
+        assert_eq!(counts.copies, 1, "{counts:?}");
+        assert_eq!(allocated, 1, "só a cópia sRGB");
+
+        let timer = bundle("Timer");
+        let (counts, allocated) = counts_of(&gpu, &[Step::named(&timer, "Timer").unwrap()], FORMAT, None);
+        assert_eq!(counts.copies, 0, "{counts:?}");
+        assert_eq!(allocated, 0, "sem amostrar COLOR, sem cópia alocada");
+    }
+}

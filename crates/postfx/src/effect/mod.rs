@@ -106,7 +106,9 @@ pub(crate) struct PassRes {
     pub viewport: [u32; 2],
     pub attachment_count: usize,
     pub num_vertices: u32,
-    pub samples_color: bool,
+    /// Amostra `COLOR` sem sRGB (precisa da cópia UNORM) / com `SRGBTexture` (precisa da cópia sRGB).
+    pub samples_color_unorm: bool,
+    pub samples_color_srgb: bool,
     /// O passe amostra a profundidade do jogo.
     pub samples_depth: bool,
     /// Escreve no frame com `SRGBWriteEnable`: desenha numa imagem sRGB e copia os bytes para o frame.

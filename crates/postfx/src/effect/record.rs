@@ -56,8 +56,8 @@ impl FrameCounts {
 pub struct Recording<'a> {
     pub device: &'a ash::Device,
     pub passes: &'a [PassRes],
-    /// Imagem de cópia do frame (alvo das amostragens de `COLOR`).
-    pub copy: vk::Image,
+    /// Cópia UNORM do frame, se algum passe amostra `COLOR` sem sRGB.
+    pub copy: Option<vk::Image>,
     /// Cópia sRGB do frame, se algum sampler lê o frame com `SRGBTexture`.
     pub copy_srgb: Option<vk::Image>,
     /// Espelho sRGB do frame, se algum passe escreve com `SRGBWriteEnable`.
@@ -236,7 +236,7 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize) -
             depth_transition(device, cb, d, d.layout, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL, &mut counts);
         }
         let mut frame_layout = rest_layout;
-        let mut copy_valid = false;
+        let mut copy_valid = [false; 2]; // [UNORM, sRGB]: cada variante só é copiada quando um passe a lê
         let layers = vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::COLOR, mip_level: 0, base_array_layer: 0, layer_count: 1 };
 
         let whole = vk::ImageCopy::default()
@@ -254,20 +254,24 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize) -
                 counts.timestamps += 1;
                 device.cmd_write_timestamp(cb, vk::PipelineStageFlags::BOTTOM_OF_PIPE, pool, 2 * k as u32);
             }
-            // A cópia do frame precisa refletir o que os passes anteriores escreveram nele.
-            if pass.samples_color && !copy_valid {
+            // A cópia do frame precisa refletir o que os passes anteriores escreveram nele. Só a
+            // variante que este passe lê é copiada (UNORM e/ou sRGB): copiar a outra é banda à toa.
+            let wanted = [(pass.samples_color_unorm, rec.copy), (pass.samples_color_srgb, rec.copy_srgb)];
+            if wanted.iter().zip(copy_valid).any(|((need, _), valid)| *need && !valid) {
                 transition(device, cb, frame, frame_layout, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, &mut counts);
                 frame_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
-                // Os mesmos bytes do frame, em formato UNORM e (se preciso) sRGB: a leitura de um sampler com
-                // `SRGBTexture` decodifica sozinha.
-                for copy in std::iter::once(rec.copy).chain(rec.copy_srgb) {
+                for (i, (need, copy)) in wanted.into_iter().enumerate() {
+                    if !need || copy_valid[i] {
+                        continue;
+                    }
+                    let copy = copy.expect("a variante pedida foi alocada na construção");
                     transition(device, cb, copy, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &mut counts);
                     counts.copies += 1;
                     counts.copy_bytes += frame_bytes;
                     device.cmd_copy_image(cb, frame, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, copy, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[whole]);
                     transition(device, cb, copy, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, &mut counts);
+                    copy_valid[i] = true;
                 }
-                copy_valid = true;
             }
 
             if let Some(c) = &pass.compute {
@@ -359,7 +363,7 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize) -
                 device.cmd_copy_image(cb, shadow, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, frame, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[whole]);
             }
             if pass.output == Output::Frame {
-                copy_valid = false; // o frame mudou: uma amostragem de COLOR depois precisa de cópia nova
+                copy_valid = [false; 2]; // o frame mudou: uma amostragem de COLOR depois precisa de cópia nova
             }
         }
 

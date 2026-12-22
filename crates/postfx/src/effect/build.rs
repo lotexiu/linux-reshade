@@ -32,7 +32,7 @@ impl Effect {
         let through_work = working_format != target.format;
 
         // ---- Verificações da v1 (antes de criar qualquer coisa) ----
-        let mut samples_color = vec![false; tech.passes.len()];
+        let mut samples_color = vec![[false; 2]; tech.passes.len()]; // [UNORM, sRGB] por passe
         let mut samples_depth = vec![false; tech.passes.len()];
         let file_srgb = file_texture_srgb(m)?;
         for (k, pass) in tech.passes.iter().enumerate() {
@@ -48,7 +48,7 @@ impl Effect {
                     return Err(unsupported(format!("sampler {:?}: sRGB read of a render target texture", sampler.name)));
                 }
                 match tex.semantic.as_deref() {
-                    Some("COLOR") => samples_color[k] = true,
+                    Some("COLOR") => samples_color[k][usize::from(sampler.srgb)] = true,
                     Some("DEPTH") => {
                         let Some(depth) = &target.depth else {
                             return Err(crate::Error::NeedsDepth { pass: k, layout_unknown: false });
@@ -69,14 +69,26 @@ impl Effect {
             }
         }
 
+        // Sem contraparte sRGB do formato de trabalho, a leitura `SRGBTexture` lê a cópia UNORM
+        // (como antes): a variante pedida vira a UNORM, para não alocar nem copiar o que não existe.
+        if convert::srgb_counterpart(working_format).is_none() {
+            for c in &mut samples_color {
+                c[0] |= c[1];
+                c[1] = false;
+            }
+        }
+
         // ---- Imagens ----
-        self.copy = unsafe { BackbufferCopies::new(device, memory, working_format, target.extent, 1)? };
+        // Só a cópia que algum passe lê é alocada: UNORM para `COLOR` sem sRGB, sRGB para
+        // `SRGBTexture` sobre `COLOR` (um sampler sRGB de textura de arquivo não pede cópia nenhuma).
+        if samples_color.iter().any(|c| c[0]) {
+            self.copy = unsafe { BackbufferCopies::new(device, memory, working_format, target.extent, 1)? };
+        }
         if let Some(srgb) = convert::srgb_counterpart(working_format) {
-            let mut needs_copy = false;
+            let needs_copy = samples_color.iter().any(|c| c[1]);
             let mut needs_shadow = false;
             for pass in &tech.passes {
                 needs_shadow |= pass.srgb_write && pass.render_targets.iter().flatten().next().is_none();
-                needs_copy |= pass.samplers.iter().any(|sb| m.samplers[sb.sampler as usize].srgb);
             }
             if needs_copy {
                 let usage = vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED;
@@ -264,7 +276,7 @@ impl Effect {
                 unsafe { self.build_compute_pass(device, bundle, pass, samples_color[k], samples_depth[k])? };
                 continue;
             }
-            let mut res = PassRes { samples_color: samples_color[k], samples_depth: samples_depth[k], num_vertices: pass.num_vertices, ..PassRes::default() };
+            let mut res = PassRes { samples_color_unorm: samples_color[k][0], samples_color_srgb: samples_color[k][1], samples_depth: samples_depth[k], num_vertices: pass.num_vertices, ..PassRes::default() };
             // Só vale com um espelho (alvo de 8 bits); sem versão sRGB do formato, a flag é ignorada como no ReShade.
             res.srgb_shadow = pass.srgb_write && self.frame_srgb.image != vk::Image::null();
 
@@ -428,7 +440,7 @@ impl Effect {
             let rec = record::Recording {
                 device,
                 passes: &self.passes,
-                copy: self.copy.images[0].image,
+                copy: self.copy.images.first().map(|c| c.image),
                 copy_srgb: (self.copy_srgb.image != vk::Image::null()).then_some(self.copy_srgb.image),
                 shadow: (self.frame_srgb.image != vk::Image::null()).then_some(self.frame_srgb.image),
                 work: (self.work.image != vk::Image::null()).then_some(self.work.image),
@@ -450,14 +462,14 @@ impl Effect {
         device: &ash::Device,
         bundle: &Bundle,
         pass: &fx_bundle::manifest::Pass,
-        samples_color: bool,
+        samples_color: [bool; 2],
         samples_depth: bool,
     ) -> Result<(), Error> {
         let m = &bundle.manifest;
         let entry = pass.compute_entry.as_deref().unwrap_or_default();
         let dispatch = pass.dispatch.ok_or_else(|| Error::Invalid("passe de compute sem tamanho de despacho".into()))?;
         // Como não há render pass, o passe fica como "escreve texturas": não mexe no frame nem invalida a cópia dele.
-        self.passes.push(PassRes { samples_color, samples_depth, output: Output::Textures, compute: Some(ComputeRes { dispatch, ..ComputeRes::default() }), ..PassRes::default() });
+        self.passes.push(PassRes { samples_color_unorm: samples_color[0], samples_color_srgb: samples_color[1], samples_depth, output: Output::Textures, compute: Some(ComputeRes { dispatch, ..ComputeRes::default() }), ..PassRes::default() });
         let k = self.passes.len() - 1;
 
         let sampler_bindings: Vec<_> = pass
