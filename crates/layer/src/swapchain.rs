@@ -6,6 +6,19 @@ use crate::state::{DEVICES, DeviceData};
 use ash::vk::{self, Handle};
 use vk_layer::dispatch::dispatch_key;
 
+/// Criação patcheada com volta ao pedido original: a layer acrescenta uso/flags para o efeito
+/// funcionar, mas capacidade declarada não garante criação (formato, memória, combinação
+/// inválida). Se a criação patcheada falhar, tenta o pedido do jogo como veio: o jogo abre sem
+/// efeito neste recurso em vez de não abrir. Devolve `(resultado, caiu_para_o_original)`;
+/// `create(true)` cria patcheado, `create(false)` cria o original. Sem patch, uma tentativa só.
+pub(crate) fn create_with_fallback(patched: bool, mut create: impl FnMut(bool) -> vk::Result) -> (vk::Result, bool) {
+    let result = create(patched);
+    if patched && result != vk::Result::SUCCESS {
+        return (create(false), true);
+    }
+    (result, false)
+}
+
 /// Uso extra que o efeito precisa: escrever no swapchain (anexo de cor), copiá-lo e receber cópias (alvo sRGB, escrita sRGB).
 const EFFECT_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
     vk::ImageUsageFlags::COLOR_ATTACHMENT.as_raw() | vk::ImageUsageFlags::TRANSFER_SRC.as_raw() | vk::ImageUsageFlags::TRANSFER_DST.as_raw(),
@@ -56,13 +69,27 @@ pub unsafe extern "system" fn create_swapchain(
         }
 
         log!("vkCreateSwapchainKHR pedido: {}x{} uso={:#x} flags={:#x} imagens>={} modo={} formato={} estruturas encadeadas {:?}", info.image_extent.width, info.image_extent.height, info.image_usage.as_raw(), info.flags.as_raw(), info.min_image_count, info.present_mode.as_raw(), info.image_format.as_raw(), crate::log::chain_types(info.p_next));
-        let result = (data.swapchain.create_swapchain_khr)(device, &info, p_allocator, p_swapchain);
+        let patched_usage = info.image_usage;
+        let mut patched_result = vk::Result::SUCCESS;
+        let (result, fell_back) = create_with_fallback(supported && patched_usage != (*p_create_info).image_usage, |patched| {
+            let attempt = if patched { &info } else { &*p_create_info };
+            let result = (data.swapchain.create_swapchain_khr)(device, attempt, p_allocator, p_swapchain);
+            if patched {
+                patched_result = result;
+            }
+            result
+        });
         if result != vk::Result::SUCCESS {
             return result;
         }
+        if fell_back {
+            log!("vkCreateSwapchainKHR com uso extra falhou ({}); criado com o pedido original, sem efeito neste swapchain", patched_result.as_raw());
+        }
         let swapchain = *p_swapchain;
         let images = swapchain_images(&data, device, swapchain);
-        let unusable = if !supported {
+        let unusable = if fell_back {
+            Some(format!("creating the swapchain with the extra usage the effect needs failed ({}); it was created as the game asked, without effect", patched_result.as_raw()))
+        } else if !supported {
             Some("the swapchain does not accept the extra usage the effect needs (COLOR_ATTACHMENT | TRANSFER_SRC | TRANSFER_DST)".to_string())
         } else if images.is_empty() {
             Some("could not get the swapchain images".to_string())
@@ -104,5 +131,40 @@ pub unsafe extern "system" fn destroy_swapchain(
             fx.destroy(&data.device);
         }
         (data.swapchain.destroy_swapchain_khr)(device, swapchain, p_allocator);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patched_creation_failure_retries_the_original_request() {
+        // Falha injetada na criação patcheada: o pedido original é tentado e vale.
+        let mut attempts = Vec::new();
+        let (result, fell_back) = create_with_fallback(true, |patched| {
+            attempts.push(patched);
+            if patched { vk::Result::ERROR_OUT_OF_DEVICE_MEMORY } else { vk::Result::SUCCESS }
+        });
+        assert_eq!(result, vk::Result::SUCCESS);
+        assert!(fell_back);
+        assert_eq!(attempts, [true, false]);
+
+        // Sem patch, uma tentativa só; com patch que funciona, idem.
+        let mut attempts = Vec::new();
+        let (result, fell_back) = create_with_fallback(false, |patched| {
+            attempts.push(patched);
+            vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
+        });
+        assert_eq!(result, vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+        assert!(!fell_back);
+        assert_eq!(attempts, [false]);
+
+        let (result, fell_back) = create_with_fallback(true, |_| vk::Result::SUCCESS);
+        assert_eq!((result, fell_back), (vk::Result::SUCCESS, false));
+
+        // Se o original também falha, o erro devolvido é o do pedido do jogo.
+        let (result, fell_back) = create_with_fallback(true, |patched| if patched { vk::Result::ERROR_OUT_OF_HOST_MEMORY } else { vk::Result::ERROR_OUT_OF_DEVICE_MEMORY });
+        assert_eq!((result, fell_back), (vk::Result::ERROR_OUT_OF_DEVICE_MEMORY, true));
     }
 }

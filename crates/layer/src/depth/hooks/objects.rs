@@ -14,17 +14,33 @@ pub(super) unsafe extern "system" fn create_image(
         let is_depth = c.image_type == vk::ImageType::TYPE_2D && is_depth_format(c.format) && c.usage.contains(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT);
         // Armado: acrescenta `SAMPLED` (sem MSAA, e só se o formato aceita) para os efeitos amostrarem a imagem original.
         let mut patched = *c;
-        let mut forward = p_create_info;
-        if is_depth && data.depth.armed && (c.samples == vk::SampleCountFlags::TYPE_1 || msaa_sampleable(&data, c)) {
+        // Transitória não pode ser amostrada nem copiada (o uso dela é só anexo), e protegida
+        // não pode ser lida fora do contexto protegido: nessas, nem tenta patchear.
+        let patchable = !c.usage.contains(vk::ImageUsageFlags::TRANSIENT_ATTACHMENT) && !c.flags.contains(vk::ImageCreateFlags::PROTECTED);
+        if is_depth && data.depth.armed && patchable && (c.samples == vk::SampleCountFlags::TYPE_1 || msaa_sampleable(&data, c)) {
             // `SAMPLED` para os efeitos lerem a original; `TRANSFER_SRC` para a foto de um passe (cópia). Só o que o formato aceita.
             for (flag, feature) in [(vk::ImageUsageFlags::SAMPLED, vk::FormatFeatureFlags::SAMPLED_IMAGE), (vk::ImageUsageFlags::TRANSFER_SRC, vk::FormatFeatureFlags::TRANSFER_SRC)] {
                 if !c.usage.contains(flag) && format_supports(&data, c.format, c.tiling, feature) {
                     patched.usage |= flag;
-                    forward = &patched;
                 }
             }
         }
-        let result = (data.device.fp_v1_0().create_image)(device, forward, p_allocator, p_image);
+        // Combinação que a checagem de formato não pega (esparsa, limites do driver): se a
+        // criação patcheada falhar, volta ao pedido original e a imagem fica sem `SAMPLED`
+        // (a candidata aparece recusada com motivo, o jogo não falha por causa da layer).
+        let mut patched_result = vk::Result::SUCCESS;
+        let (result, fell_back) = crate::swapchain::create_with_fallback(patched.usage != c.usage, |use_patched| {
+            let attempt = if use_patched { &patched } else { c };
+            let result = (data.device.fp_v1_0().create_image)(device, attempt, p_allocator, p_image);
+            if use_patched {
+                patched_result = result;
+            }
+            result
+        });
+        if fell_back && result == vk::Result::SUCCESS {
+            log!("imagem de profundidade {}x{} criada sem o uso extra: a criação patcheada falhou ({})", c.extent.width, c.extent.height, patched_result.as_raw());
+        }
+        let forward = if fell_back { c } else { &patched };
         if result == vk::Result::SUCCESS {
             // Imagem nova (talvez num handle reusado): nenhuma resposta/registro da anterior vale.
             data.depth.screen.forget_image((*p_image).as_raw());
@@ -161,7 +177,10 @@ pub(super) unsafe extern "system" fn create_render_pass(
             patched.p_attachments = attachments_copy.as_ptr();
         }
         let forward: *const vk::RenderPassCreateInfo<'_> = if attachments_copy.is_empty() { p_create_info } else { &patched };
-        let result = (data.device.fp_v1_0().create_render_pass)(device, forward, p_allocator, p_render_pass);
+        let (result, fell_back) = crate::swapchain::create_with_fallback(!attachments_copy.is_empty(), |use_patched| {
+            (data.device.fp_v1_0().create_render_pass)(device, if use_patched { forward } else { p_create_info }, p_allocator, p_render_pass)
+        });
+        let forward = if fell_back { p_create_info } else { forward };
         if result == vk::Result::SUCCESS {
             let c = &*forward;
             if !c.p_attachments.is_null() {
@@ -209,7 +228,10 @@ pub(super) unsafe extern "system" fn create_render_pass2(
             patched.p_attachments = attachments_copy.as_ptr();
         }
         let forward: *const vk::RenderPassCreateInfo2<'_> = if attachments_copy.is_empty() { p_create_info } else { &patched };
-        let result = next(device, forward, p_allocator, p_render_pass);
+        let (result, fell_back) = crate::swapchain::create_with_fallback(!attachments_copy.is_empty(), |use_patched| {
+            next(device, if use_patched { forward } else { p_create_info }, p_allocator, p_render_pass)
+        });
+        let forward = if fell_back { p_create_info } else { forward };
         if result == vk::Result::SUCCESS {
             let c = &*forward;
             if !c.p_attachments.is_null() {
