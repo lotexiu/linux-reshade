@@ -100,6 +100,17 @@ impl Effect {
             }
         }
 
+        // Quem pode ler mipmaps de cada textura: um sampler desta técnica com `max_lod > 0`, ou outra
+        // etapa da cadeia (textura compartilhada). Sem consumidor, gerar mips é banda à toa.
+        self.mip_wanted = m
+            .textures
+            .iter()
+            .map(|t| {
+                tech.passes.iter().flat_map(|pass| &pass.samplers).any(|sb| m.samplers.get(sb.sampler as usize).is_some_and(|sampler| sampler.texture == t.unique_name && sampler.max_lod > 0.0))
+                    || shared.as_deref().is_some_and(|shared| shared.uses(&t.unique_name).sampled_mips)
+            })
+            .collect();
+
         // Texturas intermediárias: todas as que são render target, para qualquer passe poder usá-las.
         let tex_index: HashMap<&str, usize> = m.textures.iter().enumerate().map(|(i, t)| (t.unique_name.as_str(), i)).collect();
         self.textures = m.textures.iter().map(|_| GpuImage::default()).collect();
@@ -308,7 +319,7 @@ impl Effect {
             if output == Output::Textures {
                 for name in &some {
                     let (t, image) = (&m.textures[tex_index[*name]], &self.textures[tex_index[*name]]);
-                    if image.levels > 1 && pass.generate_mipmaps {
+                    if image.levels > 1 && pass.generate_mipmaps && self.mip_wanted.get(tex_index[name]).copied().unwrap_or(false) {
                         let linear = !matches!(t.format, TextureFormat::R32f | TextureFormat::Rg32f | TextureFormat::Rgba32f);
                         res.mips.push(MipChain { image: image.image, extent: vk::Extent2D { width: t.width, height: t.height }, levels: image.levels, linear });
                     }
@@ -565,7 +576,7 @@ impl Effect {
             // Como o ReShade: uma textura com níveis de mipmap que um passe de compute escreve (no nível 0) ganha os níveis
             // seguintes logo depois do passe. Efeitos como o DOF do Marty escrevem a cor de fundo e de frente por compute e depois a
             // leem em níveis mais altos quando o desfoque é grande; sem isso esses níveis ficam vazios e a imagem sai preta.
-            if image.levels > 1 && storage.level == 0 && pass.generate_mipmaps && !self.passes[k].mips.iter().any(|c| c.image == image.image) {
+            if image.levels > 1 && storage.level == 0 && pass.generate_mipmaps && self.mip_wanted.get(index).copied().unwrap_or(false) && !self.passes[k].mips.iter().any(|c| c.image == image.image) {
                 let linear = !matches!(tex.format, TextureFormat::R32f | TextureFormat::Rg32f | TextureFormat::Rgba32f);
                 self.passes[k].mips.push(MipChain { image: image.image, extent: vk::Extent2D { width: tex.width, height: tex.height }, levels: image.levels, linear });
             }
@@ -691,7 +702,7 @@ impl Effect {
                     .image_subresource(vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::COLOR, mip_level: 0, base_array_layer: 0, layer_count: 1 })
                     .image_extent(vk::Extent3D { width: image.width, height: image.height, depth: 1 });
                 device.cmd_copy_buffer_to_image(cb, staging.last().expect("acabou de entrar").buffer(), gpu.image, L::TRANSFER_DST_OPTIMAL, &[region]);
-                if gpu.levels > 1 {
+                if gpu.levels > 1 && self.mip_wanted.get(i).copied().unwrap_or(false) {
                     mipped.push(MipChain { image: gpu.image, extent: vk::Extent2D { width: image.width, height: image.height }, levels: gpu.levels, linear: true });
                 }
             }
@@ -703,7 +714,7 @@ impl Effect {
             }
             for &i in upload {
                 let gpu = &self.textures[i];
-                let range = if gpu.levels > 1 { COLOR_RANGE } else { ALL_LEVELS };
+                let range = if gpu.levels > 1 && self.mip_wanted.get(i).copied().unwrap_or(false) { COLOR_RANGE } else { ALL_LEVELS };
                 to_read.push(barrier(gpu.image, range, L::TRANSFER_DST_OPTIMAL, L::SHADER_READ_ONLY_OPTIMAL, vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::SHADER_READ));
             }
             device.cmd_pipeline_barrier(

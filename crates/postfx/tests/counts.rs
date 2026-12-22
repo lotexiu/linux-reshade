@@ -180,3 +180,27 @@ fn mip_generation_counts_blits_without_global_barriers() {
         assert_eq!(counts.global_barriers, 1, "{counts:?}"); // só a barreira global do efeito
     }
 }
+
+/// Sem consumidor de mipmap (`max_lod = 0` no sampler da textura), a cadeia de mips não é gerada.
+#[test]
+fn mips_are_not_generated_without_a_consumer() {
+    let gpu = gpu_or_skip!();
+    unsafe {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/Mip");
+        let dst = std::env::temp_dir().join(format!("counts-mip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dst);
+        std::fs::create_dir_all(&dst).unwrap();
+        for entry in std::fs::read_dir(&src).unwrap().flatten() {
+            std::fs::copy(entry.path(), dst.join(entry.file_name())).unwrap();
+        }
+        // O segundo sampler é o da textura com mipmaps: max_lod 0 = só o nível 0 é lido.
+        let manifest = std::fs::read_to_string(dst.join("manifest.json")).unwrap();
+        let at = manifest.rfind("\"max_lod\":3.40282347e+38").unwrap();
+        let manifest = format!("{}\"max_lod\":0{}", &manifest[..at], &manifest[at + "\"max_lod\":3.40282347e+38".len()..]);
+        std::fs::write(dst.join("manifest.json"), manifest).unwrap();
+        let bundle = Bundle::load(&dst).unwrap();
+        let _ = std::fs::remove_dir_all(&dst);
+        let (counts, _) = counts_of(&gpu, &[Step::named(&bundle, "Mip").unwrap()], FORMAT, None);
+        assert_eq!(counts.blits, 0, "{counts:?}");
+    }
+}

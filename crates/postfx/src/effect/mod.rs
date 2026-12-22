@@ -171,6 +171,9 @@ pub struct Effect {
     pending_init: Option<PendingInit>,
     /// Paralelo a `textures`: esta etapa criou a imagem (e a inicializa); falso se veio de outra etapa.
     init_here: Vec<bool>,
+    /// Paralelo a `textures`: algum consumidor (esta técnica ou outra etapa da cadeia) pode amostrar
+    /// níveis de mipmap acima do 0 desta textura. Sem isso, a cadeia de mips não é gerada.
+    mip_wanted: Vec<bool>,
     samplers: Vec<vk::Sampler>,
     /// Views (um nível cada) das imagens de armazenamento dos passes de compute.
     storage_views: Vec<vk::ImageView>,

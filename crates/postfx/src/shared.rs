@@ -29,6 +29,9 @@ impl Desc {
 pub(crate) struct Uses {
     pub render_target: bool,
     pub stored: bool,
+    /// Alguma etapa amostra a textura podendo ler níveis de mipmap acima do 0 (`max_lod > 0`):
+    /// sem consumidor assim, gerar a cadeia de mips é trabalho à toa.
+    pub sampled_mips: bool,
 }
 
 #[derive(Default)]
@@ -59,6 +62,13 @@ fn uses_of(steps: &[Step<'_>]) -> HashMap<String, Uses> {
                     uses.entry(st.texture.clone()).or_default().stored = true;
                 }
             }
+            for b in &pass.samplers {
+                if let Some(sampler) = m.samplers.get(b.sampler as usize)
+                    && sampler.max_lod > 0.0
+                {
+                    uses.entry(sampler.texture.clone()).or_default().sampled_mips = true;
+                }
+            }
         }
     }
     uses
@@ -71,7 +81,7 @@ impl Shared {
         Self { uses: uses_of(steps), ..Self::default() }
     }
 
-    /// Acrescenta os usos de novas etapas à união (nunca diminui). `false` se alguma imagem já criada não tem os usos que as
+    /// Acrescenta os usos de novas etapas à união (nunca diminui). `false` se alguma imagem já criada não tem os usos (ou os mipmaps gerados) que as
     /// etapas pedem: nesse caso a cadeia precisa ser refeita do zero (a união já fica anotada para a refeita servir).
     pub fn merge_scan(&mut self, steps: &[Step<'_>]) -> bool {
         let mut ok = true;
@@ -79,8 +89,9 @@ impl Shared {
             let entry = self.uses.entry(name.clone()).or_default();
             entry.render_target |= u.render_target;
             entry.stored |= u.stored;
+            entry.sampled_mips |= u.sampled_mips;
             if let Some(created) = self.created.get(&name)
-                && ((u.render_target && !created.render_target) || (u.stored && !created.stored))
+                && ((u.render_target && !created.render_target) || (u.stored && !created.stored) || (u.sampled_mips && !created.sampled_mips))
             {
                 ok = false;
             }
@@ -89,16 +100,17 @@ impl Shared {
     }
 
     /// A união dos usos vista até aqui (para a próxima cadeia a criar já nascer com eles).
-    pub fn known_uses(&self) -> HashMap<String, (bool, bool)> {
-        self.uses.iter().map(|(k, u)| (k.clone(), (u.render_target, u.stored))).collect()
+    pub fn known_uses(&self) -> HashMap<String, (bool, bool, bool)> {
+        self.uses.iter().map(|(k, u)| (k.clone(), (u.render_target, u.stored, u.sampled_mips))).collect()
     }
 
     /// Começa com usos já conhecidos (de uma cadeia anterior).
-    pub fn with_known_uses(mut self, known: &HashMap<String, (bool, bool)>) -> Self {
-        for (name, (render_target, stored)) in known {
+    pub fn with_known_uses(mut self, known: &HashMap<String, (bool, bool, bool)>) -> Self {
+        for (name, (render_target, stored, sampled_mips)) in known {
             let entry = self.uses.entry(name.clone()).or_default();
             entry.render_target |= *render_target;
             entry.stored |= *stored;
+            entry.sampled_mips |= *sampled_mips;
         }
         self
     }
