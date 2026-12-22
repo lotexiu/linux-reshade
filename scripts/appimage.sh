@@ -5,6 +5,10 @@
 #
 # Uso: scripts/appimage.sh [--appdir-only]   (--appdir-only monta só a pasta AppDir, sem baixar nada nem empacotar: serve para testar o AppRun)
 # A distribuição que roda o AppImage precisa ter a glibc pelo menos tão nova quanto a da máquina que o montou.
+# Os tetos são conferidos abaixo (scripts/check-glibc.sh): a layer falha acima de
+# LINUX_RESHADE_LAYER_GLIBC_MAX (padrão 2.34, o runtime soldier da Steam) e avisa acima de 2.31
+# (sniper/Steam Deck); os binários só falham se LINUX_RESHADE_GLIBC_MAX for declarado — sem ele,
+# os máximos são impressos, para a decisão do piso ser consciente e não um acidente da máquina.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -12,6 +16,7 @@ cd "$ROOT"
 [ -f "$HOME/.asdf/asdf.sh" ] && . "$HOME/.asdf/asdf.sh"
 export PATH="$HOME/.cargo/bin:$PATH"
 say() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
 
 VERSION="$(awk -F'"' '/^version/{print $2; exit}' Cargo.toml)"
 DIST="$ROOT/dist"; APPDIR="$DIST/AppDir"; TOOLS="$DIST/tools"
@@ -38,6 +43,17 @@ for branch in slim legacy; do
 done
 install -m644 packaging/linux-reshade.desktop "$APPDIR/usr/share/applications/linux-reshade.desktop"
 install -m644 packaging/linux-reshade.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/linux-reshade.svg"
+
+say "tetos de glibc dos artefatos"
+scripts/check-glibc.sh "${LINUX_RESHADE_LAYER_GLIBC_MAX:-2.34}" "$APPDIR/usr/lib/liblinux_reshade_layer.so"
+scripts/check-glibc.sh 2.31 "$APPDIR/usr/lib/liblinux_reshade_layer.so" 2>/dev/null ||
+  warn "a layer está acima de GLIBC_2.31: pode não carregar no runtime sniper/Steam Deck (compile numa distro mais velha para baixar o piso)"
+if [ -n "${LINUX_RESHADE_GLIBC_MAX:-}" ]; then
+  scripts/check-glibc.sh "$LINUX_RESHADE_GLIBC_MAX" "$APPDIR/usr/bin/lrpanel" "$APPDIR/usr/bin/lrctl" "$APPDIR/usr/bin/fx2spv"
+else
+  scripts/check-glibc.sh --report "$APPDIR/usr/bin/lrpanel" "$APPDIR/usr/bin/lrctl" "$APPDIR/usr/bin/fx2spv"
+  say "sem LINUX_RESHADE_GLIBC_MAX: o AppImage só abre em distro com glibc >= os máximos acima"
+fi
 
 if [ "${1:-}" = "--appdir-only" ]; then
   rm -f "$APPDIR/AppRun"; install -m755 packaging/AppRun "$APPDIR/AppRun"
