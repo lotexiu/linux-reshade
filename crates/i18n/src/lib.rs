@@ -169,6 +169,17 @@ fn lookup(text: &str) -> Option<&'static str> {
 }
 
 /// Traduz um texto fixo (o texto em inglês do código é a chave).
+/// Um número com o separador decimal do idioma atual (`0,42` em português, `0.42` em inglês).
+pub fn number(value: f64, decimals: usize) -> String {
+    let text = format!("{value:.decimals$}");
+    let code = current().code.as_str();
+    if code.starts_with("pt") || code.starts_with("es") || code.starts_with("de") || code.starts_with("fr") {
+        text.replace('.', ",")
+    } else {
+        text
+    }
+}
+
 pub fn tr(text: &'static str) -> &'static str {
     lookup(text).unwrap_or(text)
 }
