@@ -39,6 +39,12 @@ Também feito nesta etapa: sRGB (8 bits), mipmaps, texturas de arquivo (PNG), o 
 no `fx2spv` (`tools/fx2spv/patches`), a pasta de dados padrão (`~/.local/share/linux-reshade`), o id do jogo
 pelo executável (`exe=` no status).
 
+Fase 6 (performance barata e medível, 2026-12-22): medição fechada (carimbo próprio da cópia de profundidade do present, custo na
+linha do efeito, `lrctl stats export`), cópias/barreiras contadas por quadro em teste (`crates/postfx/tests/counts.rs`) e estreitadas
+um a um com validation limpa (0 barreiras ALL/ALL na cadeia sintética), mipmaps só com consumidor, resolve MSAA uma vez por quadro,
+CPU do present sem alocações por quadro e uniforms só quando mudam. Ping-pong A/B **não** foi implementado: desenho e gate numérico
+em `docs/arquitetura/eficiencia.md`, à espera do baseline na GPU real. Nenhum ganho em ms foi afirmado sem medição no jogo.
+
 Verificado ao fim: `cargo test --workspace --exclude linux-reshade-gui`, e de ponta a ponta `validate`,
 `smoke-auto`, `smoke-layer` e `smoke-preset` (todos passaram). **Não rodados depois das mudanças**: `smoke-steam`
 e `panel-smoke`. Numa cadeia real de 4 a 7 efeitos da pasta do dono, na GPU NVIDIA com a validation layer: sem
