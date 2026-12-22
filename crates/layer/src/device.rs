@@ -63,6 +63,8 @@ pub unsafe extern "system" fn create_device(
             |name| std::mem::transmute(next_gdpa(handle, name.as_ptr())),
             handle,
         );
+        // SAFETY: dispositivo recém-criado e vivo até o `vkDestroyDevice`, onde a guarda cai.
+        let pipeline_cache = postfx::pipeline_cache::acquire(&device);
         let swapchain = ash::khr::swapchain::DeviceFn::load(|name| std::mem::transmute(next_gdpa(handle, name.as_ptr())));
         let memory = instance.instance.get_physical_device_memory_properties(physical_device);
         DEVICES.insert(
@@ -72,6 +74,7 @@ pub unsafe extern "system" fn create_device(
                 physical_device,
                 memory,
                 device,
+                pipeline_cache: Mutex::new(Some(pipeline_cache)),
                 next_gdpa,
                 swapchain,
                 set_loader_data,
@@ -107,6 +110,9 @@ pub unsafe extern "system" fn destroy_device(device: vk::Device, p_allocator: *c
             }
             crate::effect::reap_semaphores(&data.device, true);
             crate::depth::destroy(&data);
+            // Solta a guarda do dispositivo (grava e destrói o cache se era a última) e força o
+            // resto: nenhum `VkPipelineCache` pode sobrar para o `vkDestroyDevice` abaixo.
+            drop(data.pipeline_cache.lock().unwrap().take());
             postfx::pipeline_cache::release(&data.device);
             (data.device.fp_v1_0().destroy_device)(device, p_allocator);
         }
