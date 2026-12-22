@@ -37,6 +37,56 @@ fn forget_changed(previous: &[(String, String)], wanted: &[(String, String)]) ->
 /// Código de saída de `lrctl keys` quando a pessoa recusou o registro dos atalhos na janela do sistema.
 pub const KEYS_DENIED: u8 = 42;
 
+/// Código de saída de `lrctl keys` quando o sistema não oferece atalhos globais (sem portal
+/// GlobalShortcuts: Sway/wlroots, COSMIC, GNOME antigo, X11). Sem um código à parte, o daemon
+/// relançava o processo a cada segundo, para sempre, nesses ambientes.
+pub const KEYS_UNAVAILABLE: u8 = 43;
+
+/// Freio dos relançamentos do `lrctl keys`: cada morte rápida espera o dobro da anterior
+/// (5 s, 10 s, 20 s, ...), com teto de 5 min. Um processo que viveu bastante (o portal caiu no
+/// meio da sessão) zera a contagem, e abrir o painel tenta de novo na hora — é o sinal de que a
+/// pessoa mexeu no ambiente. A recusa (`KEYS_DENIED`) continua sem relançamento até o painel abrir.
+#[derive(Default)]
+struct KeysRetry {
+    failures: u32,
+    retry_at: Option<std::time::Instant>,
+    unavailable_logged: bool,
+}
+
+impl KeysRetry {
+    /// Quanto esperar após a n-ésima morte seguida (n >= 1).
+    fn delay(failures: u32) -> std::time::Duration {
+        let secs = 5u64.checked_shl(failures.saturating_sub(1).min(6)).unwrap_or(300).min(300);
+        std::time::Duration::from_secs(secs)
+    }
+
+    fn may_spawn(&self, now: std::time::Instant) -> bool {
+        self.retry_at.is_none_or(|at| now >= at)
+    }
+
+    /// Registra uma morte (ou uma falha ao nascer) e devolve a espera até o próximo relançamento.
+    /// `lived` é quanto o processo viveu; quem viveu >= 60 s não conta como falha seguida.
+    fn on_failure(&mut self, now: std::time::Instant, lived: std::time::Duration) -> std::time::Duration {
+        if lived >= std::time::Duration::from_secs(60) {
+            self.failures = 0;
+            self.unavailable_logged = false;
+        }
+        self.failures = self.failures.saturating_add(1);
+        let delay = Self::delay(self.failures);
+        self.retry_at = Some(now + delay);
+        delay
+    }
+
+    /// O aviso "sem portal" sai uma vez por sequência de falhas, não a cada relançamento.
+    fn log_unavailable_once(&mut self) -> bool {
+        !std::mem::replace(&mut self.unavailable_logged, true)
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// O processo dos atalhos (`lrctl keys`) enquanto algum jogo com a layer está aberto.
 static KEYS_CHILD: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
 
@@ -91,35 +141,61 @@ pub fn run(state: &ipc::Writer) -> Result<(), Error> {
         let exe = std::env::current_exe().map_err(|e| Error::Backend(e.to_string()))?;
         let mut missing_since: Option<std::time::Instant> = None;
         let (mut denied, mut panel_was_open) = (false, false);
+        let (mut retry, mut spawned_at) = (KeysRetry::default(), None);
         loop {
             std::thread::sleep(std::time::Duration::from_secs(1));
             let present = true; let _ = always;
             let mut slot = KEYS_CHILD.lock().unwrap_or_else(|e| e.into_inner());
             let panel = ipc::panel_open();
+            let mut exited = None;
             if slot.as_mut().is_some_and(|c| match c.try_wait().ok().flatten() {
                 Some(status) => {
-                    denied |= status.code() == Some(i32::from(KEYS_DENIED));
+                    exited = status.code();
                     true
                 }
                 None => false,
             }) {
-                control_core::logln!("{}", if denied { tr("shortcut registration refused: it is asked again when the panel is opened") } else { tr("the shortcuts process ended") });
                 *slot = None;
+                let lived = spawned_at.take().map(|at: std::time::Instant| at.elapsed()).unwrap_or_default();
+                match exited {
+                    Some(code) if code == i32::from(KEYS_DENIED) => {
+                        denied = true;
+                        control_core::logln!("{}", tr("shortcut registration refused: it is asked again when the panel is opened"));
+                    }
+                    Some(code) if code == i32::from(KEYS_UNAVAILABLE) => {
+                        // Sem portal GlobalShortcuts não adianta relançar a cada segundo: espera
+                        // crescente (o portal pode aparecer) e um aviso claro, uma vez, com a saída.
+                        let delay = retry.on_failure(std::time::Instant::now(), lived);
+                        if retry.log_unavailable_once() {
+                            control_core::logln!("{}", fmt("global shortcuts unavailable (no GlobalShortcuts portal in this session): retrying in {}s, then less and less often; meanwhile use the panel or 'lrctl toggle'", &[&delay.as_secs()]));
+                        }
+                    }
+                    _ => {
+                        let delay = retry.on_failure(std::time::Instant::now(), lived);
+                        control_core::logln!("{}", fmt("the shortcuts process ended; retrying in {}s", &[&delay.as_secs()]));
+                    }
+                }
             }
             // Recusado na janela do sistema: não pede de novo a cada segundo; o painel, ao abrir, tenta mais uma vez.
+            // Abrir o painel também zera o freio: é o sinal de que a pessoa mexeu no ambiente.
             if panel && !panel_was_open {
                 denied = false;
+                retry.reset();
             }
             panel_was_open = panel;
-            match (present && !denied, slot.is_some()) {
+            match (present && !denied && retry.may_spawn(std::time::Instant::now()), slot.is_some()) {
                 (true, false) => {
                     missing_since = None;
                     match std::process::Command::new(&exe).arg("keys").spawn() {
                         Ok(child) => {
                             control_core::logln!("{}", tr("game open: global shortcuts on"));
+                            spawned_at = Some(std::time::Instant::now());
                             *slot = Some(child);
                         }
-                        Err(e) => control_core::elogln!("{}", fmt("could not start the shortcuts: {}", &[&e])),
+                        Err(e) => {
+                            let delay = retry.on_failure(std::time::Instant::now(), std::time::Duration::ZERO);
+                            control_core::elogln!("{}", fmt("could not start the shortcuts: {}; retrying in {}s", &[&e, &delay.as_secs()]));
+                        }
                     }
                 }
                 // Um jogo que fecha e abre em seguida (trocar de mapa) não deve soltar as teclas por um instante.
@@ -284,4 +360,55 @@ fn spawn_config_watch(config: &config::Config, techs: &[control_core::tech_keys:
             return;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::KeysRetry;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn backoff_doubles_until_the_ceiling() {
+        let delays: Vec<u64> = (1..=9).map(|n| KeysRetry::delay(n).as_secs()).collect();
+        assert_eq!(delays, vec![5, 10, 20, 40, 80, 160, 300, 300, 300]);
+    }
+
+    #[test]
+    fn a_dead_keys_process_is_not_respawned_every_second() {
+        let t0 = Instant::now();
+        let mut retry = KeysRetry::default();
+        assert!(retry.may_spawn(t0));
+        // Sem portal, o `lrctl keys` morre na hora: a próxima tentativa é só daqui a 5 s...
+        assert_eq!(retry.on_failure(t0, Duration::ZERO), Duration::from_secs(5));
+        assert!(!retry.may_spawn(t0 + Duration::from_secs(1)));
+        assert!(retry.may_spawn(t0 + Duration::from_secs(5)));
+        // ...e a seguinte, 10 s depois dela.
+        assert_eq!(retry.on_failure(t0 + Duration::from_secs(5), Duration::ZERO), Duration::from_secs(10));
+        assert!(!retry.may_spawn(t0 + Duration::from_secs(14)));
+        assert!(retry.may_spawn(t0 + Duration::from_secs(15)));
+    }
+
+    #[test]
+    fn a_long_lived_process_resets_the_count_and_the_warning() {
+        let t0 = Instant::now();
+        let mut retry = KeysRetry::default();
+        retry.on_failure(t0, Duration::ZERO);
+        retry.on_failure(t0, Duration::ZERO);
+        assert!(retry.log_unavailable_once());
+        assert!(!retry.log_unavailable_once());
+        // Viveu 10 min e caiu (o portal morreu no meio): volta à espera curta e avisa de novo.
+        assert_eq!(retry.on_failure(t0, Duration::from_secs(600)), Duration::from_secs(5));
+        assert!(retry.log_unavailable_once());
+    }
+
+    #[test]
+    fn opening_the_panel_retries_at_once() {
+        let t0 = Instant::now();
+        let mut retry = KeysRetry::default();
+        retry.on_failure(t0, Duration::ZERO);
+        retry.on_failure(t0, Duration::ZERO);
+        retry.reset();
+        assert!(retry.may_spawn(t0));
+        assert_eq!(retry.on_failure(t0, Duration::ZERO), Duration::from_secs(5));
+    }
 }

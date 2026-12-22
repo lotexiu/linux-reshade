@@ -288,7 +288,7 @@ could not restart the daemon: {}	não consegui reiniciar o daemon: {}
 could not run flatpak: {}	não consegui rodar o flatpak: {}
 could not save the depth choice: {}	não consegui gravar a escolha da profundidade: {}
 could not start the daemon	não consegui iniciar o daemon
-could not start the shortcuts: {}	não consegui iniciar os atalhos: {}
+could not start the shortcuts: {}; retrying in {}s	não consegui iniciar os atalhos: {}; tentando de novo em {}s
 created and chosen for {}: {}	criado e escolhido para {}: {}
 created: {}	criado: {}
 daemon from an older build replaced by this one	daemon de uma build anterior trocado por este
@@ -577,7 +577,8 @@ ReShade-compatible Vulkan layer for Linux	Camada Vulkan compatível com o ReShad
 panel or game open: shortcut keys active	painel ou jogo aberto: teclas de atalho ativas
 no panel or game open: shortcut keys released (F1, F2... go back to the other programs)	nenhum painel ou jogo aberto: teclas de atalho soltas (F1, F2... voltam para os outros programas)
 shortcut registration refused: it is asked again when the panel is opened	registro dos atalhos recusado: é pedido de novo quando o painel for aberto
-the shortcuts process ended	o processo dos atalhos terminou
+the shortcuts process ended; retrying in {}s	o processo dos atalhos terminou; tentando de novo em {}s
+global shortcuts unavailable (no GlobalShortcuts portal in this session): retrying in {}s, then less and less often; meanwhile use the panel or 'lrctl toggle'	atalhos globais indisponíveis (sem portal GlobalShortcuts nesta sessão): tentando de novo em {}s, e depois cada vez menos; enquanto isso, use o painel ou 'lrctl toggle'
 Compiling: {}	Compilando: {}
 Compiling: {} (+{})	Compilando: {} (+{})
 Effects are being compiled in the background; the change applies when they finish	Os efeitos estão sendo compilados em segundo plano; a mudança vale quando terminarem

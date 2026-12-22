@@ -217,6 +217,12 @@ pub fn run(command: Command, state: &ipc::Writer) -> ExitCode {
                 let _ = fail(shortcuts::Error::Denied);
                 ExitCode::from(crate::daemon::KEYS_DENIED)
             }
+            // Sem portal GlobalShortcuts nesta sessão: código à parte, para o daemon espaçar os
+            // relançamentos em vez de tentar a cada segundo para sempre.
+            Err(e @ shortcuts::Error::Unavailable(_)) => {
+                let _ = fail(e);
+                ExitCode::from(crate::daemon::KEYS_UNAVAILABLE)
+            }
             Err(e) => fail(e),
         },
         Command::Use { bundle: None, layer } => with_target(layer, state, use_none),
