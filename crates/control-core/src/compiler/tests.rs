@@ -306,7 +306,7 @@ fn the_schema_bundle_comes_from_an_open_game_or_falls_back_to_the_default_size()
     let f = fake("schema", OK_TOOL);
     let template = f.compiler.template("Sepia");
     let sc = |w, h, e| SwapchainStatus { width: w, height: h, format: 44, images: 3, effect: e };
-    let game = |sw: Vec<SwapchainStatus>| LiveLayer { id: "x".into(), status: LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), app: "A".into(), swapchains: sw } };
+    let game = |sw: Vec<SwapchainStatus>| LiveLayer { id: "x".into(), status: LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "A".into(), swapchains: sw } };
 
     // Sem jogo aberto: o tamanho padrão.
     assert_eq!(f.compiler.schema_bundle(&template, &[]).unwrap(), f.compiler.bundle_dir("Sepia", 1920, 1080));

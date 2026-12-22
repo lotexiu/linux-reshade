@@ -111,7 +111,7 @@ pub fn write(args: fmt::Arguments<'_>) {
 fn session_header() -> String {
     let exe = std::env::current_exe().map_or_else(|_| "?".into(), |p| p.display().to_string());
     let commit = option_env!("LINUX_RESHADE_BUILD_COMMIT").unwrap_or("sem commit de build");
-    let mut env: Vec<String> = ["DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "SteamAppId", "SteamGameId", "STEAM_COMPAT_DATA_PATH", "PROTON_VERSION", "WINEPREFIX", "DXVK_HUD"]
+    let mut env: Vec<String> = ["DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "SteamAppId", "SteamGameId", "STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_TOOL_PATHS", "PROTON_VERSION", "PROTONPATH", "UMU_ID", "WINEPREFIX", "DXVK_HUD"]
         .iter()
         .filter_map(|name| std::env::var_os(name).map(|v| format!("{name}={}", v.to_string_lossy())))
         .collect();

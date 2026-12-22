@@ -138,6 +138,9 @@ pub struct LayerStatus {
     pub exe: String,
     /// O nome que o jogo deu ao Vulkan (`VkApplicationInfo`), ou o do processo.
     pub app: String,
+    /// Em qual Proton a layer detectou o próprio processo (`/proc/self`); `None` numa layer
+    /// antiga, que não publica o campo. Ver `crate::proton`.
+    pub proton: Option<crate::proton::Detection>,
     pub swapchains: Vec<SwapchainStatus>,
 }
 
@@ -166,6 +169,9 @@ impl LayerStatus {
             self.swapchains.iter().rev().take(MAX_SWAPCHAINS).collect::<Vec<_>>().into_iter().rev().collect();
         loop {
             let mut text = format!("app={}\nexe={}\n", one_line(&self.app, 120), one_line(&self.exe, 120));
+            if let Some(d) = &self.proton {
+                text.push_str(&format!("proton={}\t{}\t{}\t{}\n", d.kind.code(), d.confidence.code(), one_line(&d.detail, 80), one_line(&d.evidence.join("; "), 300)));
+            }
             if !self.depth_passes.is_empty() {
                 text.push_str(&format!("depthpasses={}\n", one_line(&self.depth_passes, 700)));
             }
@@ -243,6 +249,14 @@ impl LayerStatus {
             match key {
                 "app" => status.app = value.to_string(),
                 "exe" => status.exe = value.to_string(),
+                "proton" => {
+                    let mut f = value.splitn(4, '\t');
+                    if let (Some(kind), Some(confidence)) = (f.next().and_then(crate::proton::Kind::from_code), f.next().and_then(crate::proton::Confidence::from_code)) {
+                        let detail = f.next().unwrap_or("").to_string();
+                        let evidence = f.next().unwrap_or("").split("; ").filter(|e| !e.is_empty()).map(str::to_string).collect();
+                        status.proton = Some(crate::proton::Detection { kind, confidence, detail, evidence });
+                    }
+                }
                 "depthpasses" => status.depth_passes = value.to_string(),
                 "perf" => {
                     let f: Vec<u32> = value.split('\t').filter_map(|v| v.parse().ok()).collect();
@@ -502,7 +516,7 @@ mod tests {
         let status = LayerStatus { perf: None,
             depth: Vec::new(), depth_passes: String::new(),
             techniques: Vec::new(),
-            exe: String::new(),
+            exe: String::new(), proton: None,
             app: "Idols of Ash".into(),
             swapchains: vec![
                 swapchain(1920, 1080, EffectState::Ready),
@@ -513,6 +527,21 @@ mod tests {
             ],
         };
         assert_eq!(LayerStatus::parse(&status.encode()), status);
+    }
+
+    #[test]
+    fn the_proton_detection_roundtrips_and_old_statuses_have_none() {
+        let detection = crate::proton::Detection {
+            kind: crate::proton::Kind::Experimental,
+            confidence: crate::proton::Confidence::High,
+            detail: "Proton - Experimental".into(),
+            evidence: vec!["STEAM_COMPAT_TOOL_PATHS: Proton - Experimental".into(), "maps: winevulkan".into()],
+        };
+        let status = LayerStatus { proton: Some(detection.clone()), app: "Jogo".into(), ..LayerStatus::default() };
+        assert_eq!(LayerStatus::parse(&status.encode()).proton, Some(detection));
+        // Status de layer antiga (sem a linha) e linha malformada: None, sem quebrar o resto.
+        assert_eq!(LayerStatus::parse("app=Jogo\nexe=Jogo\n").proton, None);
+        assert_eq!(LayerStatus::parse("app=Jogo\nproton=???\n").proton, None);
     }
 
     #[test]
@@ -557,7 +586,7 @@ mod tests {
     #[test]
     fn encoding_keeps_the_most_recent_swapchains_within_the_size_limit() {
         let many: Vec<_> = (0..40).map(|i| swapchain(1000 + i, 1000, EffectState::Failed("x".repeat(500)))).collect();
-        let text = LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), app: "A".repeat(500), swapchains: many }.encode();
+        let text = LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "A".repeat(500), swapchains: many }.encode();
         assert!(text.len() <= MAX_STATUS_BYTES, "{} bytes", text.len());
         let back = LayerStatus::parse(&text);
         assert!(back.app.len() <= 120, "o nome do jogo é cortado");
@@ -570,7 +599,7 @@ mod tests {
         let s = LayerStatus { perf: None,
             depth: Vec::new(), depth_passes: String::new(),
             techniques: Vec::new(),
-            exe: String::new(),
+            exe: String::new(), proton: None,
             app: "Jogo\nswapchain=1x1 44 3 ready".into(),
             swapchains: vec![swapchain(10, 10, EffectState::Failed("a\nb\u{0}c".into()))],
         };
@@ -585,13 +614,13 @@ mod tests {
         let writer = StatusWriter::create_in(&d).unwrap();
         assert!(live_layers_in(&d, Duration::ZERO).unwrap().is_empty(), "sem nada publicado ainda");
 
-        let status = LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), app: "RocketLeague.exe".into(), swapchains: vec![swapchain(1920, 1080, EffectState::Ready)] };
+        let status = LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "RocketLeague.exe".into(), swapchains: vec![swapchain(1920, 1080, EffectState::Ready)] };
         writer.publish(&status).unwrap();
         let live = live_layers_in(&d, Duration::ZERO).unwrap();
         assert_eq!(live.len(), 1);
         assert_eq!(live[0].status, status);
 
-        let newer = LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), app: "RocketLeague.exe".into(), swapchains: vec![swapchain(1914, 1048, EffectState::Waiting)] };
+        let newer = LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "RocketLeague.exe".into(), swapchains: vec![swapchain(1914, 1048, EffectState::Waiting)] };
         writer.publish(&newer).unwrap();
         assert_eq!(live_layers_in(&d, Duration::ZERO).unwrap()[0].status, newer, "a publicação nova substitui a antiga");
 
@@ -605,8 +634,8 @@ mod tests {
         let d = dir("two");
         let a = StatusWriter::create_in(&d).unwrap();
         let b = StatusWriter::create_in(&d).unwrap();
-        a.publish(&LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), app: "A".into(), swapchains: vec![] }).unwrap();
-        b.publish(&LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), app: "B".into(), swapchains: vec![] }).unwrap();
+        a.publish(&LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "A".into(), swapchains: vec![] }).unwrap();
+        b.publish(&LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "B".into(), swapchains: vec![] }).unwrap();
         let mut apps: Vec<_> = live_layers_in(&d, Duration::ZERO).unwrap().into_iter().map(|l| l.status.app).collect();
         apps.sort();
         assert_eq!(apps, ["A", "B"]);
@@ -616,7 +645,7 @@ mod tests {
     fn a_dead_layers_file_is_pruned_by_the_reader() {
         let d = dir("dead");
         let writer = StatusWriter::create_in(&d).unwrap();
-        writer.publish(&LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), app: "Morto".into(), swapchains: vec![] }).unwrap();
+        writer.publish(&LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "Morto".into(), swapchains: vec![] }).unwrap();
         writer.abandon(); // solta o flock sem apagar: é o que acontece quando o processo morre
         assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "o arquivo ficou para trás");
 

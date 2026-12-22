@@ -16,6 +16,7 @@ mod channel;
 pub mod plan;
 pub use clock::{clock, file_stamp};
 mod status;
+pub mod proton;
 
 pub use blob::{MAX_PARAM_BYTES, MAX_SELECTION_BYTES, PublishError};
 pub use channel::{ChannelReader, ChannelSelection, ChannelWriter, NO_EFFECT, PlanRead, channel_name, prune as prune_channels, prune_in as prune_channels_in};

@@ -288,7 +288,7 @@ mod tests {
             status: LayerStatus { perf: None,
                 depth: Vec::new(), depth_passes: String::new(),
                 techniques: Vec::new(),
-                exe: String::new(),
+                exe: String::new(), proton: None,
                 app: app.into(),
                 swapchains: sizes.iter().map(|&(w, h)| SwapchainStatus { width: w, height: h, format: 44, images: 3, effect: EffectState::Waiting }).collect(),
             },

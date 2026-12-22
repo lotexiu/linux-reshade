@@ -75,6 +75,20 @@ fn process_name() -> String {
     std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "?".into())
 }
 
+/// Em qual Proton este processo está, detectado uma vez de `/proc/self` (o pid publicado pode
+/// ser o do contêiner da Steam, então quem sabe é a própria layer). Na primeira publicação o
+/// swapchain já existe e o `winevulkan` já está carregado, que é o sinal mais forte.
+fn proton() -> ipc::proton::Detection {
+    static DETECTION: std::sync::OnceLock<ipc::proton::Detection> = std::sync::OnceLock::new();
+    DETECTION
+        .get_or_init(|| {
+            let detection = ipc::proton::detect_self();
+            log!("proton: {}", detection.summary());
+            detection
+        })
+        .clone()
+}
+
 fn publish(state: &mut State) {
     if state.writer.is_none() && !state.writer_failed {
         match StatusWriter::create() {
@@ -86,7 +100,7 @@ fn publish(state: &mut State) {
         }
     }
     if let Some(writer) = &state.writer {
-        let status = LayerStatus { perf: state.perf.clone(), depth: state.depth.clone(), depth_passes: state.depth_passes.clone(), techniques: state.techniques.clone(), exe: exe_name(), app: state.app.clone(), swapchains: state.swapchains.iter().map(|(_, s)| s.clone()).collect() };
+        let status = LayerStatus { perf: state.perf.clone(), depth: state.depth.clone(), depth_passes: state.depth_passes.clone(), techniques: state.techniques.clone(), exe: exe_name(), app: state.app.clone(), proton: Some(proton()), swapchains: state.swapchains.iter().map(|(_, s)| s.clone()).collect() };
         if let Err(e) = writer.publish(&status) {
             log!("não consegui publicar o status: {e}");
         }

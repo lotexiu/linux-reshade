@@ -36,7 +36,7 @@ fn open_game(id: &str) -> Vec<LiveLayer> {
         status: LayerStatus { perf: None,
             depth: Vec::new(), depth_passes: String::new(),
             techniques: Vec::new(),
-            exe: id.into(),
+            exe: id.into(), proton: None,
             app: "App".into(),
             swapchains: vec![SwapchainStatus { width: 800, height: 600, format: 44, images: 3, effect: EffectState::Idle }],
         },

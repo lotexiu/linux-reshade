@@ -242,7 +242,7 @@ mod tests {
             status: LayerStatus { perf: None,
                 depth: Vec::new(), depth_passes: String::new(),
                 techniques: Vec::new(),
-                exe: String::new(),
+                exe: String::new(), proton: None,
                 app: app.into(),
                 swapchains: swapchains
                     .iter()
