@@ -10,6 +10,8 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
+use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use vk_layer::guard::MutexRecover as _;
 
@@ -57,6 +59,8 @@ impl Sink {
             && let Some(file) = open_log(&self.path)
         {
             self.file = file;
+            // O fd de crash acompanha a rotação: sem isto ele apontaria para o backup `.1`.
+            CRASH_FD.store(self.file.as_raw_fd(), Ordering::Relaxed);
         }
         self.written = 0;
     }
@@ -77,6 +81,59 @@ pub fn write(args: fmt::Arguments<'_>) {
         let mut sink = sink.lock_recover();
         sink.write_line(&format!("[linux_reshade pid={} {}] {args}\n", std::process::id(), ipc::clock()));
     }
+}
+
+/// O fd do arquivo de log, guardado à parte para o caminho de falha (ver `crash`): escrever nele
+/// não pega o mutex do log nem aloca, então um pânico/sinal com o mutex preso (ex.: pânico
+/// formatando uma linha de log) não trava o processo em vez de deixá-lo morrer/degradar.
+/// -1 = sem log (ou ainda não preparado). O `File` vive no `SINK` pelo resto do processo, então
+/// o fd nunca fecha por baixo daqui.
+static CRASH_FD: AtomicI32 = AtomicI32::new(-1);
+
+/// Abre o arquivo de log já e guarda o fd para [`write_crash`]. Chamado na instalação do
+/// registro de falhas, antes de qualquer gancho rodar: o handler de sinal nunca abre arquivo.
+pub fn prime_crash_fd() {
+    if let Some(file) = sink() {
+        CRASH_FD.store(file.lock_recover().file.as_raw_fd(), Ordering::Relaxed);
+    }
+}
+
+/// Escreve direto no fd pré-aberto do log, sem mutex e sem alocação: é o caminho do gancho de
+/// pânico e do handler de sinal. Pode intercalar com uma linha normal em escrita — aceitável
+/// numa falha, e o arquivo é aberto com `O_APPEND`, então nada é sobrescrito.
+pub fn write_crash(bytes: &[u8]) {
+    let fd = CRASH_FD.load(Ordering::Relaxed);
+    if fd >= 0 {
+        write_all_fd(fd, bytes);
+    }
+}
+
+unsafe extern "C" {
+    #[link_name = "write"]
+    fn write_sys(fd: i32, buf: *const std::ffi::c_void, count: usize) -> isize;
+    fn __errno_location() -> *mut i32;
+}
+
+/// `write(2)` até acabar ou falhar de verdade (só `EINTR` repete). Sem alocação nem lock:
+/// seguro de chamar de um handler de sinal.
+fn write_all_fd(fd: i32, mut bytes: &[u8]) {
+    while !bytes.is_empty() {
+        // SAFETY: `bytes` é válido durante a chamada; `fd` é o do log (ou inválido, e o
+        // `write` só devolve erro).
+        let written = unsafe { write_sys(fd, bytes.as_ptr().cast(), bytes.len()) };
+        if written > 0 {
+            bytes = &bytes[written as usize..];
+        } else if written < 0 && unsafe { *__errno_location() } == libc_eintr() {
+            continue;
+        } else {
+            break;
+        }
+    }
+}
+
+/// `EINTR` no Linux (o valor é o mesmo em todas as arquiteturas suportadas).
+const fn libc_eintr() -> i32 {
+    4
 }
 
 macro_rules! log {
@@ -140,5 +197,22 @@ mod tests {
         sink.write_line("abcdefgh\n");
         assert_eq!(std::fs::read(&victim).unwrap(), [7u8; 17], "backup symlink não recebe o log");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "abcdefgh\n");
+    }
+
+    #[test]
+    fn write_all_fd_writes_everything_without_the_log_mutex() {
+        let path = std::env::temp_dir().join(format!("linux-reshade-log-test-{}", std::process::id()));
+        let file = OpenOptions::new().create(true).truncate(true).write(true).open(&path).unwrap();
+        write_all_fd(file.as_raw_fd(), b"SINAL 11\n");
+        write_all_fd(file.as_raw_fd(), b"segunda linha\n");
+        drop(file);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "SINAL 11\nsegunda linha\n");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn write_all_fd_with_a_bad_fd_only_fails() {
+        // Não panica nem trava: é o que o handler de sinal pode encontrar.
+        write_all_fd(-1, b"ninguem ouve\n");
     }
 }
