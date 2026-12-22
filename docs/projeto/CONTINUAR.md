@@ -51,6 +51,12 @@ só logando/publicando divergência (`depth-shadow v1`, status/diagnóstico/pain
 idêntico e caracterização da fase 4 intocada. Pesos sem calibração de jogo real; arestas e os passos que mandam
 ficam para depois da paridade em shadow. Detalhe em `docs/arquitetura/depth.md`.
 
+Fase 7, parte barata (2026-12-22): `lrctl doctor [--json]` (checks nomeados ok/aviso/falha com o
+que fazer, só leitura) e `lrctl doctor export [arquivo] [--json] [--yes]` (prévia redigida —
+casa/usuário/pid/ids longos fora — e só grava com `--yes`); estado por técnica no painel distingue
+arquivo que não existe, recusa conhecida da análise guardada, não compilado e aguardando depth.
+Falta do doctor completo: distribuição/driver detalhados, spirv-opt, portal e log da layer.
+
 Verificado ao fim: `cargo test --workspace --exclude linux-reshade-gui`, e de ponta a ponta `validate`,
 `smoke-auto`, `smoke-layer` e `smoke-preset` (todos passaram). **Não rodados depois das mudanças**: `smoke-steam`
 e `panel-smoke`. Numa cadeia real de 4 a 7 efeitos da pasta do dono, na GPU NVIDIA com a validation layer: sem

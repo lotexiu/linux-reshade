@@ -19,6 +19,12 @@ usage: lrctl <command> [options]
   current                         show the chosen effect
   effects                         list the effects that can be chosen by name
   layers                          show the games with the layer active: resolution, format, state
+  doctor [--json]                 named checks (ok/warning/failure) with what to do: layer installed,
+                                  data folder, compiler, daemon, open games, recent Xid
+  doctor export [file] [--json] [--yes]
+                                  diagnostic export with preview and redaction (home path, user, pid
+                                  and long ids removed): without a file it prints the preview; with a
+                                  file it only writes after --yes
   watch                           only compile, without the global shortcut (the daemon already does that)
   setup [--remove]                install (or remove) the Vulkan layer for the user: the library goes to ~/.local/share/linux-reshade/lib
   flatpak [list]                  list the Flatpak apps and whether linux-reshade is on for each one
@@ -131,6 +137,10 @@ pub enum Command {
     Preset { action: PresetAction, game: Option<String>, file: Option<PathBuf> },
     /// Mostra a detecção de Proton dos jogos abertos e o modo seguro; com `mode` e `game`, grava o interruptor.
     Proton { game: Option<String>, mode: Option<preset::game::SafeMode> },
+    /// `lrctl doctor [--json]`: checks nomeados com o que fazer.
+    Doctor { json: bool },
+    /// `lrctl doctor export [arquivo] [--json] [--yes]`: prévia redigida; grava só com `--yes`.
+    DoctorExport { path: Option<PathBuf>, json: bool, yes: bool },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -346,6 +356,21 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             }
             _ => Err(tr("usage: lrctl stats on|off|export [--csv|--json] [--seconds N]").to_string()),
         },
+        "doctor" => {
+            let (mut json, mut yes, mut export, mut path) = (false, false, false, None);
+            for arg in tail {
+                match arg.as_str() {
+                    "--json" => json = true,
+                    "--yes" => yes = true,
+                    "export" if !export && path.is_none() => export = true,
+                    other if export && path.is_none() && !other.starts_with('-') => path = Some(PathBuf::from(other)),
+                    _ => return Err(tr("usage: lrctl doctor [--json] | lrctl doctor export [file] [--json] [--yes]").into()),
+                }
+            }
+            if export { Ok(Command::DoctorExport { path, json, yes }) }
+            else if yes { Err(tr("usage: lrctl doctor [--json] | lrctl doctor export [file] [--json] [--yes]").into()) }
+            else { Ok(Command::Doctor { json }) }
+        }
         "current" => no_args(Command::Current { layer }),
         "layers" => no_args(Command::Layers),
         "effects" => no_args(Command::Effects),
@@ -404,6 +429,16 @@ mod tests {
         assert!(parse(&args(&["depth", "pick", "pass", "0"])).is_err());
         assert!(parse(&args(&["depth", "pick", "pass", "x"])).is_err());
         assert!(parse(&args(&["depth", "pick"])).is_err());
+    }
+
+    #[test]
+    fn doctor_commands() {
+        assert_eq!(parse(&args(&["doctor"])), Ok(Command::Doctor { json: false }));
+        assert_eq!(parse(&args(&["doctor", "--json"])), Ok(Command::Doctor { json: true }));
+        assert_eq!(parse(&args(&["doctor", "export"])), Ok(Command::DoctorExport { path: None, json: false, yes: false }));
+        assert_eq!(parse(&args(&["doctor", "export", "diag.txt", "--yes"])), Ok(Command::DoctorExport { path: p("diag.txt"), json: false, yes: true }));
+        assert!(parse(&args(&["doctor", "--yes"])).is_err(), "--yes sem export não grava nada");
+        assert!(parse(&args(&["doctor", "export", "a", "b"])).is_err());
     }
 
     #[test]

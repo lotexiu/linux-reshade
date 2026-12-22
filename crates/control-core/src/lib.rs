@@ -12,6 +12,7 @@
 //! - [`presets`]: editar presets (técnicas, ordem, valores; preset de cada jogo)
 //! - [`select`]: escolher o efeito que a layer executa
 //! - [`watch`]: o vigia, que mantém compilado o que os jogos abertos precisam
+//! - [`doctor`]: checks nomeados e export de diagnóstico com prévia/redação (`lrctl doctor`)
 //! - [`proton`]: o modo seguro do Proton Experimental (interruptor manual × detecção da layer)
 
 pub use i18n;
@@ -19,6 +20,7 @@ pub mod action;
 pub mod analysis;
 mod util;
 pub mod compiler;
+pub mod doctor;
 pub mod flatpak;
 pub mod game_plan;
 pub mod install;

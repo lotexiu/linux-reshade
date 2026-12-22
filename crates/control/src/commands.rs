@@ -337,6 +337,8 @@ pub fn run(command: Command, state: &ipc::Writer) -> ExitCode {
         Command::DepthPolicy { changes, layer } => depth_policy(changes, layer),
         Command::Preset { action, game, file } => crate::preset_cmd::run(action, game, file),
         Command::Proton { game, mode } => proton(game, mode),
+        Command::Doctor { json } => doctor(json),
+        Command::DoctorExport { path, json, yes } => doctor_export(path, json, yes),
         Command::Effects => match Compiler::from_env() {
             Ok(compiler) => {
                 let available = compiler.available();
@@ -568,6 +570,40 @@ fn depth_pick(pick: DepthPick, layer: Option<String>) -> ExitCode {
 }
 
 /// `lrctl depth diag [--json]`: o diagnóstico estruturado (arquivo da layer; sem ele, montado do status).
+/// `lrctl doctor [--json]`: checks nomeados; falha em algum check sai com código de erro.
+fn doctor(json: bool) -> ExitCode {
+    let report = control_core::doctor::collect(env!("CARGO_PKG_VERSION"));
+    if json { print!("{}", report.to_json()) } else { print!("{}", report.to_human()) }
+    if report.counts().2 > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+/// `lrctl doctor export [arquivo] [--json] [--yes]`: prévia redigida sempre; o arquivo só
+/// é gravado com `--yes` explícito, depois de a prévia dizer o que foi redigido.
+fn doctor_export(path: Option<PathBuf>, json: bool, yes: bool) -> ExitCode {
+    let report = control_core::doctor::collect(env!("CARGO_PKG_VERSION"));
+    let home = std::env::home_dir();
+    let user = std::env::var("USER").ok();
+    let (preview, redactions) = control_core::doctor::redact(&report.export_text(), home.as_deref(), user.as_deref());
+    let body = if json { control_core::doctor::redact(&report.to_json(), home.as_deref(), user.as_deref()).0 } else { preview.clone() };
+    let redacted = if redactions.is_empty() { tr("nothing").to_string() } else { redactions.join(", ") };
+    match path {
+        None => {
+            print!("{body}");
+            if !redactions.is_empty() { eprintln!("{}", fmt("redacted for the preview: {}", &[&redactions.join(", ")])) }
+            ExitCode::SUCCESS
+        }
+        Some(path) if !yes => {
+            print!("{preview}");
+            println!("{}", fmt("preview only: nothing was written. Redacted: {}. To write {}: lrctl doctor export {} --yes", &[&redacted, &path.display(), &path.display()]));
+            ExitCode::SUCCESS
+        }
+        Some(path) => match std::fs::write(&path, &body) {
+            Ok(()) => { println!("{}", fmt("diagnostic written to {} (redacted: {})", &[&path.display(), &redacted])); ExitCode::SUCCESS }
+            Err(e) => fail(fmt("could not write {}: {}", &[&path.display(), &e])),
+        },
+    }
+}
+
 fn depth_diag(json: bool, layer: Option<String>) -> ExitCode {
     let layers = match ipc::live_layers() {
         Ok(l) => l,

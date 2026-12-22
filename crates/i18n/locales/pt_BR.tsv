@@ -693,3 +693,55 @@ no	não
 effect file does not exist: {} (searched in: {})	o arquivo do efeito não existe: {} (procurado em: {})
 known refusal: {}	recusa conhecida: {}
 waiting for depth: the game has not offered it yet (open a 3D scene; if it persists, reopen the game with the daemon running)	aguardando depth: o jogo ainda não a ofereceu (abra uma cena 3D; se persistir, reabra o jogo com o daemon rodando)
+linux-reshade doctor (version {})\n	linux-reshade doctor (versão {})\n
+       do: {}\n	       faça: {}\n
+summary: {} ok, {} warning(s), {} failure(s)\n	resumo: {} ok, {} aviso(s), {} falha(s)\n
+... and {} older Xid line(s) in the last hour	... e {} linha(s) de Xid mais antiga(s) na última hora
+{} (the layer is x86_64/glibc only; a game of another architecture runs without effects and without an error)	{} (a layer é só x86_64/glibc; um jogo de outra arquitetura roda sem efeitos e sem erro)
+run the game on x86_64, or expect no effects	rode o jogo em x86_64, ou não espere efeitos
+libvulkan present, {} ICD(s)	libvulkan presente, {} ICD(s)
+libvulkan present but no ICD (driver)	libvulkan presente, mas nenhum ICD (driver)
+install the GPU Vulkan driver (or mesa-vulkan-drivers)	instale o driver Vulkan da GPU (ou mesa-vulkan-drivers)
+libvulkan.so.1 not found	libvulkan.so.1 não encontrada
+install the vulkan-loader package	instale o pacote vulkan-loader
+manifest {} -> {}	manifesto {} -> {}
+manifest and library exist but are not the current copy	manifesto e biblioteca existem, mas não são a cópia atual
+run 'lrctl setup' to update the installed layer	rode 'lrctl setup' para atualizar a layer instalada
+manifest exists but the library is missing: {}	o manifesto existe, mas falta a biblioteca: {}
+run 'lrctl setup'	rode 'lrctl setup'
+no layer manifest for this user	nenhum manifesto da layer para este usuário
+run 'lrctl setup' (or install from the panel/AppImage)	rode 'lrctl setup' (ou instale pelo painel/AppImage)
+run 'lrctl config init'	rode 'lrctl config init'
+none chosen (repository defaults apply)	nenhuma escolhida (valem os padrões do repositório)
+run 'lrctl config init' to create ~/.local/share/linux-reshade	rode 'lrctl config init' para criar ~/.local/share/linux-reshade
+{} effect(s) found	{} efeito(s) encontrado(s)
+compiler ready but no .fx effect found	compilador pronto, mas nenhum efeito .fx encontrado
+check 'lrctl config' effect folders	confira as pastas de efeitos em 'lrctl config'
+reinstall, or check LINUX_RESHADE_RESOURCES	reinstale, ou confira LINUX_RESHADE_RESOURCES
+running, but from an older build	rodando, mas de uma build antiga
+run 'lrctl daemon-ensure'	rode 'lrctl daemon-ensure'
+not running (effects are not compiled for new games/resolutions)	não está rodando (efeitos não são compilados para jogos/resoluções novas)
+open a game with LINUX_RESHADE=1 in its launch options	abra um jogo com LINUX_RESHADE=1 nas opções de lançamento
+; depth shadow {} margin {}	; shadow de depth {} margem {}
+; depth observed (old layer, no shadow)	; depth observada (layer antiga, sem shadow)
+game {}	jogo {}
+see 'lrctl layers' for the reason	veja o motivo em 'lrctl layers'
+the daemon compiles the bundle for this resolution; if it stays waiting, check the daemon	o daemon compila o bundle para esta resolução; se continuar aguardando, confira o daemon
+some techniques were skipped; see 'lrctl layers'	algumas técnicas foram puladas; veja 'lrctl layers'
+proton {}	proton {}
+detected as Proton Experimental ({})	detectado como Proton Experimental ({})
+safe mode applies chain changes on the next opening; see 'lrctl proton'	o modo seguro aplica mudanças de cadeia na próxima abertura; veja 'lrctl proton'
+kernel journal not readable here	journal do kernel não legível aqui
+check 'journalctl -k | grep "NVRM: Xid"' yourself	confira você mesmo com 'journalctl -k | grep "NVRM: Xid"'
+none in the last hour	nenhum na última hora
+{} Xid line(s) in the last hour (see export)	{} linha(s) de Xid na última hora (veja o export)
+attach 'lrctl doctor export' to the report	anexe 'lrctl doctor export' ao relato
+depth diagnostic {}	diagnóstico de depth {}
+usage: lrctl doctor [--json] | lrctl doctor export [file] [--json] [--yes]	uso: lrctl doctor [--json] | lrctl doctor export [arquivo] [--json] [--yes]
+redacted for the preview: {}	redigido na prévia: {}
+preview only: nothing was written. Redacted: {}. To write {}: lrctl doctor export {} --yes	só prévia: nada foi gravado. Redigido: {}. Para gravar {}: lrctl doctor export {} --yes
+diagnostic written to {} (redacted: {})	diagnóstico gravado em {} (redigido: {})
+nothing	nada
+could not write {}: {}	não consegui gravar {}: {}
+running	rodando
+none\n	nenhum\n
