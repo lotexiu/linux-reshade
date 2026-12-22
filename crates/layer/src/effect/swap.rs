@@ -37,6 +37,8 @@ impl SwapchainFx {
     /// que foi construído com outro. Não toca na GPU além disso; a construção é preguiçosa.
     /// Aplica a resolução já feita fora do lock (a carga do bundle lê o disco: ver `process`).
     pub(super) unsafe fn on_epoch(&mut self, data: &DeviceData, epoch: u64, resolved: Resolved) {
+        let previous_epoch = self.seen_epoch;
+        let previous_steps = self.steps.len();
         self.seen_epoch = epoch;
         if self.unusable.is_some() {
             return;
@@ -52,6 +54,21 @@ impl SwapchainFx {
             Resolved::Ready(steps) => (steps, EffectState::Ready),
         };
         let new_signature = signature(&steps);
+        // Carimbo de diagnóstico de cada reconstrução pedida, com o motivo: é a linha que
+        // separa "trocou definição/macro" de "trocou preset" de "resize" (o resize aparece no
+        // vkCreateSwapchainKHR com o swapchain antigo) num log de crash de GPU.
+        if signature(&self.steps) != new_signature {
+            let motivo = if previous_epoch == u64::MAX {
+                "primeira escolha"
+            } else if steps.is_empty() {
+                "efeitos desligados ou sem bundle para a resolução"
+            } else if kinds(&self.steps) == kinds(&steps) {
+                "definições/macros (mesmos efeitos, outras variantes)"
+            } else {
+                "troca de preset/efeitos"
+            };
+            log!("cadeia: reconstrução pedida (motivo={motivo}, epoch={epoch}, swapchain={:#x} {}x{}, etapas {previous_steps} -> {})", self.handle, self.extent.width, self.extent.height, steps.len());
+        }
         if let Fx::Ready(built) = &self.fx {
             if built.signature != new_signature {
                 log!("efeito do swapchain {:#x} descartado: o bundle mudou (a cadeia é outra)", self.handle);
@@ -246,7 +263,11 @@ impl SwapchainFx {
         // use NENHUMA fila durante a espera, e o jogo submete de outras threads: era a suspeita dos erros de GPU (Xid 69)
         // ao trocar de efeitos. Se as fences não sinalizarem, a GPU ainda pode estar executando a
         // cadeia: ela é aposentada (destruída quando sinalizarem), nunca destruída no timeout.
+        let wait_started = Instant::now();
         let wait = if built.fences.is_empty() { Ok(()) } else { unsafe { device.wait_for_fences(&built.fences, true, DESTROY_FENCE_TIMEOUT_NS) } };
+        if !built.fences.is_empty() {
+            log!("destruição da cadeia do swapchain {owner:#x}: espera das fences {} ms ({})", wait_started.elapsed().as_millis(), match wait { Ok(()) => "sinalizaram".to_string(), Err(e) => format!("erro {}", e.as_raw()) });
+        }
         if may_destroy(wait) {
             unsafe { Self::destroy_built_now(built, device) };
             DestroyOutcome::Done
