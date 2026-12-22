@@ -18,7 +18,7 @@ pub use hooks::{destroy, end_frame, intercept_name};
 pub(crate) use snapshot::{PresentCopy, copy_for_present};
 
 use ash::vk;
-use observe::{FrameStats, ImageInfo, LoadOp, PassRecord, StoreOp};
+use observe::{ClearRecord, ColorAttachment, FrameStats, ImageInfo, LoadOp, PassRecord, StoreOp, TransferRecord, ViewportInfo};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -129,6 +129,18 @@ pub(crate) struct RenderPassInfo {
     pub store: StoreOp,
     /// O layout em que o passe deixa o anexo de profundidade (o `finalLayout` do render pass).
     pub final_layout: i32,
+    /// Os anexos do render pass (até 8; formato/load/store por índice de anexo).
+    pub attachments: [ColorAttachment; 8],
+    pub attachment_count: u8,
+}
+
+/// O que se sabe de um pipeline gráfico para a observação: comparação de profundidade e viewport
+/// fixo (quando não é estado dinâmico).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PipelineInfo {
+    pub compare: Compare,
+    pub viewport: Option<ViewportInfo>,
+    pub dynamic_viewport: bool,
 }
 
 /// O que se gravou num command buffer.
@@ -147,6 +159,11 @@ pub(crate) struct CmdState {
     /// com um deles aberto é inválido (têm de acabar na mesma instância de passe).
     pub open_scopes: u32,
     pub screen_passes: Vec<screen::ScreenPass>,
+    /// Limpezas e transferências gravadas, na ordem (contam na submissão, não na gravação).
+    pub clears: Vec<ClearRecord>,
+    pub transfers: Vec<TransferRecord>,
+    /// O viewport dinâmico/fixo em vigor neste command buffer.
+    pub viewport: Option<ViewportInfo>,
 }
 
 /// Funções do próximo elo que não estão na tabela 1.0 do `ash` (podem não existir no dispositivo).
@@ -168,6 +185,10 @@ pub(crate) struct NextFns {
     pub cmd_end_transform_feedback: Option<vk::PFN_vkCmdEndTransformFeedbackEXT>,
     pub cmd_begin_query_indexed: Option<vk::PFN_vkCmdBeginQueryIndexedEXT>,
     pub cmd_end_query_indexed: Option<vk::PFN_vkCmdEndQueryIndexedEXT>,
+    pub cmd_blit_image2: Option<vk::PFN_vkCmdBlitImage2>,
+    pub cmd_copy_image2: Option<vk::PFN_vkCmdCopyImage2>,
+    pub cmd_resolve_image2: Option<vk::PFN_vkCmdResolveImage2>,
+    pub cmd_set_viewport_with_count: Option<vk::PFN_vkCmdSetViewportWithCount>,
 }
 
 /// A profundidade da cena que os efeitos podem usar agora.
@@ -250,6 +271,11 @@ pub struct Depth {
     pub(crate) images: Mutex<HashMap<u64, ImageInfo>>,
     /// view -> imagem (só views de imagens de profundidade).
     pub(crate) views: Mutex<HashMap<u64, u64>>,
+    /// view -> (imagem, formato) de qualquer view: o formato dos anexos de cor de um passe dinâmico
+    /// só aparece aqui (o `VkRenderingAttachmentInfo` não traz formato).
+    pub(crate) all_views: Mutex<HashMap<u64, (u64, i32)>>,
+    /// `pre_transform` do último swapchain criado (`VkSurfaceTransformFlagBitsKHR`; 0 = não sei).
+    pub(crate) pre_transform: AtomicU32,
     /// Imagens e views transitórias (`TRANSIENT_ATTACHMENT`): o conteúdo não sobrevive ao fim do passe, então um passe
     /// com um anexo desses não pode ser partido (nem adianta forçar `STORE`: a memória pode nem existir fora do tile).
     pub(crate) transient_images: Mutex<std::collections::HashSet<u64>>,
@@ -257,7 +283,7 @@ pub struct Depth {
     /// framebuffer -> views dos anexos (só os que têm alguma view de profundidade).
     pub(crate) framebuffers: Mutex<HashMap<u64, Vec<u64>>>,
     pub(crate) render_passes: Mutex<HashMap<u64, RenderPassInfo>>,
-    pub(crate) pipelines: std::sync::RwLock<FastMap<u64, Compare>>,
+    pub(crate) pipelines: std::sync::RwLock<FastMap<u64, PipelineInfo>>,
     pub(crate) screen: screen::Screen,
     pub(crate) cmds: CmdMap,
     pub(crate) command_pools: CommandPools,
@@ -401,6 +427,10 @@ impl Depth {
                 cmd_end_transform_feedback: load(gdpa, device, &[c"vkCmdEndTransformFeedbackEXT"]),
                 cmd_begin_query_indexed: load(gdpa, device, &[c"vkCmdBeginQueryIndexedEXT"]),
                 cmd_end_query_indexed: load(gdpa, device, &[c"vkCmdEndQueryIndexedEXT"]),
+                cmd_blit_image2: load(gdpa, device, &[c"vkCmdBlitImage2", c"vkCmdBlitImage2KHR"]),
+                cmd_copy_image2: load(gdpa, device, &[c"vkCmdCopyImage2", c"vkCmdCopyImage2KHR"]),
+                cmd_resolve_image2: load(gdpa, device, &[c"vkCmdResolveImage2", c"vkCmdResolveImage2KHR"]),
+                cmd_set_viewport_with_count: load(gdpa, device, &[c"vkCmdSetViewportWithCount", c"vkCmdSetViewportWithCountEXT"]),
             }
         };
         Self {
@@ -413,6 +443,8 @@ impl Depth {
             next,
             images: Mutex::new(HashMap::new()),
             views: Mutex::new(HashMap::new()),
+            all_views: Mutex::new(HashMap::new()),
+            pre_transform: AtomicU32::new(0),
             transient_images: Mutex::new(std::collections::HashSet::new()),
             transient_views: Mutex::new(std::collections::HashSet::new()),
             framebuffers: Mutex::new(HashMap::new()),
@@ -532,6 +564,7 @@ impl Depth {
     /// `vkDestroyImageView`: sai dos mapas de profundidade e de tela, com os framebuffers que a citavam.
     pub(crate) fn forget_view(&self, view: u64) {
         self.views.lock_recover().remove(&view);
+        self.all_views.lock_recover().remove(&view);
         self.transient_views.lock_recover().remove(&view);
         self.framebuffers.lock_recover().retain(|_, views| !views.contains(&view));
         self.screen.forget_view(view);
@@ -588,6 +621,7 @@ impl Depth {
         let tracked = self.images.lock_recover().remove(&image).is_some();
         self.image_layouts.lock_recover().remove(&image);
         self.transient_images.lock_recover().remove(&image);
+        self.all_views.lock_recover().retain(|_, (owner, _)| *owner != image);
         {
             let mut views = self.views.lock_recover();
             let mut transient_views = self.transient_views.lock_recover();
@@ -676,11 +710,11 @@ mod tests {
     fn destroyed_objects_do_not_leave_registrations_for_a_reused_handle() {
         let depth = depth();
         // Uma imagem de profundidade com view, framebuffer, render pass e pipeline anotados.
-        depth.images.lock_recover().insert(100, ImageInfo { width: 8, height: 4, format: 0, samples: 1, sampled: true });
+        depth.images.lock_recover().insert(100, ImageInfo { width: 8, height: 4, format: 0, samples: 1, sampled: true, usage: 32, mip_levels: 1, array_layers: 1 });
         depth.views.lock_recover().insert(101, 100);
         depth.framebuffers.lock_recover().insert(102, vec![101]);
-        depth.render_passes.lock_recover().insert(103, RenderPassInfo { depth_attachment: 0, load: LoadOp::Clear, store: StoreOp::Store, final_layout: 0 });
-        depth.pipelines.write_recover().insert(104, Compare::Greater);
+        depth.render_passes.lock_recover().insert(103, RenderPassInfo { depth_attachment: 0, load: LoadOp::Clear, store: StoreOp::Store, final_layout: 0, attachments: [ColorAttachment::default(); 8], attachment_count: 0 });
+        depth.pipelines.write_recover().insert(104, PipelineInfo { compare: Compare::Greater, ..PipelineInfo::default() });
         depth.screen.add_view(101);
         depth.screen.add_framebuffer(102, &[101]);
         depth.screen.add_render_pass(103, vec![LoadOp::Clear]);

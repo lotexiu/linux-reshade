@@ -35,6 +35,120 @@ pub struct ImageInfo {
     pub samples: u32,
     /// A imagem pode ser amostrada por um shader (uso `SAMPLED`, original ou acrescentado pela layer).
     pub sampled: bool,
+    /// Uso ORIGINAL pedido pelo jogo (antes do acréscimo da layer): entra na assinatura.
+    pub usage: u32,
+    pub mip_levels: u32,
+    pub array_layers: u32,
+}
+
+impl ImageInfo {
+    /// A assinatura da candidata (ocorrência 1; quem publica numera as idênticas).
+    pub fn signature(&self) -> ipc::DepthSignature {
+        ipc::DepthSignature { width: self.width, height: self.height, format: self.format, samples: self.samples, usage: self.usage, mip_levels: self.mip_levels, array_layers: self.array_layers, occurrence: 1 }
+    }
+}
+
+/// Um anexo de cor de um passe (o grafo cor↔profundidade da fase 5 começa aqui): formato, o que o
+/// passe faz com ele e se ele é a imagem do swapchain (a cor vai direto à tela).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ColorAttachment {
+    /// `VkFormat` como número (0 = não sei).
+    pub format: i32,
+    pub load: LoadOp,
+    pub store: StoreOp,
+    pub to_screen: bool,
+    /// Anexo de resolve (MSAA resolvido neste anexo), quando a renderização dinâmica o declara.
+    pub resolve: bool,
+}
+
+/// De onde veio o viewport registrado num passe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ViewportSource {
+    #[default]
+    Unknown,
+    /// `vkCmdSetViewport`/`vkCmdSetViewportWithCount` (estado dinâmico).
+    Dynamic,
+    /// `pViewportState` na criação do pipeline (estado fixo).
+    Pipeline,
+}
+
+/// O viewport de um passe: origem, tamanho (altura negativa = flip, o sinal clássico de engine
+/// vinda de D3D) e quantas vezes mudou dentro do passe (atlas de sombras muda por cascata).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ViewportInfo {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub source: ViewportSource,
+    pub changes: u32,
+}
+
+impl ViewportInfo {
+    pub fn known(&self) -> bool {
+        self.source != ViewportSource::Unknown
+    }
+}
+
+/// Como uma limpeza da profundidade aconteceu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClearKind {
+    /// `loadOp=CLEAR` ao começar o passe (clássico ou dinâmico).
+    #[default]
+    LoadClear,
+    /// `loadOp=DONT_CARE`/`NONE`: recomeço sem limpar (o conteúdo anterior é descartado).
+    Restart,
+    /// `vkCmdClearAttachments` dentro de um passe.
+    Attachments,
+    /// `vkCmdClearDepthStencilImage` fora de passe.
+    DepthStencilImage,
+}
+
+/// Uma limpeza (ou recomeço) de uma imagem de profundidade, como evento certo: o que limpou, qual
+/// aspecto (profundidade, estêncil ou os dois), qual retângulo/camadas e se foi parcial. Só
+/// estêncil e parcial NÃO apagam a cena — registrar como limpeza comum era o D10.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ClearRecord {
+    pub image: u64,
+    pub kind: ClearKind,
+    pub depth: bool,
+    pub stencil: bool,
+    /// Retângulo limpo `(x, y, largura, altura)`; `(0,0,0,0)` = imagem/sub-recurso inteiro ou não sei.
+    pub rect: (i32, i32, u32, u32),
+    pub base_layer: u32,
+    pub layer_count: u32,
+    /// Parcial: o retângulo não cobre a área/imagem inteira, ou é só uma parte das camadas.
+    pub partial: bool,
+    /// Desenhos na imagem desde a limpeza anterior (preenchido na atribuição por submissão).
+    pub draws_before: u32,
+    /// Dá para copiar a profundidade antes dela (fora de passe, ou passe dinâmico partível).
+    pub splittable: bool,
+}
+
+impl ClearRecord {
+    /// Apaga a profundidade da cena? Só profundidade (não só estêncil) e não parcial.
+    pub fn erases_scene(&self) -> bool {
+        self.depth && !self.partial
+    }
+}
+
+/// Uma transferência de imagem gravada (blit/copy/resolve/limpeza de cor) com os offsets da
+/// primeira região: é onde um flip mora quando a cor não vai direto ao swapchain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TransferRecord {
+    /// `blit`, `copy`, `resolve` ou `clear_color`.
+    pub kind: &'static str,
+    pub src: u64,
+    pub dst: u64,
+    pub src_offset: (i32, i32),
+    pub dst_offset: (i32, i32),
+    pub extent: (i32, i32),
+    pub regions: u32,
+    /// A região inverte o Y (offset final menor que o inicial num dos lados).
+    pub flip_y: bool,
+    pub src_is_depth: bool,
+    pub dst_is_depth: bool,
+    pub dst_to_screen: bool,
 }
 
 /// Um passe de renderização gravado que usa uma imagem de profundidade.
@@ -55,6 +169,14 @@ pub struct PassRecord {
     pub less: u32,
     /// O layout em que a imagem fica quando o passe termina (`VkImageLayout` como número; 0 = não sei).
     pub end_layout: i32,
+    /// `render_area.offset`: onde o passe desenha dentro da imagem (atlas, viewport deslocado).
+    pub area_offset: (i32, i32),
+    /// Anexos de cor do passe (até 4; `color_count` diz quantos valem, `colors_truncated` se havia mais).
+    pub colors: [ColorAttachment; 4],
+    pub color_count: u8,
+    pub colors_truncated: bool,
+    /// O viewport do passe (último conhecido ao fim dele).
+    pub viewport: ViewportInfo,
 }
 
 /// Totais de uma imagem de profundidade num quadro.
@@ -72,6 +194,11 @@ struct Aggregate {
     less: u32,
     /// O primeiro valor com que um passe limpou a profundidade neste quadro (0 = quase sempre profundidade invertida).
     first_clear: Option<f32>,
+    /// Limpezas da imagem no quadro, por tipo (só as que apagam a cena contam em `scene_clears`).
+    clears: u32,
+    scene_clears: u32,
+    partial_clears: u32,
+    stencil_only_clears: u32,
 }
 
 /// Uma candidata a "profundidade da cena", como se publica para o app de controle.
@@ -103,6 +230,23 @@ pub struct Candidate {
     pub sampled: bool,
     /// O layout em que a imagem ficou depois do último envio à fila (`VkImageLayout` como número; 0 = não sei).
     pub layout: i32,
+    /// A assinatura versionada (com a ocorrência entre idênticas numerada na publicação).
+    pub signature: ipc::DepthSignature,
+    /// Sinais que já existem para a decisão da fase 5 (hoje só diagnóstico): votos de comparação,
+    /// primeiro valor de limpeza, área/offset e viewport do último passe, anexos de cor dele.
+    pub greater: u32,
+    pub less: u32,
+    pub first_clear: Option<f32>,
+    pub area: (u32, u32),
+    pub area_offset: (i32, i32),
+    pub viewport: ViewportInfo,
+    pub colors: [ColorAttachment; 4],
+    pub color_count: u8,
+    /// Limpezas no quadro: total, as que apagam a cena, parciais e só-estêncil.
+    pub clears: u32,
+    pub scene_clears: u32,
+    pub partial_clears: u32,
+    pub stencil_only_clears: u32,
 }
 
 #[derive(Debug, Default)]
@@ -112,6 +256,9 @@ pub struct FrameStats {
     images: HashMap<u64, Aggregate>,
     infos: HashMap<u64, ImageInfo>,
     passes_seen: u32,
+    /// Limpezas e transferências do quadro, na ordem de execução (atribuição por submissão).
+    pub clears: Vec<ClearRecord>,
+    pub transfers: Vec<TransferRecord>,
 }
 
 impl FrameStats {
@@ -141,6 +288,38 @@ impl FrameStats {
             a.less += p.less;
             if a.first_clear.is_none() {
                 a.first_clear = p.clear_depth;
+            }
+        }
+    }
+
+    /// Soma as limpezas executadas de um command buffer enviado (na ordem da submissão).
+    pub fn merge_clears(&mut self, clears: &[ClearRecord], infos: &HashMap<u64, ImageInfo>) {
+        for c in clears {
+            if self.clears.len() < 256 {
+                self.clears.push(*c);
+            }
+            if let Some(info) = infos.get(&c.image) {
+                self.infos.entry(c.image).or_insert(*info);
+                let a = self.images.entry(c.image).or_default();
+                a.clears += 1;
+                if c.erases_scene() {
+                    a.scene_clears += 1;
+                }
+                if c.partial {
+                    a.partial_clears += 1;
+                }
+                if c.stencil && !c.depth {
+                    a.stencil_only_clears += 1;
+                }
+            }
+        }
+    }
+
+    /// Soma as transferências executadas de um command buffer enviado.
+    pub fn merge_transfers(&mut self, transfers: &[TransferRecord]) {
+        for t in transfers {
+            if self.transfers.len() < 128 {
+                self.transfers.push(*t);
             }
         }
     }
@@ -196,12 +375,32 @@ impl FrameStats {
                         unusable,
                         sampled: info.sampled,
                         layout: layouts.get(image).copied().unwrap_or(0),
+                        signature: info.signature(),
+                        greater: a.greater,
+                        less: a.less,
+                        first_clear: a.first_clear,
+                        area: a.last.area,
+                        area_offset: a.last.area_offset,
+                        viewport: a.last.viewport,
+                        colors: a.last.colors,
+                        color_count: a.last.color_count,
+                        clears: a.clears,
+                        scene_clears: a.scene_clears,
+                        partial_clears: a.partial_clears,
+                        stencil_only_clears: a.stencil_only_clears,
                     },
                 ))
             })
             .collect();
         // Ordem estável: pela posição do primeiro passe (a mesma de um quadro para o outro).
         out.sort_by_key(|(image, _)| (self.images[image].first_pass, *image));
+        // Assinaturas idênticas ganham ocorrência pela ordem do quadro (desempate documentado).
+        let mut seen: HashMap<ipc::DepthSignature, u32> = HashMap::new();
+        for (_, c) in out.iter_mut() {
+            let n = seen.entry(c.signature.base()).or_insert(0);
+            *n += 1;
+            c.signature.occurrence = *n;
+        }
         let mut best: Option<usize> = None;
         for (i, (image, c)) in out.iter().enumerate() {
             if c.unusable.is_some() {
@@ -323,7 +522,7 @@ mod tests {
     use super::*;
 
     fn info(w: u32, h: u32, samples: u32) -> ImageInfo {
-        ImageInfo { width: w, height: h, format: 126, samples, sampled: true }
+        ImageInfo { width: w, height: h, format: 126, samples, sampled: true, usage: 32, mip_levels: 1, array_layers: 1 }
     }
 
     fn pass(image: u64, draws: u32, vertices: u64) -> PassRecord {
@@ -445,6 +644,60 @@ mod tests {
         // Sem MSAA a foto é cópia no formato do jogo.
         assert_eq!(published_snapshot_format(1, 129), 129);
         assert_eq!(published_snapshot_format(1, 124), 124);
+    }
+
+    #[test]
+    fn identical_candidates_get_occurrence_numbers_in_frame_order() {
+        // Sober: duas imagens do mesmo tamanho/formato alternando. A assinatura sozinha colide;
+        // a ocorrência (ordem do primeiro passe) desempata e fica visível no diagnóstico.
+        let i = infos(&[(1, info(1920, 1080, 1)), (2, info(1920, 1080, 1)), (3, info(1280, 720, 1))]);
+        let mut s = FrameStats::default();
+        s.merge(&[pass(2, 10, 1000), pass(1, 10, 1000), pass(3, 10, 1000)], &i);
+        let c = s.candidates((1920, 1080), &HashMap::new());
+        assert_eq!(c.iter().map(|c| c.signature.occurrence).collect::<Vec<_>>(), [1, 2, 1]);
+        assert_eq!(c[0].signature.text(), "sig1:1920x1080:f126:s1:u32:m1:l1#1");
+        assert_eq!(c[1].signature.base(), c[0].signature.base());
+    }
+
+    #[test]
+    fn partial_and_stencil_only_clears_are_not_scene_clears() {
+        let i = infos(&[(1, info(1920, 1080, 1))]);
+        let mut s = FrameStats::default();
+        s.merge(&[pass(1, 100, 10_000)], &i);
+        s.merge_clears(
+            &[
+                ClearRecord { image: 1, kind: ClearKind::LoadClear, depth: true, stencil: true, ..Default::default() },
+                ClearRecord { image: 1, kind: ClearKind::Attachments, depth: false, stencil: true, ..Default::default() },
+                ClearRecord { image: 1, kind: ClearKind::Attachments, depth: true, partial: true, rect: (0, 0, 480, 270), ..Default::default() },
+                ClearRecord { image: 1, kind: ClearKind::DepthStencilImage, depth: true, ..Default::default() },
+            ],
+            &i,
+        );
+        let c = &s.candidates((1920, 1080), &HashMap::new())[0];
+        assert_eq!((c.clears, c.scene_clears, c.partial_clears, c.stencil_only_clears), (4, 2, 1, 1));
+        assert_eq!(s.clears.len(), 4);
+    }
+
+    #[test]
+    fn the_candidate_carries_the_collected_signals_of_the_last_pass() {
+        let i = infos(&[(1, info(1920, 1080, 1))]);
+        let mut s = FrameStats::default();
+        let mut p = pass(1, 50, 5000);
+        p.area_offset = (0, 120);
+        p.viewport = ViewportInfo { x: 0.0, y: 1080.0, width: 1920.0, height: -1080.0, source: ViewportSource::Dynamic, changes: 2 };
+        p.colors[0] = ColorAttachment { format: 44, load: LoadOp::Clear, store: StoreOp::Store, to_screen: true, resolve: false };
+        p.color_count = 1;
+        p.greater = 40;
+        p.less = 5;
+        p.clear_depth = Some(0.0);
+        s.merge(&[p], &i);
+        s.merge_transfers(&[TransferRecord { kind: "blit", src: 9, dst: 10, flip_y: true, dst_to_screen: true, ..Default::default() }]);
+        let c = &s.candidates((1920, 1080), &HashMap::new())[0];
+        assert_eq!(c.area_offset, (0, 120));
+        assert_eq!(c.viewport.height, -1080.0, "altura negativa: o sinal de flip fica registrado");
+        assert!(c.colors[0].to_screen && c.color_count == 1);
+        assert_eq!((c.greater, c.less, c.first_clear), (40, 5, Some(0.0)));
+        assert!(s.transfers[0].flip_y && s.transfers[0].dst_to_screen);
     }
 
     #[test]

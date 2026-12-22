@@ -25,18 +25,56 @@ pub(super) fn start_pass(data: &DeviceData, cmd: vk::CommandBuffer, render_pass:
     let rp = data.depth.render_passes.lock_recover().get(&render_pass.as_raw()).copied();
     let Some(rp) = rp else { return };
     let views = views.or_else(|| data.depth.framebuffers.lock_recover().get(&framebuffer.as_raw()).cloned());
-    let Some(view) = views.and_then(|v| v.get(rp.depth_attachment as usize).copied()) else { return };
+    let Some(view) = views.as_ref().and_then(|v| v.get(rp.depth_attachment as usize).copied()) else { return };
     let Some(image) = data.depth.views.lock_recover().get(&view).copied() else { return };
+    // Anexos de cor do render pass (todos menos o de profundidade), com a tela marcada pela view.
+    let mut colors = [super::ColorAttachment::default(); 4];
+    let mut color_count = 0u8;
+    let mut truncated = false;
+    for (i, a) in rp.attachments.iter().take(rp.attachment_count as usize).enumerate() {
+        if i as u32 == rp.depth_attachment {
+            continue;
+        }
+        if color_count as usize >= colors.len() {
+            truncated = true;
+            break;
+        }
+        let mut color = *a;
+        color.to_screen = views.as_ref().and_then(|v| v.get(i)).is_some_and(|view| data.depth.screen.is_view(*view));
+        colors[color_count as usize] = color;
+        color_count += 1;
+    }
     let record = PassRecord {
         image,
         load: rp.load,
         store: rp.store,
         clear_depth: if rp.load == LoadOp::Clear { clear_depth(rp.depth_attachment) } else { None },
         area: (area.extent.width, area.extent.height),
+        area_offset: (area.offset.x, area.offset.y),
         end_layout: rp.final_layout,
+        colors,
+        color_count,
+        colors_truncated: truncated,
         ..PassRecord::default()
     };
     if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw()) {
+        let mut record = record;
+        if let Some(vp) = state.viewport {
+            record.viewport = vp;
+        }
+        // Limpeza clássica por `loadOp` é evento certo (D9), não só inferência do passe.
+        if matches!(record.load, LoadOp::Clear | LoadOp::DontCare | LoadOp::None) && state.clears.len() < 256 {
+            state.clears.push(crate::depth::observe::ClearRecord {
+                image,
+                kind: if record.load == LoadOp::Clear { crate::depth::observe::ClearKind::LoadClear } else { crate::depth::observe::ClearKind::Restart },
+                depth: true,
+                stencil: true,
+                rect: (area.offset.x, area.offset.y, area.extent.width, area.extent.height),
+                partial: area.offset.x != 0 || area.offset.y != 0,
+                splittable: true,
+                ..Default::default()
+            });
+        }
         state.current = Some(record);
     }
 }
@@ -280,16 +318,60 @@ pub(super) unsafe extern "system" fn cmd_begin_rendering(cmd: vk::CommandBuffer,
                     let info = &*p_info;
                     let a = &*info.p_depth_attachment;
                     let load = load_op(a.load_op);
+                    // Anexos de cor do passe dinâmico: formato pela view, tela pela view do swapchain,
+                    // resolve quando o anexo declara imagem de resolve.
+                    let mut colors = [super::ColorAttachment::default(); 4];
+                    let mut color_count = 0u8;
+                    let mut truncated = false;
+                    if !info.p_color_attachments.is_null() {
+                        for c in std::slice::from_raw_parts(info.p_color_attachments, info.color_attachment_count as usize) {
+                            if c.image_view.as_raw() == 0 {
+                                continue;
+                            }
+                            if color_count as usize >= colors.len() {
+                                truncated = true;
+                                break;
+                            }
+                            colors[color_count as usize] = super::ColorAttachment {
+                                format: data.depth.all_views.lock_recover().get(&c.image_view.as_raw()).map_or(0, |(_, f)| *f),
+                                load: load_op(c.load_op),
+                                store: store_op(c.store_op),
+                                to_screen: data.depth.screen.is_view(c.image_view.as_raw()),
+                                resolve: c.resolve_image_view.as_raw() != 0,
+                            };
+                            color_count += 1;
+                        }
+                    }
                     let record = PassRecord {
                         image,
                         load,
                         store: store_op(a.store_op),
                         clear_depth: (load == LoadOp::Clear).then(|| a.clear_value.depth_stencil.depth),
                         area: (info.render_area.extent.width, info.render_area.extent.height),
+                        area_offset: (info.render_area.offset.x, info.render_area.offset.y),
                         end_layout: a.image_layout.as_raw(),
+                        colors,
+                        color_count,
+                        colors_truncated: truncated,
                         ..PassRecord::default()
                     };
                     if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw()) {
+                        let mut record = record;
+                        if let Some(vp) = state.viewport {
+                            record.viewport = vp;
+                        }
+                        if matches!(load, LoadOp::Clear | LoadOp::DontCare | LoadOp::None) && state.clears.len() < 256 {
+                            state.clears.push(crate::depth::observe::ClearRecord {
+                                image,
+                                kind: if load == LoadOp::Clear { crate::depth::observe::ClearKind::LoadClear } else { crate::depth::observe::ClearKind::Restart },
+                                depth: true,
+                                stencil: !info.p_stencil_attachment.is_null(),
+                                rect: (info.render_area.offset.x, info.render_area.offset.y, info.render_area.extent.width, info.render_area.extent.height),
+                                partial: info.render_area.offset.x != 0 || info.render_area.offset.y != 0,
+                                splittable: true,
+                                ..Default::default()
+                            });
+                        }
                         state.current = Some(record);
                     }
                     // Um passe que recomeça a profundidade (`Clear` ou `DontCare`) é uma limpeza dela; copia antes, fora do passe.

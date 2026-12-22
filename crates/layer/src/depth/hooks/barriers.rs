@@ -127,3 +127,54 @@ pub(super) unsafe extern "system" fn cmd_execute_commands(cmd: vk::CommandBuffer
         (data.device.fp_v1_0().cmd_execute_commands)(cmd, count, p_buffers);
     }
 }
+
+/// Anota o viewport dinâmico em vigor (sem alocação: só copia quatro `f32` para o estado do
+/// command buffer e, se há passe aberto, para o registro dele).
+fn note_viewport(data: &DeviceData, cmd: vk::CommandBuffer, vp: vk::Viewport) {
+    if !data.depth.is_on() {
+        return;
+    }
+    if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw()) {
+        let info = crate::depth::observe::ViewportInfo { x: vp.x, y: vp.y, width: vp.width, height: vp.height, source: crate::depth::observe::ViewportSource::Dynamic, changes: 0 };
+        state.viewport = Some(info);
+        if let Some(p) = state.current.as_mut() {
+            let changes = p.viewport.changes + u32::from(p.viewport.known());
+            p.viewport = crate::depth::observe::ViewportInfo { changes, ..info };
+        }
+    }
+}
+
+pub(super) unsafe extern "system" fn cmd_set_viewport(cmd: vk::CommandBuffer, first: u32, count: u32, p_viewports: *const vk::Viewport) {
+    unsafe {
+        let Some(data) = data_of(cmd.as_raw()) else {
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdSetViewport>("vkCmdSetViewport") {
+                next(cmd, first, count, p_viewports);
+            }
+            return;
+        };
+        observe(&data, "vkCmdSetViewport", || {
+            if first == 0 && count > 0 && !p_viewports.is_null() {
+                note_viewport(&data, cmd, *p_viewports);
+            }
+        });
+        (data.device.fp_v1_0().cmd_set_viewport)(cmd, first, count, p_viewports);
+    }
+}
+
+pub(super) unsafe extern "system" fn cmd_set_viewport_with_count(cmd: vk::CommandBuffer, count: u32, p_viewports: *const vk::Viewport) {
+    unsafe {
+        let Some(data) = data_of(cmd.as_raw()) else {
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdSetViewportWithCount>("vkCmdSetViewportWithCount") {
+                next(cmd, count, p_viewports);
+            }
+            return;
+        };
+        let Some(next) = data.depth.next.cmd_set_viewport_with_count else { return };
+        observe(&data, "vkCmdSetViewportWithCount", || {
+            if count > 0 && !p_viewports.is_null() {
+                note_viewport(&data, cmd, *p_viewports);
+            }
+        });
+        next(cmd, count, p_viewports);
+    }
+}

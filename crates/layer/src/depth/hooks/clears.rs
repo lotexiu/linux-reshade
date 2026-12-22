@@ -219,6 +219,36 @@ pub(super) unsafe extern "system" fn cmd_clear_attachments(cmd: vk::CommandBuffe
                 Some(state) => (state.current.map_or(0, |p| p.image), state.rendering.clone(), state.open_scopes),
                 None => (0, None, 0),
             };
+            // Evento certo (D10): aspecto, retângulo e parcialidade. Só-estêncil e parcial não
+            // apagam a cena e não podem contar como a limpeza que delimita o segmento.
+            if image != 0 {
+                let attachments = std::slice::from_raw_parts(p_attachments, count as usize);
+                let rects: &[vk::ClearRect] = if p_rects.is_null() { &[] } else { std::slice::from_raw_parts(p_rects, rect_count as usize) };
+                let area = data.depth.cmds.lock(cmd.as_raw()).get(&cmd.as_raw()).and_then(|st| st.current).map(|p| (p.area_offset, p.area));
+                for a in attachments.iter().filter(|a| a.aspect_mask.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL)) {
+                    let rect = rects.first();
+                    let partial = rect.is_some_and(|r| {
+                        r.base_array_layer > 0
+                            || area.is_some_and(|(offset, extent)| r.rect.offset.x != offset.0 || r.rect.offset.y != offset.1 || r.rect.extent.width != extent.0 || r.rect.extent.height != extent.1)
+                    });
+                    if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw())
+                        && state.clears.len() < 256
+                    {
+                        state.clears.push(crate::depth::observe::ClearRecord {
+                            image,
+                            kind: crate::depth::observe::ClearKind::Attachments,
+                            depth: a.aspect_mask.contains(vk::ImageAspectFlags::DEPTH),
+                            stencil: a.aspect_mask.contains(vk::ImageAspectFlags::STENCIL),
+                            rect: rect.map_or((0, 0, 0, 0), |r| (r.rect.offset.x, r.rect.offset.y, r.rect.extent.width, r.rect.extent.height)),
+                            base_layer: rect.map_or(0, |r| r.base_array_layer),
+                            layer_count: rect.map_or(0, |r| r.layer_count),
+                            partial,
+                            splittable: copy.is_some(),
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
             // Partir o passe só se pedido: o ReShade não copia dentro de um passe ativo (é inválido, e consultas ou renderização condicional
             // abertas no passe não sobrevivem ao fim dele). O "antes da limpeza N" explícito da pessoa vale como pedido.
             let pick_clear = data.depth.pick.lock_recover().clear.is_some();
@@ -271,6 +301,30 @@ pub(super) unsafe extern "system" fn cmd_clear_depth_stencil_image(
         observe(&data, "vkCmdClearDepthStencilImage", || {
             if data.depth.is_on() && data.depth.images.lock_recover().contains_key(&image.as_raw()) {
                 data.depth.frame_clear_images.fetch_add(1, Ordering::Relaxed);
+                // Evento certo por sub-recurso: aspecto e camadas/mips dizem se é parcial ou só-estêncil.
+                let info = data.depth.images.lock_recover().get(&image.as_raw()).copied();
+                if !p_ranges.is_null() {
+                    for range in std::slice::from_raw_parts(p_ranges, count as usize) {
+                        let partial = range.base_mip_level > 0
+                            || range.base_array_layer > 0
+                            || info.is_some_and(|i| (range.level_count != vk::REMAINING_MIP_LEVELS && range.level_count < i.mip_levels) || (range.layer_count != vk::REMAINING_ARRAY_LAYERS && range.layer_count < i.array_layers));
+                        if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw())
+                            && state.clears.len() < 256
+                        {
+                            state.clears.push(crate::depth::observe::ClearRecord {
+                                image: image.as_raw(),
+                                kind: crate::depth::observe::ClearKind::DepthStencilImage,
+                                depth: range.aspect_mask.contains(vk::ImageAspectFlags::DEPTH),
+                                stencil: range.aspect_mask.contains(vk::ImageAspectFlags::STENCIL),
+                                base_layer: range.base_array_layer,
+                                layer_count: range.layer_count,
+                                partial,
+                                splittable: true,
+                                ..Default::default()
+                            });
+                        }
+                    }
+                }
                 // Fora de um passe: dá para copiar logo antes.
                 if register_clear_event(&data, image.as_raw(), true) {
                     snapshot_now(&data, cmd, image.as_raw(), layout);
@@ -483,7 +537,7 @@ mod tests {
 
     #[test]
     fn the_copy_only_happens_with_a_matching_snapshot() {
-        let info = ImageInfo { width: 256, height: 256, format: vk::Format::D32_SFLOAT_S8_UINT.as_raw(), samples: 1, sampled: true };
+        let info = ImageInfo { width: 256, height: 256, format: vk::Format::D32_SFLOAT_S8_UINT.as_raw(), samples: 1, sampled: true, usage: 32, mip_levels: 1, array_layers: 1 };
         let layout = vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         let foto = Some((info.format, 256, 256, false));
         assert!(copy_will_happen(Some(info), foto, layout));

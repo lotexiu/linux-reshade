@@ -82,7 +82,10 @@ pub unsafe extern "system" fn create_swapchain(
                 if supported {
                     info.image_usage |= EFFECT_USAGE;
                 }
-                log!("vkCreateSwapchainKHR pedido: {}x{} uso={:#x} flags={:#x} imagens>={} modo={} formato={} antigo={:#x}{} estruturas encadeadas {:?}", info.image_extent.width, info.image_extent.height, info.image_usage.as_raw(), info.flags.as_raw(), info.min_image_count, info.present_mode.as_raw(), info.image_format.as_raw(), info.old_swapchain.as_raw(), if info.old_swapchain.as_raw() != 0 { " (resize: a cadeia é reconstruída no swapchain novo)" } else { "" }, crate::log::chain_types(info.p_next));
+                // `pre_transform` entra no diagnóstico de depth: rotação da superfície é um dos
+                // sinais de upside-down (fraco em desktop, onde quase sempre é IDENTITY).
+                data.depth.pre_transform.store(info.pre_transform.as_raw(), std::sync::atomic::Ordering::Relaxed);
+                log!("vkCreateSwapchainKHR pedido: {}x{} uso={:#x} flags={:#x} imagens>={} modo={} formato={} pre_transform={:#x} antigo={:#x}{} estruturas encadeadas {:?}", info.image_extent.width, info.image_extent.height, info.image_usage.as_raw(), info.flags.as_raw(), info.min_image_count, info.present_mode.as_raw(), info.image_format.as_raw(), info.pre_transform.as_raw(), info.old_swapchain.as_raw(), if info.old_swapchain.as_raw() != 0 { " (resize: a cadeia é reconstruída no swapchain novo)" } else { "" }, crate::log::chain_types(info.p_next));
                 (info, supported)
             }) {
                 Ok(prepared) => Some(prepared),

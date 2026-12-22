@@ -71,6 +71,7 @@ pub(super) unsafe extern "system" fn create_image(
             observe(&data, "vkCreateImage (anotando)", || {
                 // Imagem nova (talvez num handle reusado): nenhuma resposta/registro da anterior vale.
                 data.depth.screen.forget_image((*p_image).as_raw());
+                data.depth.all_views.lock_recover().retain(|_, (owner, _)| *owner != (*p_image).as_raw());
                 if !is_depth {
                     data.depth.images.lock_recover().remove(&(*p_image).as_raw());
                     data.depth.image_layouts.lock_recover().remove(&(*p_image).as_raw());
@@ -91,6 +92,9 @@ pub(super) unsafe extern "system" fn create_image(
                         format: c.format.as_raw(),
                         samples: c.samples.as_raw(),
                         sampled,
+                        usage: c.usage.as_raw(),
+                        mip_levels: c.mip_levels,
+                        array_layers: c.array_layers,
                     };
                     data.depth.images.lock_recover().insert((*p_image).as_raw(), info);
                 }
@@ -192,6 +196,7 @@ pub(super) unsafe extern "system" fn create_image_view(
                         transient_views.remove(&view);
                     }
                 }
+                data.depth.all_views.lock_recover().insert(view, (image, (*p_create_info).format.as_raw()));
                 if data.depth.images.lock_recover().contains_key(&image) {
                     data.depth.views.lock_recover().insert(view, image);
                 } else {
@@ -244,6 +249,17 @@ pub(super) unsafe extern "system" fn create_framebuffer(
         }
         result
     }
+}
+
+
+/// Os anexos de um render pass (formato/load/store por índice), para o registro do passe.
+fn attachments_of<A>(attachments: &[A], get: impl Fn(&A) -> (i32, LoadOp, StoreOp)) -> ([super::ColorAttachment; 8], u8) {
+    let mut out = [super::ColorAttachment::default(); 8];
+    for (slot, a) in out.iter_mut().zip(attachments.iter()) {
+        let (format, load, store) = get(a);
+        *slot = super::ColorAttachment { format, load, store, to_screen: false, resolve: false };
+    }
+    (out, attachments.len().min(8) as u8)
 }
 
 pub(super) unsafe extern "system" fn create_render_pass(
@@ -309,7 +325,10 @@ pub(super) unsafe extern "system" fn create_render_pass(
                 let found = subpasses.iter().filter(|s| !s.p_depth_stencil_attachment.is_null()).map(|s| (*s.p_depth_stencil_attachment).attachment).find(|a| *a != vk::ATTACHMENT_UNUSED);
                 let recorded = found.filter(|i| (*i as usize) < attachments.len()).and_then(|index| {
                     let a = &attachments[index as usize];
-                    is_depth_format(a.format).then_some(RenderPassInfo { depth_attachment: index, load: load_op(a.load_op), store: store_op(a.store_op), final_layout: a.final_layout.as_raw() })
+                    is_depth_format(a.format).then(|| {
+                        let (attachments, attachment_count) = attachments_of(attachments, |x| (x.format.as_raw(), load_op(x.load_op), store_op(x.store_op)));
+                        RenderPassInfo { depth_attachment: index, load: load_op(a.load_op), store: store_op(a.store_op), final_layout: a.final_layout.as_raw(), attachments, attachment_count }
+                    })
                 });
                 match recorded {
                     Some(info) => {
@@ -390,7 +409,10 @@ pub(super) unsafe extern "system" fn create_render_pass2(
                 let found = subpasses.iter().filter(|s| !s.p_depth_stencil_attachment.is_null()).map(|s| (*s.p_depth_stencil_attachment).attachment).find(|a| *a != vk::ATTACHMENT_UNUSED);
                 let recorded = found.filter(|i| (*i as usize) < attachments.len()).and_then(|index| {
                     let a = &attachments[index as usize];
-                    is_depth_format(a.format).then_some(RenderPassInfo { depth_attachment: index, load: load_op(a.load_op), store: store_op(a.store_op), final_layout: a.final_layout.as_raw() })
+                    is_depth_format(a.format).then(|| {
+                        let (attachments, attachment_count) = attachments_of(attachments, |x| (x.format.as_raw(), load_op(x.load_op), store_op(x.store_op)));
+                        RenderPassInfo { depth_attachment: index, load: load_op(a.load_op), store: store_op(a.store_op), final_layout: a.final_layout.as_raw(), attachments, attachment_count }
+                    })
                 });
                 match recorded {
                     Some(info) => {
@@ -431,18 +453,32 @@ pub(super) unsafe extern "system" fn create_graphics_pipelines(
             let pipelines = std::slice::from_raw_parts(p_pipelines, count as usize);
             let mut map = data.depth.pipelines.write_recover();
             for (info, pipeline) in infos.iter().zip(pipelines) {
+                let dynamic_states: &[vk::DynamicState] = if info.p_dynamic_state.is_null() {
+                    &[]
+                } else {
+                    let d = &*info.p_dynamic_state;
+                    if d.p_dynamic_states.is_null() { &[] } else { std::slice::from_raw_parts(d.p_dynamic_states, d.dynamic_state_count as usize) }
+                };
                 let compare = if info.p_depth_stencil_state.is_null() {
                     Compare::Unknown
                 } else {
                     let ds = &*info.p_depth_stencil_state;
-                    let dynamic = !info.p_dynamic_state.is_null() && {
-                        let d = &*info.p_dynamic_state;
-                        !d.p_dynamic_states.is_null() && std::slice::from_raw_parts(d.p_dynamic_states, d.dynamic_state_count as usize).contains(&vk::DynamicState::DEPTH_COMPARE_OP)
-                    };
-                    if ds.depth_test_enable == vk::FALSE || dynamic { Compare::Unknown } else { compare_of(ds.depth_compare_op) }
+                    if ds.depth_test_enable == vk::FALSE || dynamic_states.contains(&vk::DynamicState::DEPTH_COMPARE_OP) { Compare::Unknown } else { compare_of(ds.depth_compare_op) }
                 };
-                if compare != Compare::Unknown {
-                    map.insert(pipeline.as_raw(), compare);
+                // Viewport fixo do pipeline (`pViewportState`), salvo se é estado dinâmico: aí quem
+                // manda é o `vkCmdSetViewport` do command buffer.
+                let dynamic_viewport = dynamic_states.contains(&vk::DynamicState::VIEWPORT) || dynamic_states.contains(&vk::DynamicState::VIEWPORT_WITH_COUNT);
+                let viewport = if dynamic_viewport || info.p_viewport_state.is_null() {
+                    None
+                } else {
+                    let v = &*info.p_viewport_state;
+                    (!v.p_viewports.is_null() && v.viewport_count > 0).then(|| {
+                        let vp = *v.p_viewports;
+                        super::ViewportInfo { x: vp.x, y: vp.y, width: vp.width, height: vp.height, source: crate::depth::observe::ViewportSource::Pipeline, changes: 0 }
+                    })
+                };
+                if compare != Compare::Unknown || viewport.is_some() || dynamic_viewport {
+                    map.insert(pipeline.as_raw(), super::PipelineInfo { compare, viewport, dynamic_viewport });
                 } else {
                     map.remove(&pipeline.as_raw());
                 }

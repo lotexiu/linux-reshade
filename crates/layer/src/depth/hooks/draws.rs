@@ -165,9 +165,16 @@ pub(super) unsafe extern "system" fn cmd_bind_pipeline(cmd: vk::CommandBuffer, b
         };
         observe(&data, "vkCmdBindPipeline", || {
             if data.depth.is_on() && bind_point == vk::PipelineBindPoint::GRAPHICS {
-                let compare = data.depth.pipelines.read_recover().get(&pipeline.as_raw()).copied().unwrap_or(Compare::Unknown);
+                let info = data.depth.pipelines.read_recover().get(&pipeline.as_raw()).copied().unwrap_or_default();
                 if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw()) {
-                    state.compare = compare;
+                    state.compare = info.compare;
+                    // Viewport fixo do pipeline entra em vigor; dinâmico mantém o último `vkCmdSetViewport`.
+                    if let Some(vp) = info.viewport {
+                        state.viewport = Some(vp);
+                        if let Some(p) = state.current.as_mut() {
+                            p.viewport = vp;
+                        }
+                    }
                 }
             }
         });

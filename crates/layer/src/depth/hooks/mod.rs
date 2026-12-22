@@ -2,7 +2,7 @@
 //! está ligado, anota o que importa. Nada aqui muda o que o jogo envia.
 
 use super::observe::{ImageInfo, LoadOp, PassRecord, StoreOp};
-use super::{Compare, CmdState, RenderPassInfo, compare_of, is_depth_format, load_op, store_op};
+use super::{ColorAttachment, Compare, CmdState, PipelineInfo, RenderPassInfo, ViewportInfo, compare_of, is_depth_format, load_op, store_op};
 use crate::log::log;
 use crate::proc_addr::erase;
 use crate::state::{DEVICES, DeviceData};
@@ -110,8 +110,13 @@ pub fn intercept_name(name: &[u8]) -> vk::PFN_vkVoidFunction {
         b"vkCmdClearAttachments" => erase(cmd_clear_attachments as vk::PFN_vkCmdClearAttachments),
         b"vkCmdClearDepthStencilImage" => erase(cmd_clear_depth_stencil_image as vk::PFN_vkCmdClearDepthStencilImage),
         b"vkCmdBlitImage" => erase(cmd_blit_image as vk::PFN_vkCmdBlitImage),
+        b"vkCmdBlitImage2" | b"vkCmdBlitImage2KHR" => erase(cmd_blit_image2 as vk::PFN_vkCmdBlitImage2),
         b"vkCmdCopyImage" => erase(cmd_copy_image as vk::PFN_vkCmdCopyImage),
+        b"vkCmdCopyImage2" | b"vkCmdCopyImage2KHR" => erase(cmd_copy_image2 as vk::PFN_vkCmdCopyImage2),
         b"vkCmdResolveImage" => erase(cmd_resolve_image as vk::PFN_vkCmdResolveImage),
+        b"vkCmdResolveImage2" | b"vkCmdResolveImage2KHR" => erase(cmd_resolve_image2 as vk::PFN_vkCmdResolveImage2),
+        b"vkCmdSetViewport" => erase(cmd_set_viewport as vk::PFN_vkCmdSetViewport),
+        b"vkCmdSetViewportWithCount" | b"vkCmdSetViewportWithCountEXT" => erase(cmd_set_viewport_with_count as vk::PFN_vkCmdSetViewportWithCount),
         b"vkCmdClearColorImage" => erase(cmd_clear_color_image as vk::PFN_vkCmdClearColorImage),
         b"vkCmdBeginQuery" => erase(cmd_begin_query as vk::PFN_vkCmdBeginQuery),
         b"vkCmdEndQuery" => erase(cmd_end_query as vk::PFN_vkCmdEndQuery),

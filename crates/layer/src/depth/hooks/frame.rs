@@ -385,7 +385,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         // Para entender jogos em que a comparação de profundidade não aparece: o que os pipelines criados declaram.
         {
             let pipelines = data.depth.pipelines.read_recover();
-            let count = |c: Compare| pipelines.values().filter(|v| **v == c).count();
+            let count = |c: Compare| pipelines.values().filter(|v| v.compare == c).count();
             let (greater, less, other) = (count(Compare::Greater), count(Compare::Less), count(Compare::Other));
             let mut logged = data.depth.pipelines_logged.lock_recover();
             if *logged != (greater, less, other) {
