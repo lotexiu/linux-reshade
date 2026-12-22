@@ -169,6 +169,8 @@ pub(crate) struct CmdState {
     pub snapshot_copies: u32,
     /// Sequência de passes/limpezas dentro do command buffer.
     pub seq: u32,
+    /// Desenhos gravados neste command buffer (contam na submissão, não na gravação).
+    pub draws: u32,
 }
 
 impl CmdState {

@@ -305,7 +305,7 @@ impl LayerStatus {
                 ));
             }
             for c in self.depth_clears.iter().take(32) {
-                text.push_str(&format!("depthclear={}\t{}\t{}\t{}{}{}\n", c.draws_before, if c.splittable { "split" } else { "nosplit" }, one_line(&c.kind, 24), if c.depth { "d" } else { "-" }, if c.stencil { "s" } else { "-" }, if c.partial { "p" } else { "-" }));
+                text.push_str(&format!("depthclear={}\t{}\t{}\t{}{}{}{}\n", c.draws_before, if c.splittable { "split" } else { "nosplit" }, one_line(&c.kind, 24), if c.depth { "d" } else { "-" }, if c.stencil { "s" } else { "-" }, if c.partial { "p" } else { "-" }, if c.counted { "c" } else { "-" }));
             }
             for p in self.depth_pass_list.iter().take(32) {
                 text.push_str(&format!("depthpass={}\t{}\t{}\t{}\t{}x{}\t{},{}\n", p.draws, p.indirect, one_line(&p.load, 12), one_line(&p.store, 12), p.area.0, p.area.1, p.area_offset.0, p.area_offset.1));
@@ -401,7 +401,7 @@ impl LayerStatus {
                             depth: flags.contains('d'),
                             stencil: flags.contains('s'),
                             partial: flags.contains('p'),
-                            counted: true,
+                            counted: flags.len() < 4 || flags.contains('c'),
                         });
                     }
                 }
@@ -757,7 +757,7 @@ mod tests {
             depth: vec![DepthStatus { width: 1920, height: 1080, format: 129, samples: 4, draws: 300, vertices: 500_000, passes: 2, load: "clear".into(), store: "store".into(), reversed: Some(true), last_pass: 3, chosen: true, automatic: true, sampled: true, layout: 1000, signature: Some(sig), greater: 280, less: 5, first_clear_milli: Some(0), area: (1920, 1080), area_offset: (0, 0), viewport_milli: [0, 1_080_000, 1_920_000, -1_080_000], viewport_source: "dynamic".into(), viewport_changes: 2, colors: "44:Clear:Store:1:0".into(), clears: 3, scene_clears: 2, partial_clears: 1, stencil_only_clears: 0, ..Default::default() }],
             depth_passes: "x".repeat(700),
             depth_diag: Some(DepthDiag { frame: 1234, capture: "clear:2".into(), since_frame: 1000, state: "sticky".into(), margin_draws: 42, snapshot_age: Some(1), pre_transform: 1, submits: 9999, sticky_frames: 10, auto_clear: 2, auto_pass: None }),
-            depth_clears: vec![DepthClearStatus { draws_before: 333, splittable: true, kind: "attachments".into(), depth: true, stencil: false, partial: false, counted: true }],
+            depth_clears: vec![DepthClearStatus { draws_before: 333, splittable: true, kind: "load_clear".into(), depth: true, stencil: false, partial: false, counted: false }],
             depth_pass_list: vec![DepthPassStatus { draws: 311, indirect: 0, load: "clear".into(), store: "store".into(), area: (1920, 1080), area_offset: (0, 0) }],
             app: "Jogo".into(),
             ..LayerStatus::default()

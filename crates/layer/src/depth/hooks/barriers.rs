@@ -120,8 +120,8 @@ pub(super) unsafe extern "system" fn cmd_execute_commands(cmd: vk::CommandBuffer
                 let inherited = {
                     let cmds = data.depth.cmds.lock(secondary.as_raw());
                     match cmds.get(&secondary.as_raw()) {
-                        Some(sec) if !sec.passes.is_empty() || !sec.clears.is_empty() => {
-                            let (passes, clears, transfers, layouts, copies, screen) = (sec.passes.clone(), sec.clears.clone(), sec.transfers.clone(), sec.layouts.clone(), sec.snapshot_copies, sec.screen_passes.clone());
+                        Some(sec) if !sec.passes.is_empty() || !sec.clears.is_empty() || sec.draws > 0 => {
+                            let (passes, clears, transfers, layouts, copies, screen, draws) = (sec.passes.clone(), sec.clears.clone(), sec.transfers.clone(), sec.layouts.clone(), sec.snapshot_copies, sec.screen_passes.clone(), sec.draws);
                             drop(cmds);
                             if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw()) {
                                 for mut pass in passes {
@@ -135,6 +135,7 @@ pub(super) unsafe extern "system" fn cmd_execute_commands(cmd: vk::CommandBuffer
                                 state.transfers.extend(transfers);
                                 state.layouts.extend(layouts);
                                 state.snapshot_copies += copies;
+                                state.draws += draws;
                                 state.screen_passes.extend(screen);
                             }
                             false

@@ -7,10 +7,9 @@ pub(super) fn on_draw(data: &DeviceData, cmd: vk::CommandBuffer, vertices: u64, 
     if !data.depth.is_on() {
         return;
     }
-    data.depth.frame_draws.fetch_add(1, Ordering::Relaxed);
     if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw()) {
+        state.draws += 1;
         if let Some(p) = state.current {
-            data.depth.frame_depth_draws.fetch_add(1, Ordering::Relaxed);
             if p.image == data.depth.watched_image.load(Ordering::Relaxed) {
                 data.depth.draws_since_event.fetch_add(1, Ordering::Relaxed);
             }

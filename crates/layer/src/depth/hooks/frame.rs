@@ -14,12 +14,12 @@ pub(super) fn merge_submitted(data: &DeviceData, buffers: &[vk::CommandBuffer]) 
     data.depth.submits.fetch_add(buffers.len() as u64, Ordering::Relaxed);
     let images = data.depth.images.lock_recover().clone();
     for b in buffers {
-        let (passes, clears, transfers, layouts, copies) = {
+        let (passes, clears, transfers, layouts, copies, cb_draws) = {
             let cmds = data.depth.cmds.lock(b.as_raw());
             match cmds.get(&b.as_raw()) {
                 Some(s) => {
                     data.depth.screen.push_frame(s.screen_passes.iter().copied());
-                    (s.passes.clone(), s.clears.clone(), s.transfers.clone(), s.layouts.clone(), s.snapshot_copies)
+                    (s.passes.clone(), s.clears.clone(), s.transfers.clone(), s.layouts.clone(), s.snapshot_copies, s.draws)
                 }
                 None => continue,
             }
@@ -35,7 +35,7 @@ pub(super) fn merge_submitted(data: &DeviceData, buffers: &[vk::CommandBuffer]) 
         // nunca submetido contava).
         let depth_draws: u32 = passes.iter().map(|p| p.draws).sum();
         data.depth.frame_depth_draws.fetch_add(depth_draws, Ordering::Relaxed);
-        data.depth.frame_draws.fetch_add(depth_draws, Ordering::Relaxed);
+        data.depth.frame_draws.fetch_add(cb_draws, Ordering::Relaxed);
         for c in &clears {
             match c.kind {
                 crate::depth::observe::ClearKind::Attachments => {
@@ -468,13 +468,14 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             margin_draws: margin,
             state: if picked_by_number { "manual" } else if sticky.2 > 0 { "sticky" } else if active.is_some() { "automatic" } else { "none" },
         };
+        // Sem a margem: ela muda a cada quadro e o log é de decisões, não de quadros (a
+        // margem corrente vai no status/diagnóstico estruturado).
         let decision = format!(
-            "sig={} capture={} reversed={:?} state={} margin_draws={}",
+            "sig={} capture={} reversed={:?} state={}",
             chosen_sig.map_or_else(|| "none".to_string(), |s| s.text()),
             capture,
             active.as_ref().and_then(|c| c.reversed),
-            rule.state,
-            margin
+            rule.state
         );
         let mut last = data.depth.last_decision.lock_recover();
         if *last != decision {

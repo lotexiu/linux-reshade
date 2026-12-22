@@ -22,6 +22,7 @@ struct State {
     depth_pass_list: Vec<ipc::DepthPassStatus>,
     /// O último diagnóstico gravado em arquivo e o quadro dele (grava no máximo a cada 30 quadros).
     diag_written: String,
+    diag_key: String,
     diag_frame: u64,
     writer: Option<StatusWriter>,
     /// O desempenho medido (só com a medição ligada).
@@ -30,7 +31,7 @@ struct State {
     writer_failed: bool,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { app: String::new(), swapchains: Vec::new(), techniques: Vec::new(), depth: Vec::new(), depth_passes: String::new(), depth_diag: None, depth_clears: Vec::new(), depth_pass_list: Vec::new(), diag_written: String::new(), diag_frame: 0, perf: None, writer: None, writer_failed: false });
+static STATE: Mutex<State> = Mutex::new(State { app: String::new(), swapchains: Vec::new(), techniques: Vec::new(), depth: Vec::new(), depth_passes: String::new(), depth_diag: None, depth_clears: Vec::new(), depth_pass_list: Vec::new(), diag_written: String::new(), diag_key: String::new(), diag_frame: 0, perf: None, writer: None, writer_failed: false });
 static INSTANCES: AtomicUsize = AtomicUsize::new(0);
 
 /// Registra uma instância Vulkan criada. `app` é o nome que o jogo deu (ou vazio).
@@ -137,10 +138,13 @@ pub fn set_depth(depth: Vec<ipc::DepthStatus>, passes: String, diag: ipc::DepthD
         publish(&mut state);
     }
     let json = diagnostic.to_json();
-    if (json != state.diag_written && diag.frame.saturating_sub(state.diag_frame) >= 30) || state.diag_written.is_empty() {
+    // Decisão nova grava na hora; o resto, no máximo a cada 30 quadros.
+    let key = format!("{}|{}|{}", diagnostic.state, diagnostic.capture, diagnostic.candidates.iter().find(|c| c.chosen).and_then(|c| c.signature).map_or_else(|| "none".to_string(), |s| s.text()));
+    if state.diag_written.is_empty() || key != state.diag_key || (json != state.diag_written && diag.frame.saturating_sub(state.diag_frame) >= 30) {
         if let Some(id) = state.writer.as_ref().map(|w| w.id()) {
             if ipc::write_depth_diagnostic_in(&ipc::state_dir(), &id, &diagnostic).is_ok() {
                 state.diag_written = json;
+                state.diag_key = key;
                 state.diag_frame = diag.frame;
             }
         }
