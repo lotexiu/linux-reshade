@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime};
 use i18n::{fmt, tr};
 
 const MAGIC: u32 = 0x4C52_4348; // "LRCH"
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const SELECTION_TAG: u64 = 1;
 const PLAN_TAG: u64 = 2;
 const LAYER_PREFIX: &str = "layer-";
@@ -119,6 +119,9 @@ impl ChannelWriter {
         let map = Mapping::<ChannelFile>::new(&file, true)?;
         let f = map.get();
         if fresh || f.magic.load(Ordering::Acquire) != MAGIC {
+            f.params.reset();
+            f.selection.reset();
+            f.plan.reset();
             f.version.store(VERSION, Ordering::Relaxed);
             f.magic.store(MAGIC, Ordering::Release);
         } else if f.version.load(Ordering::Relaxed) != VERSION {
