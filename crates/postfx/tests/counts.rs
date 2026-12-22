@@ -106,3 +106,36 @@ fn a_depth_step_counts_its_layout_transitions() {
         gpu.device.free_memory(depth.memory, None);
     }
 }
+
+/// Custo de CPU das peças do present que o postfx controla (não roda na suíte):
+/// `cargo test -p postfx --test counts -- --ignored --nocapture cpu_do_present`.
+/// Número desta VM, para antes/depois da mesma máquina — não é o custo no jogo.
+#[test]
+#[ignore = "benchmark manual de CPU do present"]
+fn cpu_do_present_benchmark() {
+    let gpu = gpu_or_skip!();
+    let timer = bundle("Timer");
+    let step = Step::named(&timer, "Timer").unwrap();
+    unsafe {
+        let targets = gpu.targets(1, input);
+        let images: &'static [vk::Image] = Box::leak(targets.images.clone().into_boxed_slice());
+        let target = Target { images, format: FORMAT, extent: vk::Extent2D { width: W, height: H }, rest_layout: REST, queue_family: gpu.family, init_command_buffer: None, depth: None };
+        let mut chain = Chain::new(&gpu.device, &gpu.memory, &[step; 9], &target, gpu.queue).expect("criar a cadeia");
+        let plan = [7u8; 256];
+        let frame = postfx::effect::FrameInfo { time_ms: 1000.0, frame_time_ms: 16.7, frame_count: 60, ..Default::default() };
+        let n = 100_000u32;
+        let started = std::time::Instant::now();
+        let mut sink = 0usize;
+        for i in 0..n {
+            for s in 0..9 {
+                chain.write_uniforms(s, 0, 0, &plan);
+            }
+            chain.update_sources(0, &postfx::effect::FrameInfo { frame_count: i, ..frame });
+            sink += chain.command_buffers(0).len();
+        }
+        let ns = started.elapsed().as_nanos() / u128::from(n);
+        println!("cpu_do_present: {ns} ns/quadro (9 etapas Timer, uniforms do plano + sources + command_buffers; sink={sink})");
+        chain.destroy(&gpu.device);
+        gpu.destroy_targets(targets);
+    }
+}
