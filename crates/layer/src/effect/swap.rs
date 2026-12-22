@@ -35,12 +35,13 @@ impl SwapchainFx {
 
     /// A escolha de efeito mudou (ou é a primeira vez): resolve o bundle desta resolução e descarta o
     /// que foi construído com outro. Não toca na GPU além disso; a construção é preguiçosa.
-    pub(super) unsafe fn on_epoch(&mut self, data: &DeviceData, epoch: u64) {
+    /// Aplica a resolução já feita fora do lock (a carga do bundle lê o disco: ver `process`).
+    pub(super) unsafe fn on_epoch(&mut self, data: &DeviceData, epoch: u64, resolved: Resolved) {
         self.seen_epoch = epoch;
         if self.unusable.is_some() {
             return;
         }
-        let (steps, state) = match bundle::resolve(self.extent.width, self.extent.height) {
+        let (steps, state) = match resolved {
             Resolved::None => (Vec::new(), EffectState::Idle),
             Resolved::Waiting(dirs) => {
                 let dirs: Vec<_> = dirs.iter().map(|d| d.display().to_string()).collect();

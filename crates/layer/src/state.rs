@@ -37,8 +37,14 @@ pub struct DeviceData {
     pub last_effects: AtomicBool,
     /// Família de fila de cada `VkQueue` (chave: handle bruto), aprendida em `vkGetDeviceQueue*`.
     pub queues: Mutex<HashMap<u64, u32>>,
-    /// Estado de efeito de cada swapchain (chave: handle bruto).
-    pub swapchains: Mutex<HashMap<u64, SwapchainFx>>,
+    /// Estado de efeito de cada swapchain (chave: handle bruto). Cada um tem o seu mutex: o do
+    /// mapa só serve para achar e clonar o `Arc`, e nunca é segurado durante carga de bundle,
+    /// espera de fence ou envio — um present lento não para os outros swapchains.
+    ///
+    /// Ordem de locks (única): mapa de swapchains -> mutex do swapchain -> locks da profundidade
+    /// (`snapshot`, `chosen`, ...). Nunca o contrário: quem troca a foto de profundidade retira a
+    /// antiga do slot, solta o `snapshot` e só depois avisa os efeitos (`on_depth_image_destroyed`).
+    pub swapchains: Mutex<HashMap<u64, Arc<Mutex<SwapchainFx>>>>,
     /// Observação da profundidade do jogo (ligada só quando pedida).
     pub depth: crate::depth::Depth,
 }
