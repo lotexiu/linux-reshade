@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Em qual passe a foto MSAA é resolvida: o pedido da pessoa, senão o último passe do quadro
+/// anterior (um resolve por quadro, com a profundidade final conhecida), senão todos os passes
+/// (reserva declarada enquanto não há histórico).
+fn msaa_capture_pass(pick: Option<u32>, last_frame_passes: usize) -> u32 {
+    pick.filter(|p| *p > 0).unwrap_or(if last_frame_passes > 0 { last_frame_passes as u32 } else { ALL_PASSES })
+}
+
 /// Junta ao quadro o que os command buffers SUBMETIDOS executam (atribuição por submissão, D8):
 /// passes, limpezas, transferências e cópias para a foto contam por execução — um command buffer
 /// pré-gravado reusado conta de novo a cada submit, sem cópia viva extra. Vale para
@@ -296,7 +303,10 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         // Um pedido da pessoa (passe ou limpeza) manda; senão a regra da limpeza; senão a do passe (jogos sem limpezas que se
         // possa partir, como os de passes de renderização clássicos).
         let msaa = c.samples > 1;
-        // Uma imagem MSAA só serve resolvida: a foto depois de TODOS os passes (o último vale), sem a regra de limpeza.
+        // Uma imagem MSAA só serve resolvida, sem a regra de limpeza. O resolve sai uma vez: depois
+        // do último passe conhecido do quadro anterior (ou do passe pedido pela pessoa); se o quadro
+        // tiver menos passes e o ponto não chegar, o present resolve como reserva. Sem histórico
+        // (primeiro quadro, candidata nova), o reserva declarado é resolver depois de todos os passes.
         // Diagnóstico dos Xid 69: `LINUX_RESHADE_DEPTH_NO_SNAPSHOT=1` não parte passes nem copia a profundidade (os efeitos leem a imagem do
         // jogo, que pode estar velha ou limpa). Se os erros da GPU somem, a causa é a cópia dentro dos command buffers do jogo.
         let no_snapshot = !data.depth.snapshot_on();
@@ -321,10 +331,11 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             }
             state.1
         };
-        let wanted_pass = if no_snapshot { None } else if msaa { Some(ALL_PASSES) } else if wanted_clear.is_some() { None } else { pick.pass.or_else(auto_pass) };
+        let wanted_pass = if no_snapshot { None } else if msaa { Some(msaa_capture_pass(pick.pass, stats.passes_of(c.image).len())) } else if wanted_clear.is_some() { None } else { pick.pass.or_else(auto_pass) };
         // Modo cópia (o do ReShade): sempre há foto, e a cópia da hora dos efeitos a renova quando nenhuma regra copiou no quadro.
         let copy_live = data.depth.copy_on() && !no_snapshot && !msaa && c.sampled && c.layout != 0;
-        *data.depth.live.lock_recover() = copy_live.then_some(crate::depth::Live { image: c.image, format: c.format, width: c.width, height: c.height });
+        // A imagem viva também serve de reserva do resolve MSAA no present.
+        *data.depth.live.lock_recover() = (copy_live || (msaa && !no_snapshot)).then_some(crate::depth::Live { image: c.image, format: c.format, width: c.width, height: c.height });
         let snapshot = (wanted_pass.is_some() || wanted_clear.is_some() || copy_live).then_some(()).and_then(|()| {
             // A foto: precisa da imagem da foto, e a imagem original precisa ter TRANSFER_SRC (armado). MSAA: foto de uma amostra.
             let format = if msaa { crate::depth::resolve::RESOLVED_FORMAT } else { vk::Format::from_raw(c.format) };
@@ -335,7 +346,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
                 data.depth.snapshot_pass.store(wanted_pass.unwrap_or(0), Ordering::Relaxed);
                 data.depth.snapshot_clear.store(wanted_clear.unwrap_or(0), Ordering::Relaxed);
                 // Antes da primeira foto a imagem não tem layout: os efeitos só a recebem depois.
-                if data.depth.snapshot_written.load(Ordering::Relaxed) || copy_live {
+                if data.depth.snapshot_written.load(Ordering::Relaxed) || copy_live || msaa {
                     // O formato publicado é o da FOTO: com MSAA ela é o resolve D32 da layer, não o D24/D16 do jogo.
                     let foto_format = crate::depth::observe::published_snapshot_format(c.samples, c.format);
                     chosen = Some(crate::depth::Chosen { image: image.as_raw(), format: foto_format, layout: vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL.as_raw(), width: c.width, height: c.height, linear: linear(foto_format) });
@@ -369,7 +380,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             let mut diag = data.depth.diag.lock_recover();
             if data.depth.diag_frames.fetch_add(1, Ordering::Relaxed) % 90 == 0 || diag.is_empty() {
                 *diag = format!(
-                    "trocas da imagem: {}, reconstruções da cadeia: {}; um quadro: {} desenhos ({} em passes com profundidade), limpezas de profundidade fora de passe: {} de anexos e {} de imagens; limpeza escolhida: {} de {} [desenhos antes de cada uma: {}]; última mudança que reconstruiu: {}; presents sem efeito/com efeito: {}/{}; passes partidos/pulados: {}/{}",
+                    "trocas da imagem: {}, reconstruções da cadeia: {}; um quadro: {} desenhos ({} em passes com profundidade), limpezas de profundidade fora de passe: {} de anexos e {} de imagens; limpeza escolhida: {} de {} [desenhos antes de cada uma: {}]; última mudança que reconstruiu: {}; presents sem efeito/com efeito: {}/{}; passes partidos/pulados: {}/{}; resolves MSAA: {}",
                     data.depth.image_changes.load(Ordering::Relaxed),
                     data.depth.chain_rebuilds.load(Ordering::Relaxed),
                     frame_draws,
@@ -384,6 +395,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
                     data.depth.fx_presents[1].load(Ordering::Relaxed),
                     data.depth.splits_done.load(Ordering::Relaxed),
                     data.depth.splits_skipped.load(Ordering::Relaxed),
+                    data.depth.msaa_resolves.load(Ordering::Relaxed),
                 );
             }
             passes_summary = format!("{} | {passes_summary}", *diag);
@@ -619,5 +631,17 @@ pub(super) fn to_status(c: &crate::depth::observe::Candidate) -> ipc::DepthStatu
         scene_clears: c.scene_clears,
         partial_clears: c.partial_clears,
         stencil_only_clears: c.stencil_only_clears,
+    }
+}
+
+#[cfg(test)]
+mod msaa_capture_tests {
+    use super::{ALL_PASSES, msaa_capture_pass};
+
+    #[test]
+    fn the_msaa_resolve_happens_once_at_the_last_known_pass() {
+        assert_eq!(msaa_capture_pass(None, 7), 7, "um resolve, depois do último passe conhecido");
+        assert_eq!(msaa_capture_pass(Some(3), 7), 3, "o pedido da pessoa manda");
+        assert_eq!(msaa_capture_pass(None, 0), ALL_PASSES, "sem histórico, a reserva declarada é todos os passes");
     }
 }

@@ -713,6 +713,9 @@ cmd_smoke_dynamic() {
   check "MSAA: o app terminou os quadros" 'grep -q "dynamic_clear: 150 quadros" <<<"$out2"'
   check "MSAA: a profundidade resolvida foi gravada" 'grep -q "foto da profundidade gravada" "$tmp2/log.txt"'
   check "MSAA: a validation layer não reclamou de nada" '! grep -q "VUID" <<<"$out2"'
+  # Um resolve por quadro (não um por passe): o contador do diagnóstico, lido por volta do quadro 90,
+  # fica perto do número de quadros, não do número de passes.
+  check "MSAA: um resolve por quadro" 'n=$(grep -o "resolves MSAA: [0-9]*" "$tmp2/log.txt" | tail -1 | grep -o "[0-9]*"); [ -n "$n" ] && [ "$n" -gt 0 ] && [ "$n" -le 120 ]'
   # Cor com `storeOp` DONT_CARE: partir o passe reabre com `LOAD`, então a layer força `STORE` nos anexos de cor do
   # passe observado; o app confere (readback) o pixel que só a primeira metade desenhou.
   local tc outc; tc="$(mktemp -d)"

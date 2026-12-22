@@ -51,6 +51,7 @@ pub(super) unsafe fn snapshot_now(data: &DeviceData, cmd: vk::CommandBuffer, ima
         if format != crate::depth::resolve::RESOLVED_FORMAT || !unsafe { crate::depth::resolve::record(data, cmd, vk::Image::from_raw(image), layout, vk::Format::from_raw(info.format), info.width, info.height) } {
             return false;
         }
+        data.depth.msaa_resolves.fetch_add(1, Ordering::Relaxed);
     } else {
         if format.as_raw() != info.format {
             return false;

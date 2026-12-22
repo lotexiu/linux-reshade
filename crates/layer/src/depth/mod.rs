@@ -410,6 +410,8 @@ pub struct Depth {
     /// Diagnóstico: partições feitas e puladas (por escopo aberto) desde o início.
     pub(crate) splits_done: AtomicU32,
     pub(crate) splits_skipped: AtomicU32,
+    /// Resolves de profundidade MSAA gravados desde o início (diagnóstico: o certo é ~1 por quadro).
+    pub(crate) msaa_resolves: AtomicU64,
     /// Já houve uma cópia da profundidade neste quadro (no ponto de uma limpeza ou passe): a da hora dos efeitos fica desnecessária.
     pub(crate) copied_frame: AtomicBool,
     /// A imagem do jogo que a cópia da hora dos efeitos lê.
@@ -553,6 +555,7 @@ impl Depth {
             split_enabled: !flag("LINUX_RESHADE_DEPTH_NO_SPLIT"),
             splits_done: AtomicU32::new(0),
             splits_skipped: AtomicU32::new(0),
+            msaa_resolves: AtomicU64::new(0),
             copied_frame: AtomicBool::new(false),
             live: Mutex::new(None),
             frame_copier: Mutex::new(None),
