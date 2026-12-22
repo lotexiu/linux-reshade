@@ -4,15 +4,18 @@ use super::*;
 
 pub(super) unsafe extern "system" fn begin_command_buffer(cmd: vk::CommandBuffer, p_begin_info: *const vk::CommandBufferBeginInfo<'_>) -> vk::Result {
     unsafe {
+
         let Some(data) = data_of(cmd.as_raw()) else {
             if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkBeginCommandBuffer>("vkBeginCommandBuffer") {
                 return next(cmd, p_begin_info);
             }
             return vk::Result::ERROR_DEVICE_LOST;
         };
-        if data.depth.is_on() {
-            data.depth.cmds.lock(cmd.as_raw()).insert(cmd.as_raw(), CmdState::default());
-        }
+        observe(&data, "vkBeginCommandBuffer", || {
+            if data.depth.is_on() {
+                data.depth.cmds.lock(cmd.as_raw()).insert(cmd.as_raw(), CmdState::default());
+            }
+        });
         (data.device.fp_v1_0().begin_command_buffer)(cmd, p_begin_info)
     }
 }
@@ -75,6 +78,7 @@ pub(super) unsafe fn on_begin_render_pass(data: &DeviceData, cmd: vk::CommandBuf
 
 pub(super) unsafe extern "system" fn cmd_begin_render_pass(cmd: vk::CommandBuffer, p_begin: *const vk::RenderPassBeginInfo<'_>, contents: vk::SubpassContents) {
     unsafe {
+
         let Some(data) = data_of(cmd.as_raw()) else {
             // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
             if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdBeginRenderPass>("vkCmdBeginRenderPass") {
@@ -82,7 +86,7 @@ pub(super) unsafe extern "system" fn cmd_begin_render_pass(cmd: vk::CommandBuffe
             }
             return;
         };
-        on_begin_render_pass(&data, cmd, p_begin);
+        observe(&data, "vkCmdBeginRenderPass", || on_begin_render_pass(&data, cmd, p_begin));
         (data.device.fp_v1_0().cmd_begin_render_pass)(cmd, p_begin, contents);
     }
 }
@@ -97,7 +101,7 @@ pub(super) unsafe extern "system" fn cmd_begin_render_pass2(cmd: vk::CommandBuff
             return;
         };
         let Some(next) = data.depth.next.cmd_begin_render_pass2 else { return };
-        on_begin_render_pass(&data, cmd, p_begin);
+        observe(&data, "vkCmdBeginRenderPass2", || on_begin_render_pass(&data, cmd, p_begin));
         next(cmd, p_begin, p_subpass);
     }
 }
@@ -139,6 +143,7 @@ pub(super) unsafe fn after_pass(data: &DeviceData, cmd: vk::CommandBuffer, pass:
 
 pub(super) unsafe extern "system" fn cmd_end_render_pass(cmd: vk::CommandBuffer) {
     unsafe {
+
         let Some(data) = data_of(cmd.as_raw()) else {
             // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
             if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdEndRenderPass>("vkCmdEndRenderPass") {
@@ -146,9 +151,15 @@ pub(super) unsafe extern "system" fn cmd_end_render_pass(cmd: vk::CommandBuffer)
             }
             return;
         };
-        let finished = finish_pass(&data, cmd);
+        let finished = match guarded(|| finish_pass(&data, cmd)) {
+            Ok(finished) => finished,
+            Err(()) => {
+                data.depth.mark_dead("vkCmdEndRenderPass");
+                None
+            }
+        };
         (data.device.fp_v1_0().cmd_end_render_pass)(cmd);
-        after_pass(&data, cmd, finished);
+        observe(&data, "vkCmdEndRenderPass (foto)", || after_pass(&data, cmd, finished));
     }
 }
 
@@ -162,9 +173,15 @@ pub(super) unsafe extern "system" fn cmd_end_render_pass2(cmd: vk::CommandBuffer
             return;
         };
         let Some(next) = data.depth.next.cmd_end_render_pass2 else { return };
-        let finished = finish_pass(&data, cmd);
+        let finished = match guarded(|| finish_pass(&data, cmd)) {
+            Ok(finished) => finished,
+            Err(()) => {
+                data.depth.mark_dead("vkCmdEndRenderPass2");
+                None
+            }
+        };
         next(cmd, p_end);
-        after_pass(&data, cmd, finished);
+        observe(&data, "vkCmdEndRenderPass2 (foto)", || after_pass(&data, cmd, finished));
     }
 }
 
@@ -181,8 +198,11 @@ pub(super) unsafe extern "system" fn cmd_begin_rendering(cmd: vk::CommandBuffer,
         // O que o passe novo vai passar adiante (corrigido, se for o caso: ver `fixed` abaixo).
         let mut fixed_colors: Vec<vk::RenderingAttachmentInfo<'_>> = Vec::new();
         let mut fixed: Option<(vk::RenderingAttachmentInfo<'_>, Option<vk::RenderingAttachmentInfo<'_>>)> = None;
-        let mut fixed_info;
+        let mut fixed_info = vk::RenderingInfo::default();
         let mut p_info = p_info;
+        // Se a observação panicar no meio, o repasse usa o `p_info` que houver (original ou já
+        // corrigido para guardar a profundidade — os dois são válidos para o jogo).
+        observe(&data, "vkCmdBeginRendering", || {
         if data.depth.is_on() && !p_info.is_null() {
             let info = &*p_info;
             if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw()) {
@@ -280,6 +300,7 @@ pub(super) unsafe extern "system" fn cmd_begin_rendering(cmd: vk::CommandBuffer,
                 }
             }
         }
+        });
         next(cmd, p_info);
     }
 }
@@ -294,8 +315,14 @@ pub(super) unsafe extern "system" fn cmd_end_rendering(cmd: vk::CommandBuffer) {
             return;
         };
         let Some(next) = data.depth.next.cmd_end_rendering else { return };
-        let finished = finish_pass(&data, cmd);
+        let finished = match guarded(|| finish_pass(&data, cmd)) {
+            Ok(finished) => finished,
+            Err(()) => {
+                data.depth.mark_dead("vkCmdEndRendering");
+                None
+            }
+        };
         next(cmd);
-        after_pass(&data, cmd, finished);
+        observe(&data, "vkCmdEndRendering (foto)", || after_pass(&data, cmd, finished));
     }
 }
