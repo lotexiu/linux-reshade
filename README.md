@@ -1,155 +1,198 @@
 # linux-reshade (nome provisório)
 
-Pós-processamento de jogos **nativo no Linux**, com uso quase idêntico ao ReShade do Windows, e com acesso
-ao **depth buffer** (o ponto que as alternativas atuais no Linux não cobrem bem; ainda não feito, marco 5).
+Pós-processamento de jogos **nativo no Linux**, com uso quase idêntico ao ReShade do Windows:
+efeitos `.fx` da comunidade, presets `.ini` no formato do ReShade, vários efeitos em cadeia,
+ajuste ao vivo num painel fora do jogo — e acesso ao **depth buffer**, o ponto que as
+alternativas atuais no Linux não cobrem bem.
 
-> **Retomando o trabalho (outra máquina ou outra sessão do Claude)?** Leia primeiro
-> [`docs/projeto/CONTINUAR.md`](docs/projeto/CONTINUAR.md): onde paramos, o que vem agora, combinados de trabalho e armadilhas.
+> **Estado honesto (2026-12-22):** o programa funciona de ponta a ponta e é usado pelo autor
+> em jogos reais, mas ainda **não há release publicada** para baixar: nome definitivo, licença
+> do código próprio e versão de lançamento são decisões pendentes (o `Cargo.toml` está em
+> `0.0.1` e não há arquivo `LICENSE`). Hoje o caminho é compilar do fonte ou montar o
+> AppImage localmente, como abaixo. Não é um projeto oficial nem afiliado ao ReShade
+> (ver `packaging/ICON-NOTICE.md`).
 
-## Estado (2026-10-09)
+## O que já funciona
 
-Funciona de ponta a ponta, verificado com `vkcube` e, antes, com jogos reais (Idols of Ash em Vulkan nativo,
-Rocket League via Proton, só offline):
+- **Layer Vulkan implícita** (Rust) que aplica a cadeia de efeitos no `vkQueuePresentKHR`,
+  sem frame de atraso. Só carrega com `LINUX_RESHADE=1` no ambiente do jogo
+  (`LINUX_RESHADE_DISABLE=1` desliga mesmo com ela instalada).
+- **Presets por jogo no formato do ReShade** (`.ini`: `Techniques`, `TechniqueSorting`,
+  `PreprocessorDefinitions`, `Key<técnica>`, valores por efeito), vários presets por jogo,
+  cadeia de técnicas em ordem, macros em três níveis (global < preset < efeito) que
+  **recompilam** ao mudar, atalho por técnica e atalhos de próximo/anterior preset.
+- **Painel gráfico GTK4** (`lrpanel`) por jogo: técnicas, parâmetros ao vivo, escolha de
+  preset, pastas, atalhos, capturas, desempenho, idioma (inglês e pt-BR, troca ao vivo).
+  A linha de comando (`lrctl`) faz o mesmo sem janela.
+- **Depth buffer**: escolha automática da candidata/passe/limpeza com escolha manual por
+  jogo no painel e no `lrctl depth pick`, macro `RESHADE_DEPTH_INPUT_IS_REVERSED` deduzida
+  do jogo (a do usuário no preset vence), MSAA com resolve. É **opt-in por jogo**: o jogo
+  precisa abrir armado (`LINUX_RESHADE_DEPTH=1`, ou o marcador que o controle cria quando o
+  preset usa profundidade). Efeitos que amostram depth rodam; não são recusados.
+- **Compilador FX → bundle** (`tools/fx2spv`, C++ separado, nunca dentro do jogo) com
+  compute, mipmaps e texturas PNG/JPEG. Efeitos básicos próprios vêm junto
+  (`effects/`: nitidez, vibração, vinheta, LUT, contador de FPS como efeito).
+- **Capturas** PNG com e sem efeitos, **custo de GPU por efeito** na aba Desempenho,
+  atalho global pelo portal XDG GlobalShortcuts (de fábrica **Ctrl+Shift+F10**,
+  configurável), suporte guiado a jogos **Flatpak** e **AppImage** que instala a layer
+  do usuário e sobe o daemon ao abrir.
 
-- **Layer Vulkan** implícita (Rust) que aplica efeitos FX no `vkQueuePresentKHR`, sem frame de atraso.
-- **Compilador FX → bundle** (`tools/fx2spv`, C++, ferramenta separada) com os efeitos `.fx` da comunidade.
-- **Controle em tempo real** por linha de comando (`lrctl`) e por interface gráfica GTK4 (`lrpanel`):
-  escolher o efeito, ajustar parâmetros, ligar/desligar (atalho global **Ctrl+Shift+F10** no Wayland, configurável: botão do teclado no painel ou `[INPUT]` do `config.ini`; aceita também teclas como `'`/`OEM_7`, e atalhos de próximo/anterior preset).
-- **Por jogo (F1):** efeito e parâmetros próprios de cada jogo aberto (`lrctl ... --layer <pid|nome>`),
-  além da escolha para todos. A interface gráfica ainda não usa isso.
-- **Pastas configuráveis (F0):** pasta de dados única (shaders, texturas, presets) que sobrevive a reinstalar
-  o jogo ou formatar a máquina (`lrctl config init <pasta>`).
+O que **não** existe ainda: OpenGL nativo (sem layer; Proton/D3D já cai em Vulkan),
+add-ons/plugins, modo de desempenho estilo ReShade, transição suave entre presets,
+fontes de mouse/teclado nos efeitos (a layer não recebe entrada; ficam no valor padrão e
+são listadas como ignoradas), layer de 32 bits. Detalhe opção a opção em
+[`docs/usuario/reshade-opcoes.md`](docs/usuario/reshade-opcoes.md).
 
-Em andamento: presets por jogo no formato do ReShade, vários efeitos em cadeia, interface por jogo.
-Ver [`docs/projeto/historico.md`](docs/projeto/historico.md) e [`docs/usuario/presets.md`](docs/usuario/presets.md).
+## Usar: AppImage (montado localmente, por enquanto)
 
-## Começar numa máquina nova
+Sem release publicada, o AppImage se monta na sua máquina:
 
-Requisitos: Linux com Vulkan (testado: Ubuntu 26.04, GNOME 50 Wayland, NVIDIA 595), `git` e `g++` (sem cmake).
+```sh
+scripts/dev.sh setup     # dependências de sistema + Rust (pede sudo se faltar pacote)
+scripts/appimage.sh      # monta dist/linux-reshade-<versão>-x86_64.AppImage
+./dist/linux-reshade-*.AppImage
+```
+
+Ao abrir, o AppImage cria a pasta de dados (`~/.local/share/linux-reshade`, com Shaders,
+Textures, Presets e `config.ini`), instala a layer do usuário
+(manifesto em `~/.local/share/vulkan/implicit_layer.d`) e inicia o daemon se não houver um.
+Num jogo da Steam, nas opções de lançamento: `LINUX_RESHADE=1 %command%` (o painel tem um
+botão que copia isso). Para jogo Flatpak, use o fluxo guiado do painel
+(**Jogo ▸ Adicionar jogo Flatpak…**). Detalhes, desinstalação e limites em
+[`docs/usuario/instalacao.md`](docs/usuario/instalacao.md).
+
+**Aviso de glibc:** o AppImage só abre em distro com glibc **pelo menos tão nova** quanto a
+da máquina que o montou. O script confere os tetos (`scripts/check-glibc.sh`): a layer falha
+acima de `GLIBC_2.34` (runtime `soldier` da Steam) e avisa acima de `2.31`
+(`sniper`/Steam Deck); os binários só têm teto se você declarar `LINUX_RESHADE_GLIBC_MAX` —
+sem ele, os máximos são impressos para a decisão do piso ser consciente.
+
+## Usar: compilar do fonte
+
+Requisitos: Linux x86_64 com Vulkan e glibc, `git`, compilador C/C++ e GTK4 ≥ 4.10
+(só para o painel). Rust ≥ 1.89 (painel ≥ 1.92, pela pilha do GTK4); a versão de
+desenvolvimento está em `.tool-versions`.
 
 ```sh
 git clone https://github.com/lotexiu/linux-reshade.git && cd linux-reshade
-scripts/dev.sh setup        # Rust (asdf, versão em .tool-versions) + pacotes de sistema (pede sudo se faltar algo)
-scripts/dev.sh doctor       # confere o ambiente
-scripts/dev.sh fx-tool      # baixa as dependências fixadas do fx2spv e o compila (build/fx2spv/fx2spv)
-scripts/dev.sh install      # compila a layer e instala o manifesto em ~/.local/share/vulkan/implicit_layer.d
+scripts/dev.sh setup        # Rust (asdf ou rustup) + pacotes de sistema
+scripts/dev.sh doctor       # confere o ambiente e diz o que falta
+scripts/dev.sh fx-tool      # baixa as dependências fixadas do fx2spv e o compila
+scripts/dev.sh install      # compila a layer e instala o manifesto do usuário
 cargo build --release       # lrctl e lrpanel em target/release/
 ```
-
-Pacotes de sistema (Ubuntu): `build-essential pkg-config vulkan-tools vulkan-validationlayers glslang-tools
-spirv-tools libgtk-4-dev`. Rust vem do `asdf` (ou `rustup`, se o `asdf` não existir).
 
 Primeiro uso:
 
 ```sh
-LINUX_RESHADE=1 vkcube --wsi wayland     # a layer só carrega com LINUX_RESHADE=1 (use --wsi wayland; ver "Achados")
-lrctl daemon &                           # atalho global + compila os efeitos para cada janela
+LINUX_RESHADE=1 vkcube --wsi wayland     # a layer só carrega com LINUX_RESHADE=1
+lrctl daemon &                           # atalho global + compila os efeitos por janela
 lrctl use Sepia && lrctl on              # escolhe um efeito e liga
 lrpanel                                  # a interface gráfica
 ```
 
-Em jogos da Steam, nas opções de lançamento: `LINUX_RESHADE=1 %command%` (`scripts/dev.sh game-options`).
+Uso do dia a dia: `lrctl on|off|toggle|status`, `lrctl layers` (jogos com a layer ativa),
+`lrctl effects`, `lrctl preset show --game <id>`, `lrctl config`. A lista completa está em
+`lrctl --help`. Variáveis úteis: `LINUX_RESHADE_DATA` (pasta de dados),
+`LINUX_RESHADE_EFFECTS`, `LINUX_RESHADE_CACHE`, `LINUX_RESHADE_LOG`.
 
-## Uso
+## Limites (leia antes de abrir um chamado)
 
-```sh
-lrctl on | off | toggle | status       # liga/desliga os efeitos (de todos os jogos)
-lrctl layers                           # jogos com a layer ativa: PID, resolução, formato, estado do efeito
-lrctl effects                          # efeitos disponíveis
-lrctl use <Nome>                       # escolhe o efeito (todos os jogos); use none desfaz
-lrctl uniforms | get | set | reset     # parâmetros do efeito, em tempo real
-lrctl use Sepia --layer 1234           # SÓ no jogo de pid 1234 (ou --layer RocketLeague)
-lrctl use none --layer 1234            # sem efeito só nesse jogo
-lrctl use inherit --layer 1234         # volta a seguir a escolha de todos
-lrctl config                           # onde estão os efeitos, texturas, presets e cache
-lrctl config init /mnt/D/reshade       # prepara a pasta de dados e a escolhe
-```
-
-Variáveis de ambiente úteis: `LINUX_RESHADE_DATA` (pasta de dados), `LINUX_RESHADE_EFFECTS` (lista `:` de
-pastas de efeitos), `LINUX_RESHADE_CACHE`, `LINUX_RESHADE_LOG` (log da layer). A lista completa está em
-`docs/usuario/presets.md` e no código de `crates/config`.
+- **Só x86_64, só glibc.** Não há layer de 32 bits nem build ARM64/musl: um jogo de 32 bits
+  (Proton/Wine 32, nativo antigo), ARM64 ou musl (Alpine) **roda sem efeito e sem erro** —
+  o loader simplesmente não carrega uma layer de outra arquitetura/libc. O
+  `scripts/dev.sh doctor` diz isso e confere a arquitetura da layer instalada.
+- **glibc é o piso de distribuição** (acima). Montar numa distro nova e rodar numa velha
+  falha com `version 'GLIBC_2.xx' not found`, sem abrir.
+- **Painel pede GTK ≥ 4.10** ao compilar; no AppImage o GTK vai junto, mas a glibc do
+  host continua sendo o piso.
+- **Atalho global depende do portal** XDG GlobalShortcuts (GNOME/KDE recentes). Sem ele
+  (wlroots/Sway, COSMIC, X11), o daemon espaça as tentativas (5 s até 300 s) e o resto
+  funciona: ligue pelo painel, `lrctl toggle` ou um bind do compositor.
+- **Proton Experimental:** trocar definições/macros ao vivo (o que recria a cadeia) já
+  derrubou a GPU (Xid 69) nesse Proton; no GE-Proton não acontece e a causa segue em
+  investigação. Para ajustar ao vivo, prefira GE-Proton; no Experimental, troque com o
+  jogo fechado. (Estado registrado pelo autor em novembro de 2026; pode ter mudado —
+  ver `docs/arquitetura/depth.md`.)
+- **Anti-cheat:** nenhuma garantia. A layer roda dentro do processo do jogo, não lê input
+  e o depth é opt-in, mas isso não é uma whitelist. Leia
+  [`docs/usuario/anti-cheat.md`](docs/usuario/anti-cheat.md) e, na dúvida, só offline.
+- Ambientes **não verificados** além da máquina do autor (Fedora KDE e, antes, Ubuntu com
+  GNOME/Wayland e NVIDIA): outras distros/GPUs, Flatpak e pressure-vessel fora dela,
+  Steam Deck. A CI (`.github/workflows/ci.yml`) cobre build e testes em containers de
+  várias distros com lavapipe, mas CI não prova portal, GPU real nem jogo real.
 
 ## Mapa do repositório
 
 | Caminho | O quê |
 |---|---|
 | `crates/vk-layer` | base de qualquer layer Vulkan: dispatch, cadeia de create-info, negociação com o loader |
-| `crates/layer` | a layer (`liblinux_reshade_layer.so`): present, swapchain, efeitos, canais com o controle |
-| `crates/postfx` | executa um efeito (passes, texturas, uniforms) em Vulkan; testado em GPU de software |
+| `crates/layer` | a layer (`liblinux_reshade_layer.so`): present, swapchain, efeitos, depth, canais com o controle |
+| `crates/postfx` | executa um efeito (passes, compute, texturas, uniforms) em Vulkan; testado em GPU de software |
 | `crates/fx-bundle` | formato do bundle (`docs/arquitetura/bundle-format.md`): leitor, uniforms, ids |
-| `crates/ipc` | memória compartilhada entre controle e layer (`docs/arquitetura/ipc.md`): estado, parâmetros, escolha, status, canal por jogo |
-| `crates/ini` | `.ini` que preserva comentários, ordem e chaves desconhecidas (base de config e presets) |
-| `crates/paths` | as pastas do usuário (XDG: config, dados, cache, estado), num lugar só |
-| `crates/config` | pasta de dados, `config.ini`, caminhos de busca em camadas |
-| `crates/control-core` | a lógica do controle, sem interface: compilador, vigia, escolha, parâmetros |
+| `crates/ipc` | memória compartilhada entre controle e layer (`docs/arquitetura/ipc.md`) |
+| `crates/ini`, `crates/paths`, `crates/config` | `.ini` que preserva comentários; pastas XDG; pasta de dados e `config.ini` |
+| `crates/control-core` | a lógica do controle, sem interface: compilador, vigia, presets, Flatpak, instalação |
 | `crates/control` | `lrctl` (linha de comando e daemon) |
 | `crates/shortcuts`, `crates/shortcuts-portal` | atalho global (trait + backend do portal XDG GlobalShortcuts) |
-| `crates/panel` | o modelo da interface, independente de toolkit |
-| `crates/gui` | `lrpanel` (GTK4) |
+| `crates/panel`, `crates/gui` | modelo da interface e o `lrpanel` (GTK4) |
+| `crates/i18n`, `crates/image-file` | traduções (en/pt-BR) e decodificação PNG/JPEG das texturas |
 | `tools/fx2spv` | compilador FX → bundle (C++, separado; baixa o `reshadefx` BSD-3 para `third_party/`) |
-| `effects/` | efeitos próprios (`Sepia.fx`) |
+| `effects/` | efeitos próprios que vêm com o programa |
+| `scripts/` | `dev.sh` (setup/doctor/build/smokes), `appimage.sh`, `check-glibc.sh`, `ci/` |
 | `dev/gnome-placement` | extensão do GNOME para posicionar janelas de teste (**desativada**: já derrubou o GNOME) |
-| `scripts/dev.sh` | setup, doctor, build, testes de ponta a ponta |
 
 ## Testes
 
 ```sh
-cargo test --workspace --exclude linux-reshade-gui     # unitários e integração (sem janela; usa lavapipe para a GPU)
-scripts/dev.sh smoke          # vkcube real + layer: liga/desliga, parâmetros, troca de efeito
-scripts/dev.sh validate       # o mesmo com a validation layer do Vulkan (precisa ficar sem mensagens)
-scripts/dev.sh smoke-steam    # dentro do contêiner da Steam (pressure-vessel)
-scripts/dev.sh smoke-auto     # dois vkcube de resoluções diferentes: compilação automática pelo vigia
-scripts/dev.sh smoke-layer    # dois vkcube: efeito só em um deles, parâmetros por jogo
-scripts/dev.sh panel-smoke    # a interface gráfica de ponta a ponta
-scripts/dev.sh fx-test        # compila efeitos da comunidade e valida o SPIR-V
+cargo test --workspace                 # unitários e integração (GPU de software: lavapipe)
+scripts/dev.sh smoke                   # vkcube real + layer: liga/desliga, parâmetros, troca
+scripts/dev.sh validate                # o mesmo com a validation layer (sem mensagens)
+scripts/dev.sh smoke-dynamic           # dynamic rendering + depth, com validation
+scripts/dev.sh ui-smoke                # a interface gráfica de ponta a ponta
+scripts/dev.sh fx-test                 # compila efeitos da comunidade e valida o SPIR-V
 ```
 
-Os `smoke-*` abrem janelas por ~10 a 30 s: evite mexer em janelas até terminarem.
+Sem lavapipe, parte dos testes de GPU **passa vazia** (eles avisam `teste ignorado`):
+um verde sem lavapipe não prova a GPU. A CI exige lavapipe e falha se algum teste
+for ignorado por falta dele. Os `smoke-*` abrem janelas: evite mexer nelas até terminarem.
 
 ## Documentação
 
 | Arquivo | Conteúdo |
 |---|---|
-| [`docs/projeto/CONTINUAR.md`](docs/projeto/CONTINUAR.md) | **ponto de retomada**: estado, próximos passos, combinados, armadilhas |
-| [`docs/projeto/historico.md`](docs/projeto/historico.md) | os marcos e o que cada um entregou |
-| [`docs/usuario/presets.md`](docs/usuario/presets.md) | desenho de presets, shaders, jogos e cadeia de efeitos (fases F0..F7) |
-| [`docs/projeto/reshade-estudo.md`](docs/projeto/reshade-estudo.md) | como o ReShade funciona, lido do código-fonte, com os limites da leitura |
-| [`docs/arquitetura/ipc.md`](docs/arquitetura/ipc.md) | o canal entre controle e layer |
-| [`docs/arquitetura/bundle-format.md`](docs/arquitetura/bundle-format.md) | o formato do bundle |
-| [`docs/arquitetura/dependencias.md`](docs/arquitetura/dependencias.md) | política e decisões sobre dependências e libs próprias |
-| [`tools/fx2spv/README.md`](tools/fx2spv/README.md) | o compilador FX |
+| [`docs/README.md`](docs/README.md) | índice da documentação (usuário, arquitetura, projeto) |
+| [`docs/usuario/instalacao.md`](docs/usuario/instalacao.md) | AppImage, Flatpak, desinstalar, limites |
+| [`docs/usuario/anti-cheat.md`](docs/usuario/anti-cheat.md) | o que a layer faz e não faz; política de uso |
+| [`docs/usuario/presets.md`](docs/usuario/presets.md) | presets, shaders, jogos e cadeia de efeitos |
+| [`docs/usuario/reshade-opcoes.md`](docs/usuario/reshade-opcoes.md) | opções do ReShade original × aqui |
+| [`docs/projeto/CONTINUAR.md`](docs/projeto/CONTINUAR.md) | ponto de retomada de quem desenvolve |
+| [`ROADMAP.md`](ROADMAP.md) | fila de próximos passos |
 
-## Por que existe
+## Por que existe, e decisões tomadas
 
-O ReShade depende de hook binário e de DLLs do Windows, e não roda nativamente no Linux. No Linux o caminho
-oficial é outro: **layers Vulkan**. Como DXVK (D3D9/10/11) e VKD3D-Proton (D3D12) traduzem D3D para Vulkan,
-uma layer Vulkan vê jogos Vulkan nativos **e** jogos Windows no Proton, sem injeção de DLL.
-
-Objetivo secundário e deliberado: os módulos que esta ferramenta exigir viram **libs próprias reutilizáveis**
-(ver `docs/arquitetura/dependencias.md`). As libs nascem da necessidade do projeto, não antes dela.
-
-## Decisões tomadas
+O ReShade depende de hook binário e de DLLs do Windows e não roda nativamente no Linux.
+No Linux o caminho oficial é outro: **layers Vulkan**. Como DXVK (D3D9/10/11) e
+VKD3D-Proton (D3D12) traduzem D3D para Vulkan, uma layer Vulkan vê jogos Vulkan nativos
+**e** jogos Windows no Proton, sem injeção de DLL.
 
 | Decisão | Motivo |
 |---|---|
-| Linux nativo primeiro; Windows talvez um dia | O Windows exigiria hooks por API (D3D11/12), muito mais trabalho. Vulkan layer também existe no Windows, então não fecha a porta. |
+| Linux nativo primeiro | O Windows exigiria hooks por API (D3D11/12), muito mais trabalho. |
 | **Layer Vulkan implícita**, sem hook binário | Mecanismo oficial do loader (manifesto JSON + `vkNegotiateLoaderLayerInterfaceVersion`). |
-| Linguagem principal: **Rust** | O rastreio de depth é máquina de estados (enums + `match` exaustivo ajudam). A layer roda dentro do jogo, então crash e data race derrubam o jogo. Núcleo reaproveitável. |
-| **C++ só no front-end de FX**, como **ferramenta separada** | Compatibilidade com os `.fx` da comunidade depende de reproduzir o compilador do ReShade, que é C++ (BSD-3). **Nunca linkado na layer**: nenhum C++ roda dentro do processo do jogo. |
-| Layer lê **bundle pronto** (SPIR-V + manifesto), não compila FX | Menos código no processo do jogo, carga mais rápida, recompilação feita de fora. |
-| **FX como entrada** (compatibilidade); formato nativo próprio **depois** | A biblioteca de efeitos em FX é o valor. Formato novo só quando o runtime já estiver completo. |
-| **Efeitos rodam na layer; só controle e UI ficam fora** | Passes gravados no mesmo command buffer, antes do `vkQueuePresentKHR`: zero frame de atraso (sem ghosting). Processo separado exigiria dma-buf + semáforos e pelo menos um frame de latência. |
-| Controle por **processo separado**, memória compartilhada em `/dev/shm` | Parâmetros e escolha são lidos uma vez por frame, sem lock nem syscall. `/dev/shm` (e não `/run/user`) porque o pressure-vessel da Steam o expõe. |
-| **A layer não toca em input** | Reduz superfície no processo do jogo (anti-cheat). Teclado e atalhos ficam no app de controle. |
-| **Wayland é o alvo**; X11 só se um dia for preciso | Atalho global pelo portal XDG GlobalShortcuts (zbus); GNOME mostra um diálogo de confirmação na primeira vez. O atalho é só uma sugestão: o usuário pode trocá-lo. |
-| Interface em **GTK4**, lógica num crate independente de toolkit | Menos crates entre os toolkits de janela e o melhor comportamento no GNOME/Wayland (medido em `docs/arquitetura/dependencias.md`). |
-| **Nada na pasta do jogo**; pasta de dados escolhida pelo usuário | Reinstalar o jogo ou formatar a máquina não perde shaders nem presets. Shaders globais por padrão, pasta própria por jogo só quando um shader não funciona ali. |
-| **Preset no formato do ReShade** | Presets da comunidade funcionam sem conversão (formato verificado no código do ReShade). |
-| **Depth é opt-in por jogo**, desligado por padrão | É a feature mais sensível para anti-cheat (permite efeitos que "enxergam" através de paredes). |
-| OpenGL nativo **fica para depois** | Não há mecanismo de layer; exigiria `LD_PRELOAD` e hook de `glXSwapBuffers`/`eglSwapBuffers`, ou Zink. |
+| Linguagem principal: **Rust** | A layer roda dentro do jogo: crash e data race derrubam o jogo. |
+| **C++ só no front-end de FX**, ferramenta separada | Compatibilidade com os `.fx` depende do compilador do ReShade (BSD-3). Nunca linkado na layer. |
+| Layer lê **bundle pronto** (SPIR-V + manifesto), não compila FX | Menos código no processo do jogo; recompilação feita de fora. |
+| **Efeitos rodam na layer; controle e UI fora** | Passes no mesmo command buffer, antes do present: zero frame de atraso. |
+| Controle por processo separado, memória compartilhada em `/dev/shm` | Leitura por frame sem lock nem syscall; `/dev/shm` porque o pressure-vessel da Steam o expõe. |
+| **A layer não toca em input** | Reduz a superfície no processo do jogo (anti-cheat). Atalhos ficam no controle. |
+| **Wayland é o alvo** | Atalho global pelo portal XDG GlobalShortcuts. |
+| Interface em **GTK4**, lógica independente de toolkit | Melhor comportamento no GNOME/Wayland (medido em `docs/arquitetura/dependencias.md`). |
+| **Nada na pasta do jogo** | Reinstalar o jogo ou formatar a máquina não perde shaders nem presets. |
+| **Preset no formato do ReShade** | Presets da comunidade funcionam sem conversão. |
+| **Depth é opt-in por jogo**, desligado por padrão | É a feature mais sensível para anti-cheat. |
+| OpenGL nativo **fica para depois** | Não há mecanismo de layer; exigiria `LD_PRELOAD` ou Zink. |
 | Anti-cheat: **só jogos offline** nos testes | Rocket League apenas em modo offline. Nada de testar em partida online. |
-
-## Arquitetura
 
 ```
  fx2spv (C++, separado)           layer Vulkan (Rust, dentro do jogo)         controle (Rust, outro processo)
@@ -158,38 +201,9 @@ Objetivo secundário e deliberado: os módulos que esta ferramenta exigir viram 
                                    compartilhada (global e por jogo)            resolução, atalho global
 ```
 
-O controle compila cada efeito para a resolução de cada jogo aberto e publica o caminho do bundle; a layer o
-carrega e troca em tempo de execução. Detalhes em `docs/arquitetura/ipc.md`.
-
-## Diferencial: depth buffer (marco 5, não iniciado)
-
-Não existe "API de depth". A layer precisa acompanhar criação de imagens com formato de depth, `vkCmdDraw*`,
-attachments (render pass ou dynamic rendering) e transições de layout, escolher qual é o depth do mundo 3D por
-heurística e **copiar a imagem antes de o jogo limpá-la**. Também há Z invertido, formatos variados e MSAA. É
-heurística por jogo, com módulo próprio e testável. Hoje os efeitos que amostram depth (como o Bloom) são
-recusados com uma mensagem clara.
-
-## Achados de ambiente (Ubuntu 26.04 / GNOME 50 / NVIDIA 595)
-
-- **Contêineres da Steam (pressure-vessel):** a layer carrega e funciona dentro do runtime `soldier` (exige
-  `GLIBC_2.34`). O `/run/user/<uid>` **não** é visível lá; `/dev/shm`, `/tmp`, `$HOME` e `/mnt` são.
-- **XWayland trava na apresentação** neste ambiente: `vkcube --wsi xcb` não termina (nem sem a layer);
-  `--wsi wayland` termina. Importa para jogos no Proton (X11 por padrão): testar com jogo real.
-- **Ctrl+Alt+F1..F12 troca de terminal virtual** e travou a máquina uma vez; nunca sugerir esses atalhos.
-- **A extensão `vkcube-placement` derrubou o GNOME Shell** (SIGSEGV) e a sessão inteira; ficou desativada.
-  Código dentro do compositor não tem segunda chance.
-- Um travamento do PC pode deixar artefatos de build zerados e o Cargo não os refaz;
-  `scripts/dev.sh install` detecta e refaz o `.so`.
-
-## A verificar
-
-- Se o `vkBasalt` lê depth: o `.conf` de exemplo dele tem uma opção `depthCapture` (vista, **não testada**).
-- Se o `gamescope` tem efeitos ReShade (`--reshade-effect`) e até onde vai.
-- Como o addon `generic_depth` do ReShade escolhe o buffer de profundidade (código **não lido**; só o que o
-  fórum diz). Ler antes do marco 5.
-
 ## Perguntas em aberto
 
-- Nome definitivo do projeto e licença do código próprio (o `reshadefx` que o `fx2spv` usa é BSD-3).
-- Driver alvo: NVIDIA (o que há aqui) é o testado; Mesa não foi testado.
-- Compute shaders, mipmaps e fontes de mouse/teclado dos efeitos: sem plano (ver `docs/projeto/CONTINUAR.md`).
+- Nome definitivo do projeto, licença do código próprio e versão da primeira release
+  (o `reshadefx` que o `fx2spv` usa é BSD-3; os efeitos de terceiros têm licenças próprias).
+- Causa do Xid no Proton Experimental ao trocar definições ao vivo (acima).
+- Driver além do NVIDIA do autor (Mesa/AMD/Intel) em jogo real: não verificado.
