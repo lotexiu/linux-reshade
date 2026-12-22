@@ -455,8 +455,8 @@ pub(super) unsafe extern "system" fn create_graphics_pipelines(
 
 // --- Destruições e ciclo de vida dos command buffers: sem estes ganchos os mapas acima só
 // cresciam, e um handle reusado pelo driver herdava o registro do objeto morto. A limpeza é
-// feita antes de repassar (o objeto ainda é o que o registro descreve) e vale mesmo com a
-// observação desligada: o registro pode ter sido feito quando ela estava ligada.
+// feita antes de repassar (o objeto ainda é o que o registro descreve), dentro do guard de
+// observação: pânico nela mata só a observação, e o repasse ao próximo elo sempre acontece.
 
 pub(super) unsafe extern "system" fn destroy_image_view(device: vk::Device, view: vk::ImageView, p_allocator: *const vk::AllocationCallbacks<'_>) {
     unsafe {
@@ -466,7 +466,7 @@ pub(super) unsafe extern "system" fn destroy_image_view(device: vk::Device, view
             }
             return;
         };
-        data.depth.forget_view(view.as_raw());
+        observe(&data, "vkDestroyImageView", || data.depth.forget_view(view.as_raw()));
         (data.device.fp_v1_0().destroy_image_view)(device, view, p_allocator);
     }
 }
@@ -479,7 +479,7 @@ pub(super) unsafe extern "system" fn destroy_framebuffer(device: vk::Device, fra
             }
             return;
         };
-        data.depth.forget_framebuffer(framebuffer.as_raw());
+        observe(&data, "vkDestroyFramebuffer", || data.depth.forget_framebuffer(framebuffer.as_raw()));
         (data.device.fp_v1_0().destroy_framebuffer)(device, framebuffer, p_allocator);
     }
 }
@@ -492,7 +492,7 @@ pub(super) unsafe extern "system" fn destroy_render_pass(device: vk::Device, ren
             }
             return;
         };
-        data.depth.forget_render_pass(render_pass.as_raw());
+        observe(&data, "vkDestroyRenderPass", || data.depth.forget_render_pass(render_pass.as_raw()));
         (data.device.fp_v1_0().destroy_render_pass)(device, render_pass, p_allocator);
     }
 }
@@ -505,7 +505,7 @@ pub(super) unsafe extern "system" fn destroy_pipeline(device: vk::Device, pipeli
             }
             return;
         };
-        data.depth.forget_pipeline(pipeline.as_raw());
+        observe(&data, "vkDestroyPipeline", || data.depth.forget_pipeline(pipeline.as_raw()));
         (data.device.fp_v1_0().destroy_pipeline)(device, pipeline, p_allocator);
     }
 }
@@ -526,9 +526,11 @@ pub(super) unsafe extern "system" fn create_command_pool(
         };
         let result = (data.device.fp_v1_0().create_command_pool)(device, p_create_info, p_allocator, p_pool);
         if result == vk::Result::SUCCESS {
-            // Pool novo num handle reusado não herda os command buffers do pool morto.
-            data.depth.forget_command_pool((*p_pool).as_raw());
-            data.depth.command_pools.track_pool((*p_pool).as_raw());
+            observe(&data, "vkCreateCommandPool", || {
+                // Pool novo num handle reusado não herda os command buffers do pool morto.
+                data.depth.forget_command_pool((*p_pool).as_raw());
+                data.depth.command_pools.track_pool((*p_pool).as_raw());
+            });
         }
         result
     }
@@ -542,7 +544,7 @@ pub(super) unsafe extern "system" fn destroy_command_pool(device: vk::Device, po
             }
             return;
         };
-        data.depth.forget_command_pool(pool.as_raw());
+        observe(&data, "vkDestroyCommandPool", || data.depth.forget_command_pool(pool.as_raw()));
         (data.device.fp_v1_0().destroy_command_pool)(device, pool, p_allocator);
     }
 }
@@ -558,7 +560,7 @@ pub(super) unsafe extern "system" fn reset_command_pool(device: vk::Device, pool
         };
         let result = (data.device.fp_v1_0().reset_command_pool)(device, pool, flags);
         // Mesmo se o reset falhar, a gravação anterior não é mais confiável.
-        data.depth.reset_command_pool(pool.as_raw());
+        observe(&data, "vkResetCommandPool", || data.depth.reset_command_pool(pool.as_raw()));
         result
     }
 }
@@ -578,12 +580,14 @@ pub(super) unsafe extern "system" fn allocate_command_buffers(
         };
         let result = (data.device.fp_v1_0().allocate_command_buffers)(device, p_allocate_info, p_command_buffers);
         if result == vk::Result::SUCCESS && !p_allocate_info.is_null() && !p_command_buffers.is_null() {
-            let info = &*p_allocate_info;
-            let buffers: Vec<u64> = std::slice::from_raw_parts(p_command_buffers, info.command_buffer_count as usize).iter().map(|b| b.as_raw()).collect();
-            for &cmd in &buffers {
-                data.depth.forget_command_buffer(cmd);
-            }
-            data.depth.command_pools.track_buffers(info.command_pool.as_raw(), &buffers);
+            observe(&data, "vkAllocateCommandBuffers", || {
+                let info = &*p_allocate_info;
+                let buffers: Vec<u64> = std::slice::from_raw_parts(p_command_buffers, info.command_buffer_count as usize).iter().map(|b| b.as_raw()).collect();
+                for &cmd in &buffers {
+                    data.depth.forget_command_buffer(cmd);
+                }
+                data.depth.command_pools.track_buffers(info.command_pool.as_raw(), &buffers);
+            });
         }
         result
     }
@@ -598,8 +602,10 @@ pub(super) unsafe extern "system" fn free_command_buffers(device: vk::Device, po
             return;
         };
         if !p_command_buffers.is_null() {
-            let buffers: Vec<u64> = std::slice::from_raw_parts(p_command_buffers, count as usize).iter().map(|b| b.as_raw()).collect();
-            data.depth.forget_command_buffers(pool.as_raw(), &buffers);
+            observe(&data, "vkFreeCommandBuffers", || {
+                let buffers: Vec<u64> = std::slice::from_raw_parts(p_command_buffers, count as usize).iter().map(|b| b.as_raw()).collect();
+                data.depth.forget_command_buffers(pool.as_raw(), &buffers);
+            });
         }
         (data.device.fp_v1_0().free_command_buffers)(device, pool, count, p_command_buffers);
     }
@@ -615,7 +621,7 @@ pub(super) unsafe extern "system" fn reset_command_buffer(cmd: vk::CommandBuffer
             return vk::Result::ERROR_DEVICE_LOST;
         };
         let result = (data.device.fp_v1_0().reset_command_buffer)(cmd, flags);
-        data.depth.forget_command_buffer(cmd.as_raw());
+        observe(&data, "vkResetCommandBuffer", || data.depth.forget_command_buffer(cmd.as_raw()));
         result
     }
 }
