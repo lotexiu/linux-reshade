@@ -64,7 +64,7 @@ pub(super) fn start_pass(data: &DeviceData, cmd: vk::CommandBuffer, render_pass:
         }
         // Limpeza clássica por `loadOp` é evento certo (D9), não só inferência do passe.
         if matches!(record.load, LoadOp::Clear | LoadOp::DontCare | LoadOp::None) && state.clears.len() < 256 {
-            state.clears.push(crate::depth::observe::ClearRecord {
+            state.push_clear(crate::depth::observe::ClearRecord {
                 image,
                 kind: if record.load == LoadOp::Clear { crate::depth::observe::ClearKind::LoadClear } else { crate::depth::observe::ClearKind::Restart },
                 depth: true,
@@ -155,7 +155,9 @@ pub(super) fn finish_pass(data: &DeviceData, cmd: vk::CommandBuffer) -> Option<P
         state.screen_passes.push(screen);
     }
     state.rendering = None;
-    let pass = state.current.take()?;
+    let mut pass = state.current.take()?;
+    state.seq += 1;
+    pass.seq = state.seq;
     if pass.end_layout != 0 {
         state.layouts.push((pass.image, pass.end_layout));
     }
@@ -361,7 +363,7 @@ pub(super) unsafe extern "system" fn cmd_begin_rendering(cmd: vk::CommandBuffer,
                             record.viewport = vp;
                         }
                         if matches!(load, LoadOp::Clear | LoadOp::DontCare | LoadOp::None) && state.clears.len() < 256 {
-                            state.clears.push(crate::depth::observe::ClearRecord {
+                            state.push_clear(crate::depth::observe::ClearRecord {
                                 image,
                                 kind: if load == LoadOp::Clear { crate::depth::observe::ClearKind::LoadClear } else { crate::depth::observe::ClearKind::Restart },
                                 depth: true,
@@ -369,6 +371,7 @@ pub(super) unsafe extern "system" fn cmd_begin_rendering(cmd: vk::CommandBuffer,
                                 rect: (info.render_area.offset.x, info.render_area.offset.y, info.render_area.extent.width, info.render_area.extent.height),
                                 partial: info.render_area.offset.x != 0 || info.render_area.offset.y != 0,
                                 splittable: true,
+                                counted: true,
                                 ..Default::default()
                             });
                         }

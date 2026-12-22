@@ -103,24 +103,55 @@ pub(super) unsafe extern "system" fn cmd_set_depth_compare_op(cmd: vk::CommandBu
 pub(super) unsafe extern "system" fn cmd_execute_commands(cmd: vk::CommandBuffer, count: u32, p_buffers: *const vk::CommandBuffer) {
     unsafe {
         let Some(data) = data_of(cmd.as_raw()) else {
-            // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
             if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdExecuteCommands>("vkCmdExecuteCommands") {
                 next(cmd, count, p_buffers);
             }
             return;
         };
-        // Os command buffers secundários não são seguidos: contam como desenhos indiretos do passe em gravação
-        // (o ReShade faz o mesmo), para a imagem aparecer nas candidatas.
+        // Os command buffers secundários executam dentro do primário: os passes/limpezas/
+        // transferências/cópias deles entram no estado do primário (atribuição por submissão do
+        // primário, reusado ou não). Secundário sem passe próprio (herda o passe do primário,
+        // `RENDER_PASS_CONTINUE`) conta como desenhos indiretos do passe aberto, como antes.
         observe(&data, "vkCmdExecuteCommands", || {
-            if data.depth.is_on()
-                && let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw())
-            {
-                if let Some(s) = state.screen_current.as_mut() {
-                    s.draws += count;
-                }
-                if let Some(p) = state.current.as_mut() {
-                    p.draws += count;
-                    p.indirect += count;
+            if !data.depth.is_on() || p_buffers.is_null() {
+                return;
+            }
+            for secondary in std::slice::from_raw_parts(p_buffers, count as usize) {
+                let inherited = {
+                    let cmds = data.depth.cmds.lock(secondary.as_raw());
+                    match cmds.get(&secondary.as_raw()) {
+                        Some(sec) if !sec.passes.is_empty() || !sec.clears.is_empty() => {
+                            let (passes, clears, transfers, layouts, copies, screen) = (sec.passes.clone(), sec.clears.clone(), sec.transfers.clone(), sec.layouts.clone(), sec.snapshot_copies, sec.screen_passes.clone());
+                            drop(cmds);
+                            if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw()) {
+                                for mut pass in passes {
+                                    state.seq += 1;
+                                    pass.seq = state.seq;
+                                    state.passes.push(pass);
+                                }
+                                for clear in clears {
+                                    state.push_clear(clear);
+                                }
+                                state.transfers.extend(transfers);
+                                state.layouts.extend(layouts);
+                                state.snapshot_copies += copies;
+                                state.screen_passes.extend(screen);
+                            }
+                            false
+                        }
+                        _ => true,
+                    }
+                };
+                if inherited
+                    && let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw())
+                {
+                    if let Some(s) = state.screen_current.as_mut() {
+                        s.draws += 1;
+                    }
+                    if let Some(p) = state.current.as_mut() {
+                        p.draws += 1;
+                        p.indirect += 1;
+                    }
                 }
             }
         });
@@ -128,8 +159,7 @@ pub(super) unsafe extern "system" fn cmd_execute_commands(cmd: vk::CommandBuffer
     }
 }
 
-/// Anota o viewport dinâmico em vigor (sem alocação: só copia quatro `f32` para o estado do
-/// command buffer e, se há passe aberto, para o registro dele).
+/// Anota o viewport dinâmico em vigor (sem alocação: só copia quatro `f32`).
 fn note_viewport(data: &DeviceData, cmd: vk::CommandBuffer, vp: vk::Viewport) {
     if !data.depth.is_on() {
         return;

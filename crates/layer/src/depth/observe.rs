@@ -123,6 +123,12 @@ pub struct ClearRecord {
     pub draws_before: u32,
     /// Dá para copiar a profundidade antes dela (fora de passe, ou passe dinâmico partível).
     pub splittable: bool,
+    /// Ordem dentro do command buffer (passes e limpezas na mesma sequência).
+    pub seq: u32,
+    /// Entra no conjunto que a regra atual de limpeza enxerga (o mesmo de antes da fase 4:
+    /// recomeço dinâmico, `vkCmdClearAttachments` e `vkCmdClearDepthStencilImage`; a limpeza
+    /// clássica por `loadOp` é registrada mas ainda não decide — decisão nova é a fase 5).
+    pub counted: bool,
 }
 
 impl ClearRecord {
@@ -177,6 +183,8 @@ pub struct PassRecord {
     pub colors_truncated: bool,
     /// O viewport do passe (último conhecido ao fim dele).
     pub viewport: ViewportInfo,
+    /// Ordem dentro do command buffer (fim do passe).
+    pub seq: u32,
 }
 
 /// Totais de uma imagem de profundidade num quadro.
@@ -259,6 +267,9 @@ pub struct FrameStats {
     /// Limpezas e transferências do quadro, na ordem de execução (atribuição por submissão).
     pub clears: Vec<ClearRecord>,
     pub transfers: Vec<TransferRecord>,
+    /// Desenhos por imagem desde a última limpeza, vindos de command buffers já submetidos
+    /// neste quadro (a parte entre command buffers do `draws_before`).
+    pending_draws: HashMap<u64, u32>,
 }
 
 impl FrameStats {
@@ -288,6 +299,41 @@ impl FrameStats {
             a.less += p.less;
             if a.first_clear.is_none() {
                 a.first_clear = p.clear_depth;
+            }
+        }
+    }
+
+    /// Soma um command buffer EXECUTADO (submetido): passes, limpezas e transferências contam
+    /// por submissão, não por gravação — um command buffer pré-gravado reusado 100 quadros conta
+    /// 100 vezes, sem cópia viva extra. O `draws_before` de cada limpeza é o segmento dentro do
+    /// command buffer (calculado na gravação) mais os desenhos de command buffers anteriores do
+    /// quadro desde a última limpeza da imagem.
+    pub fn merge_submitted(&mut self, passes: &[PassRecord], clears: &[ClearRecord], transfers: &[TransferRecord], infos: &HashMap<u64, ImageInfo>) {
+        let mut clears: Vec<ClearRecord> = clears.to_vec();
+        let mut first_of_image: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        for c in clears.iter_mut() {
+            if first_of_image.insert(c.image) {
+                c.draws_before += self.pending_draws.get(&c.image).copied().unwrap_or(0);
+            }
+        }
+        // Intercala passes e limpezas pela ordem do command buffer.
+        let mut events: Vec<(u32, bool, usize)> = passes.iter().enumerate().map(|(i, p)| (p.seq, false, i)).chain(clears.iter().enumerate().map(|(i, c)| (c.seq, true, i))).collect();
+        events.sort_by_key(|e| e.0);
+        for (_, is_clear, i) in events {
+            if is_clear {
+                self.merge_clears(&clears[i..=i], infos);
+            } else {
+                self.merge(&passes[i..=i], infos);
+            }
+        }
+        self.merge_transfers(transfers);
+        // O que sobra para o próximo command buffer: desenhos de imagens sem limpeza neste.
+        let cleared: std::collections::HashSet<u64> = clears.iter().map(|c| c.image).collect();
+        for p in passes {
+            if cleared.contains(&p.image) {
+                self.pending_draws.insert(p.image, 0);
+            } else {
+                *self.pending_draws.entry(p.image).or_insert(0) += p.draws;
             }
         }
     }
@@ -453,6 +499,28 @@ pub fn similar_aspect(width: u32, height: u32, frame_width: u32, frame_height: u
     let (w, h, fw, fh) = (width as f32, height as f32, frame_width as f32, frame_height as f32);
     let (w_ratio, h_ratio) = (fw / w, fh / h);
     ((fw / fh) - (w / h)).abs() <= 0.1 && (0.5..=1.85).contains(&w_ratio) && (0.5..=1.85).contains(&h_ratio)
+}
+
+/// Um passo da histerese da incumbente, chaveado por assinatura: devolve a assinatura em uso e o
+/// novo estado `(incumbente, desafiante, quadros seguidos)`. Recriar a incumbente (handle novo,
+/// mesma assinatura) não zera nada — quem chama só compara assinaturas.
+pub fn sticky_step(
+    state: (Option<ipc::DepthSignature>, Option<ipc::DepthSignature>, u32),
+    winner: Option<ipc::DepthSignature>,
+    incumbent_usable: bool,
+    switch_frames: u32,
+) -> (Option<ipc::DepthSignature>, (Option<ipc::DepthSignature>, Option<ipc::DepthSignature>, u32)) {
+    let (incumbent, challenger, frames) = state;
+    if incumbent.is_some() && incumbent != winner && incumbent_usable {
+        let frames = if challenger == winner { frames + 1 } else { 1 };
+        if frames >= switch_frames {
+            (winner, (winner, None, 0))
+        } else {
+            (incumbent, (incumbent, winner, frames))
+        }
+    } else {
+        (winner, (winner, None, 0))
+    }
 }
 
 /// Qual limpeza da profundidade delimita a cena (a regra automática): `(desenhos apagados, dá para copiar antes)` de cada limpeza do
@@ -698,6 +766,49 @@ mod tests {
         assert!(c.colors[0].to_screen && c.color_count == 1);
         assert_eq!((c.greater, c.less, c.first_clear), (40, 5, Some(0.0)));
         assert!(s.transfers[0].flip_y && s.transfers[0].dst_to_screen);
+    }
+
+    #[test]
+    fn a_prerecorded_command_buffer_counts_per_submission_for_100_frames() {
+        // D8: o mesmo conteúdo gravado, submetido 100 quadros: cada quadro enxerga os passes e a
+        // limpeza com o mesmo `draws_before`, sem depender de regravação.
+        let i = infos(&[(1, info(1920, 1080, 1))]);
+        let mut p = pass(1, 40, 4000);
+        p.seq = 2;
+        let clear = ClearRecord { image: 1, kind: ClearKind::Attachments, depth: true, counted: true, seq: 1, draws_before: 40, splittable: true, ..Default::default() };
+        for _ in 0..100 {
+            let mut s = FrameStats::default();
+            s.merge_submitted(&[p], &[clear], &[], &i);
+            let c = &s.candidates((1920, 1080), &HashMap::new())[0];
+            assert_eq!((c.draws, c.passes, c.scene_clears), (40, 1, 1));
+            assert_eq!(s.clears[0].draws_before, 40);
+        }
+        // Dois submits no mesmo quadro (lote ou reuso) contam duas execuções.
+        let mut s = FrameStats::default();
+        s.merge_submitted(&[p], &[clear], &[], &i);
+        s.merge_submitted(&[p], &[clear], &[], &i);
+        assert_eq!(s.candidates((1920, 1080), &HashMap::new())[0].draws, 80);
+    }
+
+    #[test]
+    fn recreating_the_incumbent_does_not_reset_the_sticky_rule() {
+        let sig = |w: u32| ipc::DepthSignature { width: w, height: 1080, format: 126, samples: 1, usage: 32, mip_levels: 1, array_layers: 1, occurrence: 1 };
+        let (a, b) = (sig(1920), sig(1280));
+        // A incumbente A perde para B por 119 quadros: continua em uso, contagem preservada —
+        // inclusive se A foi recriada no meio (mesma assinatura, handle novo: o passo nem vê handle).
+        let mut state = (Some(a), None, 0);
+        for _ in 0..119 {
+            let (chosen, next) = sticky_step(state, Some(b), true, 120);
+            assert_eq!(chosen, Some(a));
+            state = next;
+        }
+        assert_eq!(state, (Some(a), Some(b), 119));
+        let (chosen, state) = sticky_step(state, Some(b), true, 120);
+        assert_eq!((chosen, state), (Some(b), (Some(b), None, 0)), "no 120º quadro o desafiante assume");
+        // Incumbente inutilizável ou sumida: troca na hora, sem esperar.
+        assert_eq!(sticky_step((Some(a), Some(b), 50), Some(b), false, 120).0, Some(b));
+        // Desafiante que muda zera a contagem dele.
+        assert_eq!(sticky_step((Some(a), Some(b), 50), Some(sig(800)), true, 120).1, (Some(a), Some(sig(800)), 1));
     }
 
     #[test]

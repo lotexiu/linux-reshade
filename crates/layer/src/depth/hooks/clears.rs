@@ -57,7 +57,15 @@ pub(super) unsafe fn snapshot_now(data: &DeviceData, cmd: vk::CommandBuffer, ima
         }
         unsafe { crate::depth::snapshot::record_copy(data, cmd, vk::Image::from_raw(image), layout, dst, format, info.width, info.height) };
     }
-    data.depth.copied_frame.store(true, Ordering::Relaxed);
+    // A cópia foi GRAVADA neste command buffer; ela conta (e carimba a foto) quando ele for
+    // submetido — um command buffer pré-gravado reusado copia de novo a cada submissão.
+    match data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw()) {
+        Some(state) => state.snapshot_copies += 1,
+        None => {
+            data.depth.copied_frame.store(true, Ordering::Relaxed);
+            data.depth.snapshot_stamp.store(data.depth.frame_seq.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+    }
     if !data.depth.snapshot_written.swap(true, Ordering::Relaxed) {
         let (clear, pass) = (data.depth.snapshot_clear.load(Ordering::Relaxed), data.depth.snapshot_pass.load(Ordering::Relaxed));
         if clear > 0 {
@@ -232,9 +240,8 @@ pub(super) unsafe extern "system" fn cmd_clear_attachments(cmd: vk::CommandBuffe
                             || area.is_some_and(|(offset, extent)| r.rect.offset.x != offset.0 || r.rect.offset.y != offset.1 || r.rect.extent.width != extent.0 || r.rect.extent.height != extent.1)
                     });
                     if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw())
-                        && state.clears.len() < 256
                     {
-                        state.clears.push(crate::depth::observe::ClearRecord {
+                        state.push_clear(crate::depth::observe::ClearRecord {
                             image,
                             kind: crate::depth::observe::ClearKind::Attachments,
                             depth: a.aspect_mask.contains(vk::ImageAspectFlags::DEPTH),
@@ -244,6 +251,7 @@ pub(super) unsafe extern "system" fn cmd_clear_attachments(cmd: vk::CommandBuffe
                             layer_count: rect.map_or(0, |r| r.layer_count),
                             partial,
                             splittable: copy.is_some(),
+                            counted: true,
                             ..Default::default()
                         });
                     }
@@ -309,9 +317,8 @@ pub(super) unsafe extern "system" fn cmd_clear_depth_stencil_image(
                             || range.base_array_layer > 0
                             || info.is_some_and(|i| (range.level_count != vk::REMAINING_MIP_LEVELS && range.level_count < i.mip_levels) || (range.layer_count != vk::REMAINING_ARRAY_LAYERS && range.layer_count < i.array_layers));
                         if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw())
-                            && state.clears.len() < 256
                         {
-                            state.clears.push(crate::depth::observe::ClearRecord {
+                            state.push_clear(crate::depth::observe::ClearRecord {
                                 image: image.as_raw(),
                                 kind: crate::depth::observe::ClearKind::DepthStencilImage,
                                 depth: range.aspect_mask.contains(vk::ImageAspectFlags::DEPTH),
@@ -320,6 +327,7 @@ pub(super) unsafe extern "system" fn cmd_clear_depth_stencil_image(
                                 layer_count: range.layer_count,
                                 partial,
                                 splittable: true,
+                                counted: true,
                                 ..Default::default()
                             });
                         }

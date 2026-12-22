@@ -164,6 +164,48 @@ pub(crate) struct CmdState {
     pub transfers: Vec<TransferRecord>,
     /// O viewport dinâmico/fixo em vigor neste command buffer.
     pub viewport: Option<ViewportInfo>,
+    /// Cópias para a foto gravadas neste command buffer (contam na submissão).
+    pub snapshot_copies: u32,
+    /// Sequência de passes/limpezas dentro do command buffer.
+    pub seq: u32,
+}
+
+impl CmdState {
+    /// Registra uma limpeza: numera na sequência e calcula os desenhos do segmento dentro deste
+    /// command buffer (passes completos desde a última limpeza da imagem + desenhos do passe
+    /// aberto, para `vkCmdClearAttachments` no meio dele).
+    pub(crate) fn push_clear(&mut self, mut record: ClearRecord) {
+        if self.clears.len() >= 256 {
+            return;
+        }
+        self.seq += 1;
+        record.seq = self.seq;
+        let last = self.clears.iter().rposition(|c| c.image == record.image).map_or(0, |i| self.clears[i].seq);
+        let mut draws: u32 = self.passes.iter().filter(|p| p.image == record.image && p.seq > last).map(|p| p.draws).sum();
+        if let Some(current) = &self.current
+            && current.image == record.image
+        {
+            draws += current.draws;
+        }
+        record.draws_before = draws;
+        self.clears.push(record);
+    }
+}
+
+/// O estado da regra de depth, para telemetria (sem decidir nada novo).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RuleState {
+    pub chosen: Option<ipc::DepthSignature>,
+    pub automatic: Option<ipc::DepthSignature>,
+    pub capture: String,
+    pub since_frame: u64,
+    pub sticky_challenger: Option<ipc::DepthSignature>,
+    pub sticky_frames: u32,
+    pub auto_clear: u32,
+    pub auto_pass: Option<u32>,
+    /// Desenhos da escolhida menos os da segunda colocada utilizável (margem da decisão atual).
+    pub margin_draws: i64,
+    pub state: &'static str,
 }
 
 /// Funções do próximo elo que não estão na tabela 1.0 do `ash` (podem não existir no dispositivo).
@@ -207,7 +249,9 @@ pub struct Chosen {
 /// O que a pessoa pediu para a escolha da profundidade (vem de um arquivo em `/dev/shm`, escrito por `lrctl depth`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Pick {
-    /// Usa a N-ésima candidata (de 1) da lista publicada em vez da escolhida pela heurística.
+    /// A candidata pedida por assinatura (estável entre recriações).
+    pub signature: Option<ipc::DepthSignature>,
+    /// Usa a N-ésima candidata (de 1) da lista publicada em vez da escolhida pela heurística (formato antigo).
     pub candidate: Option<u32>,
     /// Usa o estado da profundidade logo depois do N-ésimo passe (de 1) que a usa: uma cópia é feita nesse ponto.
     pub pass: Option<u32>,
@@ -327,18 +371,18 @@ pub struct Depth {
     /// última e a lista do quadro; e a escolha automática com histerese `(imagem, escolhida, candidata, quadros seguidos)`.
     /// A candidata em uso com histerese: `(imagem em uso, desafiante, quadros seguidos em que o desafiante vence)`. Alguns jogos
     /// (o Roblox) têm várias imagens de profundidade de contagens parecidas e a vencedora trocava de um quadro para outro.
-    pub(crate) sticky: Mutex<(u64, u64, u32)>,
+    pub(crate) sticky: Mutex<(Option<ipc::DepthSignature>, Option<ipc::DepthSignature>, u32)>,
     /// A candidata que a pessoa escolheu pelo número, resolvida para a imagem no momento do pedido: `(número pedido, imagem)`. A
     /// lista de candidatas muda de ordem entre quadros (e entre cenas), então o número sozinho trocava de imagem.
     /// A imagem de um pedido recusado por não servir (só para registrar uma vez no log).
     pub(crate) refused_pick: AtomicU64,
-    pub(crate) picked_image: Mutex<(u32, u64, (u32, u32, i32))>,
+    pub(crate) picked_image: Mutex<(u32, Option<ipc::DepthSignature>)>,
     pub(crate) snapshot_clear: AtomicU32,
     pub(crate) clear_counter: AtomicU32,
     pub(crate) draws_since_event: AtomicU32,
     pub(crate) frame_clears: Mutex<Vec<ClearEvent>>,
-    pub(crate) auto_clear: Mutex<(u64, u32, u32, u32)>,
-    pub(crate) auto_scene: Mutex<(u64, Option<u32>, u32)>,
+    pub(crate) auto_clear: Mutex<(Option<ipc::DepthSignature>, u32, u32, u32)>,
+    pub(crate) auto_scene: Mutex<(Option<ipc::DepthSignature>, Option<u32>, u32)>,
     pub(crate) diag: Mutex<String>,
     /// A última mudança da profundidade que reconstruiu a cadeia (diagnóstico).
     pub(crate) last_key_change: Mutex<String>,
@@ -369,6 +413,17 @@ pub struct Depth {
     pub(crate) live: Mutex<Option<Live>>,
     /// Command buffers próprios da cópia da hora dos efeitos.
     pub(crate) frame_copier: Mutex<Option<snapshot::FrameCopier>>,
+    /// Quadros completados (carimbo da foto e idade saem daqui).
+    pub(crate) frame_seq: AtomicU64,
+    /// Quadro de origem da foto atual (`u64::MAX` = nenhuma foto ainda).
+    pub(crate) snapshot_stamp: AtomicU64,
+    /// Idade da foto no último present, em quadros (`u32::MAX` = sem foto).
+    pub(crate) snapshot_age: AtomicU32,
+    /// Submissões observadas (atribuição por execução).
+    pub(crate) submits: AtomicU64,
+    pub(crate) rule_state: Mutex<RuleState>,
+    /// A última decisão registrada no log (log de decisões, não de quadros).
+    pub(crate) last_decision: Mutex<String>,
 }
 
 /// Ajustes da profundidade que valem na hora (`lrctl depth policy`).
@@ -471,15 +526,15 @@ impl Depth {
             chain_rebuilds: AtomicU32::new(0),
             fx_presents: [AtomicU32::new(0), AtomicU32::new(0)],
             last_image: AtomicU64::new(0),
-            sticky: Mutex::new((0, 0, 0)),
+            sticky: Mutex::new((None, None, 0)),
             refused_pick: AtomicU64::new(0),
-            picked_image: Mutex::new((0, 0, (0, 0, 0))),
+            picked_image: Mutex::new((0, None)),
             snapshot_clear: AtomicU32::new(0),
             clear_counter: AtomicU32::new(0),
             draws_since_event: AtomicU32::new(0),
             frame_clears: Mutex::new(Vec::new()),
-            auto_clear: Mutex::new((0, 0, 0, 0)),
-            auto_scene: Mutex::new((0, None, 0)),
+            auto_clear: Mutex::new((None, 0, 0, 0)),
+            auto_scene: Mutex::new((None, None, 0)),
             diag: Mutex::new(String::new()),
             last_key_change: Mutex::new(String::new()),
             diag_frames: AtomicU32::new(0),
@@ -498,6 +553,12 @@ impl Depth {
             copied_frame: AtomicBool::new(false),
             live: Mutex::new(None),
             frame_copier: Mutex::new(None),
+            frame_seq: AtomicU64::new(0),
+            snapshot_stamp: AtomicU64::new(u64::MAX),
+            snapshot_age: AtomicU32::new(u32::MAX),
+            submits: AtomicU64::new(0),
+            rule_state: Mutex::new(RuleState::default()),
+            last_decision: Mutex::new(String::new()),
         }
     }
 

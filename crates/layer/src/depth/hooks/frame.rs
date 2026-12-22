@@ -2,36 +2,60 @@
 
 use super::*;
 
-/// Junta ao quadro o que os command buffers enviados gravaram.
+/// Junta ao quadro o que os command buffers SUBMETIDOS executam (atribuição por submissão, D8):
+/// passes, limpezas, transferências e cópias para a foto contam por execução — um command buffer
+/// pré-gravado reusado conta de novo a cada submit, sem cópia viva extra. Vale para
+/// `vkQueueSubmit` e `vkQueueSubmit2` (inclusive em lote: cada submit do lote passa por aqui);
+/// command buffers secundários entram pelo `vkCmdExecuteCommands` do primário (ver barriers.rs).
 pub(super) fn merge_submitted(data: &DeviceData, buffers: &[vk::CommandBuffer]) {
     if !data.depth.is_on() || buffers.is_empty() {
         return;
     }
-    let (passes, layouts): (Vec<PassRecord>, Vec<(u64, i32)>) = {
-        let mut passes = Vec::new();
-        let mut layouts = Vec::new();
-        for b in buffers {
+    data.depth.submits.fetch_add(buffers.len() as u64, Ordering::Relaxed);
+    let images = data.depth.images.lock_recover().clone();
+    for b in buffers {
+        let (passes, clears, transfers, layouts, copies) = {
             let cmds = data.depth.cmds.lock(b.as_raw());
-            if let Some(s) = cmds.get(&b.as_raw()) {
-                passes.extend(s.passes.iter().copied());
-                layouts.extend(s.layouts.iter().copied());
-                data.depth.screen.push_frame(s.screen_passes.iter().copied());
+            match cmds.get(&b.as_raw()) {
+                Some(s) => {
+                    data.depth.screen.push_frame(s.screen_passes.iter().copied());
+                    (s.passes.clone(), s.clears.clone(), s.transfers.clone(), s.layouts.clone(), s.snapshot_copies)
+                }
+                None => continue,
+            }
+        };
+        // O layout de cada imagem segue a ordem dos envios (a ordem em que a GPU os executa).
+        if !layouts.is_empty() {
+            let mut map = data.depth.image_layouts.lock_recover();
+            for (image, layout) in layouts {
+                map.insert(image, layout);
             }
         }
-        (passes, layouts)
-    };
-    // O layout de cada imagem segue a ordem dos envios (a ordem em que a GPU os executa).
-    if !layouts.is_empty() {
-        let mut map = data.depth.image_layouts.lock_recover();
-        for (image, layout) in layouts {
-            map.insert(image, layout);
+        // Contadores de execução (antes eram de gravação: CB reusado não contava, CB gravado e
+        // nunca submetido contava).
+        let depth_draws: u32 = passes.iter().map(|p| p.draws).sum();
+        data.depth.frame_depth_draws.fetch_add(depth_draws, Ordering::Relaxed);
+        data.depth.frame_draws.fetch_add(depth_draws, Ordering::Relaxed);
+        for c in &clears {
+            match c.kind {
+                crate::depth::observe::ClearKind::Attachments => {
+                    data.depth.frame_clear_attachments.fetch_add(1, Ordering::Relaxed);
+                }
+                crate::depth::observe::ClearKind::DepthStencilImage => {
+                    data.depth.frame_clear_images.fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {}
+            }
+        }
+        if copies > 0 {
+            data.depth.copied_frame.store(true, Ordering::Relaxed);
+            data.depth.snapshot_written.store(true, Ordering::Relaxed);
+            data.depth.snapshot_stamp.store(data.depth.frame_seq.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+        if !passes.is_empty() || !clears.is_empty() || !transfers.is_empty() {
+            data.depth.frame.lock_recover().merge_submitted(&passes, &clears, &transfers, &images);
         }
     }
-    if passes.is_empty() {
-        return;
-    }
-    let images = data.depth.images.lock_recover().clone();
-    data.depth.frame.lock_recover().merge(&passes, &images);
 }
 
 pub(super) unsafe extern "system" fn queue_submit(queue: vk::Queue, count: u32, p_submits: *const vk::SubmitInfo<'_>, fence: vk::Fence) -> vk::Result {
@@ -93,7 +117,8 @@ pub(super) fn poll_pick(data: &DeviceData) {
     let Some(id) = crate::status::id() else { return };
     let text = ipc::read_control_file(&ipc::state_dir().join(format!("depth-pick-{id}")), 1024).unwrap_or_default();
     let number = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')?.trim().parse::<u32>().ok()).filter(|n| *n > 0);
-    let pick = crate::depth::Pick { candidate: number("candidate"), pass: number("pass"), clear: number("clear") };
+    let signature = text.lines().find_map(|l| l.strip_prefix("signature=")).and_then(ipc::DepthSignature::parse);
+    let pick = crate::depth::Pick { signature, candidate: number("candidate"), pass: number("pass"), clear: number("clear") };
     // Os ajustes de política (`lrctl depth policy`) valem na hora.
     let policy_text = ipc::read_control_file(&ipc::state_dir().join(format!("depth-policy-{id}")), 4096).unwrap_or_default();
     let flag = |key: &str| policy_text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=').map(|v| v.trim() == "on").filter(|_| matches!(l.split_once('=').map(|(_, v)| v.trim()), Some("on" | "off"))));
@@ -107,7 +132,7 @@ pub(super) fn poll_pick(data: &DeviceData) {
     }
     let mut current = data.depth.pick.lock_recover();
     if *current != pick {
-        log!("pedido para a profundidade: candidata {:?}, passe {:?}, limpeza {:?}", pick.candidate, pick.pass, pick.clear);
+        log!("pedido para a profundidade: assinatura {:?}, candidata {:?}, passe {:?}, limpeza {:?}", pick.signature.map(|s| s.text()), pick.candidate, pick.pass, pick.clear);
         *current = pick;
     }
 }
@@ -121,8 +146,12 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
     data.depth.pass_counter.store(0, Ordering::Relaxed);
     data.depth.clear_counter.store(0, Ordering::Relaxed);
     data.depth.draws_since_event.store(0, Ordering::Relaxed);
-    let clear_events = std::mem::take(&mut *data.depth.frame_clears.lock_recover());
-    let clear_count = clear_events.len();
+    let _ = std::mem::take(&mut *data.depth.frame_clears.lock_recover());
+    // Idade da foto neste present (regra anti-ghosting: idade declarada; degradar é fase 5).
+    let frame_now = data.depth.frame_seq.load(Ordering::Relaxed);
+    let stamp = data.depth.snapshot_stamp.load(Ordering::Relaxed);
+    data.depth.snapshot_age.store(if stamp == u64::MAX { u32::MAX } else { frame_now.saturating_sub(stamp).min(u64::from(u32::MAX - 1)) as u32 }, Ordering::Relaxed);
+    data.depth.frame_seq.store(frame_now + 1, Ordering::Relaxed);
     poll_pick(data);
     // O present já usou a marca deste quadro (`copy_for_present`, antes de `end_frame`): começa a do próximo.
     data.depth.copied_frame.store(false, Ordering::Relaxed);
@@ -135,64 +164,59 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
     }
     let layouts = data.depth.image_layouts.lock_recover().clone();
     let mut candidates = stats.candidates(frame, &layouts);
-    // O pedido da pessoa manda sobre a heurística. O número da candidata vira a IMAGEM daquele momento e ela fica: a ordem da lista
-    // muda entre quadros e cenas, e o número sozinho alternava entre imagens diferentes. Se a imagem some, volta à heurística.
+    // O pedido da pessoa manda sobre a heurística, chaveado por ASSINATURA: a ordem da lista e o
+    // handle mudam entre quadros/cenas/recriações, a assinatura não. O número antigo resolve uma
+    // vez para a assinatura daquele momento e depois segue por ela.
     let pick = *data.depth.pick.lock_recover();
     let mut picked_by_number = false;
     {
-        let mut picked = data.depth.picked_image.lock_recover();
-        match pick.candidate {
-            Some(n) => {
+        let wanted_sig = match (pick.signature, pick.candidate) {
+            (Some(sig), _) => Some(sig),
+            (None, Some(n)) => {
+                let mut picked = data.depth.picked_image.lock_recover();
                 if picked.0 != n {
-                    let c = candidates.get(n as usize - 1);
-                    *picked = (n, c.map_or(0, |c| c.image), c.map_or((0, 0, 0), |c| (c.width, c.height, c.format)));
+                    *picked = (n, candidates.get(n as usize - 1).map(|c| c.signature));
                 }
-                // O jogo recria imagens (mapas de sombra em cascata, trocas de qualidade): se a escolhida sumiu, a que tem o
-                // mesmo tamanho e formato (a de mais desenhos) herda o pedido. Sem isso a escolha ia e voltava a cada recriação.
-                if picked.1 == 0 || !candidates.iter().any(|c| c.image == picked.1) {
-                    let sig = picked.2;
-                    picked.1 = candidates.iter().filter(|c| (c.width, c.height, c.format) == sig && sig.0 != 0).max_by_key(|c| c.draws).map_or(0, |c| c.image);
-                }
-                // Só o que não dá para amostrar de jeito nenhum (MSAA sem `SAMPLED`) é recusado; as outras ("proporção diferente", "sem
-                // desenhos") a pessoa pode escolher: a heurística não as escolheria, e o resultado pode não ser o esperado (o painel avisa
-                // em amarelo). O pedido recusado fica guardado e a heurística decide.
-                if picked.1 != 0 && candidates.iter().any(|c| c.image == picked.1 && c.unusable.is_some_and(crate::depth::observe::is_blocking)) {
-                    if data.depth.refused_pick.swap(picked.1, Ordering::Relaxed) != picked.1 {
+                picked.1
+            }
+            (None, None) => {
+                *data.depth.picked_image.lock_recover() = (0, None);
+                None
+            }
+        };
+        if let Some(sig) = wanted_sig {
+            // Assinatura exata (com ocorrência); se a ocorrência sumiu mas a base ficou, a primeira
+            // da base herda — a imagem foi recriada e a idêntica que restou é a mesma candidata.
+            let found = candidates.iter().find(|c| c.signature == sig).or_else(|| candidates.iter().find(|c| c.signature.base() == sig.base()));
+            match found {
+                // Só o que não dá para amostrar de jeito nenhum (MSAA sem `SAMPLED`) é recusado.
+                Some(c) if c.unusable.is_some_and(crate::depth::observe::is_blocking) => {
+                    if data.depth.refused_pick.swap(c.image, Ordering::Relaxed) != c.image {
                         log!("pedido ignorado: a candidata escolhida não serve para os efeitos");
                     }
-                } else if picked.1 != 0 {
-                    let image = picked.1;
+                }
+                Some(c) => {
+                    let image = c.image;
                     for c in candidates.iter_mut() {
                         c.chosen = c.image == image;
                     }
                     picked_by_number = true;
                 }
+                None => {}
             }
-            None => *picked = (0, 0, (0, 0, 0)),
         }
     }
-    // Histerese: a imagem em uso só perde o lugar depois de o desafiante vencer vários quadros seguidos (não vale para um pedido).
+    // Histerese por assinatura (ver `observe::sticky_step`): recriar a incumbente não zera.
     if !picked_by_number {
-        let winner = candidates.iter().find(|c| c.chosen).map_or(0, |c| c.image);
+        let winner = candidates.iter().find(|c| c.chosen).map(|c| c.signature);
         let mut sticky = data.depth.sticky.lock_recover();
-        let keeps = sticky.0 != 0 && sticky.0 != winner && candidates.iter().any(|c| c.image == sticky.0 && c.unusable.is_none());
-        if keeps {
-            if sticky.1 == winner {
-                sticky.2 += 1;
-            } else {
-                sticky.1 = winner;
-                sticky.2 = 1;
+        let incumbent_usable = candidates.iter().any(|c| Some(c.signature) == sticky.0 && c.unusable.is_none());
+        let (chosen_sig, next) = crate::depth::observe::sticky_step(*sticky, winner, incumbent_usable, STICKY_SWITCH_FRAMES);
+        *sticky = next;
+        if chosen_sig != winner {
+            for c in candidates.iter_mut() {
+                c.chosen = Some(c.signature) == chosen_sig;
             }
-            if sticky.2 >= STICKY_SWITCH_FRAMES {
-                *sticky = (winner, 0, 0);
-            } else {
-                let current = sticky.0;
-                for c in candidates.iter_mut() {
-                    c.chosen = c.image == current;
-                }
-            }
-        } else {
-            *sticky = (winner, 0, 0);
         }
     }
     let active = candidates.iter().find(|c| c.chosen).cloned();
@@ -208,6 +232,13 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             .optimal_tiling_features
             .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR)
     };
+    // As limpezas que a regra atual enxerga, da imagem escolhida, por execução (submissão):
+    // o mesmo conjunto de antes (ver `ClearRecord::counted`), agora atribuído ao quadro certo.
+    let clear_events: Vec<crate::depth::ClearEvent> = match &active {
+        Some(c) => stats.clears.iter().filter(|e| e.image == c.image && e.counted).map(|e| crate::depth::ClearEvent { draws_before: e.draws_before, splittable: e.splittable }).collect(),
+        None => Vec::new(),
+    };
+    let clear_count = clear_events.len();
     let mut chosen = None;
     data.depth.snapshot_pass.store(0, Ordering::Relaxed);
     data.depth.snapshot_clear.store(0, Ordering::Relaxed);
@@ -217,8 +248,8 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         // passes não é: o DXVK os divide como quer), e a escolha só muda depois de vários quadros discordando.
         let auto_clear = || {
             let mut state = data.depth.auto_clear.lock_recover();
-            if state.0 != c.image {
-                *state = (c.image, 0, 0, 0);
+            if state.0 != Some(c.signature) {
+                *state = (Some(c.signature), 0, 0, 0);
             }
             let best = crate::depth::observe::scene_clear(&clear_events.iter().map(|e| (e.draws_before, e.splittable)).collect::<Vec<_>>()).unwrap_or(0);
             if state.1 == 0 {
@@ -235,13 +266,13 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
                 }
                 if state.3 >= AUTO_CLEAR_SWITCH_FRAMES {
                     crate::log::log!("profundidade: limpeza automática = {best} (de {clear_count}; desenhos antes de cada: {:?})", clear_events.iter().map(|e| e.draws_before).collect::<Vec<_>>());
-                    *state = (c.image, best, best, 0);
+                    *state = (Some(c.signature), best, best, 0);
                 }
             } else if best == 0 {
                 // Sem limpezas neste quadro: só esquece a escolha depois de muito tempo.
                 state.3 += 1;
                 if state.3 >= AUTO_SCENE_FORGET_FRAMES {
-                    *state = (c.image, 0, 0, 0);
+                    *state = (Some(c.signature), 0, 0, 0);
                 }
             } else if best == state.1 {
                 state.2 = best;
@@ -250,7 +281,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
                 state.3 += 1;
                 if state.3 >= AUTO_CLEAR_SWITCH_FRAMES {
                     crate::log::log!("profundidade: limpeza automática mudou de {} para {best} (desenhos antes de cada: {:?})", state.1, clear_events.iter().map(|e| e.draws_before).collect::<Vec<_>>());
-                    *state = (c.image, best, best, 0);
+                    *state = (Some(c.signature), best, best, 0);
                 }
             } else {
                 state.2 = best;
@@ -275,15 +306,15 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             // recomeçar a imagem; o número do passe acompanha o último visto. Sem isso, a escolha trocava entre foto e
             // original a cada poucos quadros e a cadeia era reconstruída toda vez.
             let mut state = data.depth.auto_scene.lock_recover();
-            if state.0 != c.image {
-                *state = (c.image, None, 0);
+            if state.0 != Some(c.signature) {
+                *state = (Some(c.signature), None, 0);
             }
             match (state.1, crate::depth::observe::scene_pass(stats.passes_of(c.image))) {
-                (_, Some(p)) => *state = (c.image, Some(p), 0),
+                (_, Some(p)) => *state = (Some(c.signature), Some(p), 0),
                 (Some(_), None) => {
                     state.2 += 1;
                     if state.2 >= AUTO_SCENE_FORGET_FRAMES {
-                        *state = (c.image, None, 0);
+                        *state = (Some(c.signature), None, 0);
                     }
                 }
                 (None, None) => {}
@@ -394,6 +425,62 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             }
         }
         *last = candidates.clone();
+    }
+    // Estado da regra + log de DECISÕES (não de quadros): só registra quando a escolha, o ponto
+    // de captura ou a orientação mudam. A margem é desenhos da escolhida menos a segunda utilizável.
+    {
+        let automatic = candidates.iter().find(|c| c.automatic).map(|c| c.signature);
+        let margin = match &active {
+            Some(c) => {
+                let runner = candidates.iter().filter(|o| o.image != c.image && o.unusable.is_none()).map(|o| o.draws).max().unwrap_or(0);
+                i64::from(c.draws) - i64::from(runner)
+            }
+            None => 0,
+        };
+        let capture = if data.depth.snapshot_clear.load(Ordering::Relaxed) > 0 {
+            format!("clear:{}", data.depth.snapshot_clear.load(Ordering::Relaxed))
+        } else if data.depth.snapshot_pass.load(Ordering::Relaxed) == ALL_PASSES {
+            "pass:all".to_string()
+        } else if data.depth.snapshot_pass.load(Ordering::Relaxed) > 0 {
+            format!("pass:{}", data.depth.snapshot_pass.load(Ordering::Relaxed))
+        } else if chosen.is_some() {
+            "live".to_string()
+        } else {
+            "none".to_string()
+        };
+        let sticky = *data.depth.sticky.lock_recover();
+        let auto_clear = data.depth.auto_clear.lock_recover().1;
+        let auto_pass = data.depth.auto_scene.lock_recover().1;
+        let mut rule = data.depth.rule_state.lock_recover();
+        let chosen_sig = active.as_ref().map(|c| c.signature);
+        if rule.chosen != chosen_sig || rule.capture != capture {
+            rule.since_frame = frame_now;
+        }
+        *rule = crate::depth::RuleState {
+            chosen: chosen_sig,
+            automatic,
+            capture: capture.clone(),
+            since_frame: rule.since_frame,
+            sticky_challenger: sticky.1,
+            sticky_frames: sticky.2,
+            auto_clear,
+            auto_pass,
+            margin_draws: margin,
+            state: if picked_by_number { "manual" } else if sticky.2 > 0 { "sticky" } else if active.is_some() { "automatic" } else { "none" },
+        };
+        let decision = format!(
+            "sig={} capture={} reversed={:?} state={} margin_draws={}",
+            chosen_sig.map_or_else(|| "none".to_string(), |s| s.text()),
+            capture,
+            active.as_ref().and_then(|c| c.reversed),
+            rule.state,
+            margin
+        );
+        let mut last = data.depth.last_decision.lock_recover();
+        if *last != decision {
+            log!("depth-decision v1 frame={frame_now} {decision} age={}", data.depth.snapshot_age.load(Ordering::Relaxed));
+            *last = decision;
+        }
     }
     crate::status::set_depth(candidates.iter().map(to_status).collect(), passes_summary);
 }

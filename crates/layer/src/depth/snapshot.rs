@@ -268,6 +268,8 @@ pub(crate) unsafe fn copy_for_present(data: &DeviceData, family: u32, index: usi
             return PresentCopy::Unavailable;
         }
         data.depth.snapshot_written.store(true, std::sync::atomic::Ordering::Relaxed);
+        data.depth.copied_frame.store(true, std::sync::atomic::Ordering::Relaxed);
+        data.depth.snapshot_stamp.store(data.depth.frame_seq.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
         PresentCopy::Recorded(cb)
     }
 }
