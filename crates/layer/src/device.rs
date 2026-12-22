@@ -179,6 +179,7 @@ pub unsafe extern "system" fn create_device(
                 queues: Mutex::new(HashMap::new()),
                 swapchains: Mutex::new(HashMap::new()),
                 depth: crate::depth::Depth::new(next_gdpa, handle),
+                dead: AtomicBool::new(false),
             },
         );
         crate::state::DEVICES_GENERATION.fetch_add(1, Ordering::AcqRel);
