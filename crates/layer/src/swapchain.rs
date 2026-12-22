@@ -142,17 +142,19 @@ pub unsafe extern "system" fn destroy_swapchain(
                 data.depth.screen.forget_image(image);
             }
             // Um present anterior pode ainda estar executando o efeito: `destroy` espera as fences da cadeia.
-            fx.destroy(&data.device);
+            clean = fx.destroy(&data.device) == crate::effect::DestroyOutcome::Done && clean;
             drop(fx);
-            // O próprio `destroy` pode ter entregue uma criação lenta à limpeza em segundo plano.
+            // O próprio `destroy` pode ter entregue uma criação lenta à limpeza em segundo plano,
+            // e uma cadeia aposentada por fence ainda tem views das imagens deste swapchain.
             clean = clean && crate::effect::wait_cleanups(device.as_raw(), std::time::Duration::from_secs(10));
+            clean = clean && crate::effect::retired_chains_touching(device.as_raw(), Some(swapchain.as_raw()), None) == 0;
         }
         if clean {
             (data.swapchain.destroy_swapchain_khr)(device, swapchain, p_allocator);
         } else {
             // A limpeza ainda pode criar/destruir views das imagens: destruir o swapchain agora
             // seria uso após destruição. Ele vaza (contado), o jogo segue.
-            crate::effect::note_leak(&format!("swapchain {:#x} com limpeza em segundo plano pendente", swapchain.as_raw()));
+            crate::effect::note_leak(&format!("swapchain {:#x} com limpeza pendente ou cadeia aposentada", swapchain.as_raw()));
         }
     }
 }

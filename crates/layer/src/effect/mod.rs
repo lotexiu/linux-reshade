@@ -23,12 +23,12 @@ mod retire;
 mod swap;
 
 pub use present::{frame_target, is_swapchain_image, largest_extent, on_depth_image_destroyed, process};
-pub use retire::{note_leak, reap_semaphores, wait_cleanups};
+pub use retire::{leak_retired_chains, note_leak, reap_retired_chains, reap_semaphores, retired_chains_touching, wait_cleanups};
 pub(crate) use retire::retire_semaphores;
 
 use build::*;
 use frame::*;
-use retire::{discard_job_in_background, discard_parts, destroy_output};
+use retire::{discard_job_in_background, discard_parts, destroy_output, may_destroy, retire_built};
 
 /// Alguma cadeia está sendo criada neste processo (atualizado a cada present por [`process`]).
 static CHAIN_BUILDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -146,6 +146,24 @@ const FENCE_TIMEOUT_NS: u64 = 250_000_000;
 /// segundo plano (e vazar o objeto de baixo, se for o caso). Compilar shaders leva segundos; mais
 /// que isto é driver travado, e travar junto não ajuda.
 const JOIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Quanto um destroy espera as fences da cadeia antes de aposentá-la em vez de destruí-la.
+const DESTROY_FENCE_TIMEOUT_NS: u64 = 5_000_000_000;
+
+/// O que um destroy conseguiu fazer. `Retired`: alguma cadeia ficou aposentada (fence que não
+/// sinalizou, criação lenta entregue à limpeza) e ainda referencia o objeto de baixo — quem ia
+/// destruí-lo (swapchain, dispositivo, imagem de profundidade) vaza ele em vez de destruir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DestroyOutcome {
+    Done,
+    Retired,
+}
+
+impl DestroyOutcome {
+    fn and(self, other: Self) -> Self {
+        if self == Self::Retired || other == Self::Retired { Self::Retired } else { Self::Done }
+    }
+}
 
 /// Uma criação de cadeia rodando numa thread própria (a compilação dos shaders pelo driver leva segundos e não pode parar o
 /// jogo). O resultado só é instalado no present seguinte ao fim dela, na thread que usa a fila.

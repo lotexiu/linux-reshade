@@ -114,7 +114,10 @@ pub(super) unsafe extern "system" fn destroy_image(device: vk::Device, image: vk
         if tracked {
             crate::depth::resolve::forget_image(&data, image.as_raw());
             // Os efeitos construídos com esta imagem têm uma view dela: precisam sair antes de ela ser destruída.
-            crate::effect::on_depth_image_destroyed(&data, image.as_raw());
+            if crate::effect::on_depth_image_destroyed(&data, image.as_raw()) == crate::effect::DestroyOutcome::Retired {
+                crate::effect::note_leak(&format!("imagem de profundidade {:#x} ainda referenciada por cadeia aposentada", image.as_raw()));
+                return;
+            }
         }
         (data.device.fp_v1_0().destroy_image)(device, image, p_allocator);
     }

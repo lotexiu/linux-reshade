@@ -113,14 +113,11 @@ impl SwapchainFx {
     ///
     /// # Safety
     /// A GPU não pode estar executando trabalho deste swapchain (o chamador espera o dispositivo ficar ocioso).
-    pub unsafe fn destroy(&mut self, device: &ash::Device) {
-        unsafe {
-            self.drop_retiring(device);
-            self.flush_graveyard(device, true);
-            Self::destroy_fx(&mut self.fx, device, self.handle);
-        }
+    pub unsafe fn destroy(&mut self, device: &ash::Device) -> DestroyOutcome {
+        let outcome = unsafe { self.drop_retiring(device).and(self.flush_graveyard(device, true)).and(Self::destroy_fx(&mut self.fx, device, self.handle)) };
         self.fx = Fx::Failed("destroyed".into());
         crate::status::remove(self.handle);
+        outcome
     }
 
     /// A cadeia em uso sai de cena, mas continua desenhando até a próxima ficar pronta.
@@ -136,64 +133,75 @@ impl SwapchainFx {
     }
 
     /// Como `drop_retiring`, mas com `LINUX_RESHADE_LATE_FREE=1` a cadeia só é destruída uns 300 presents depois.
-    pub(super) unsafe fn bury_retiring(&mut self, device: &ash::Device) {
+    pub(super) unsafe fn bury_retiring(&mut self, device: &ash::Device) -> DestroyOutcome {
         if late_free() && let Some(built) = self.retiring.take() {
             log!("cadeia aposentada guardada: será destruída em {LATE_FREE_PRESENTS} presents");
             self.graveyard.push((built, LATE_FREE_PRESENTS));
+            DestroyOutcome::Done
         } else {
-            unsafe { self.drop_retiring(device) };
+            unsafe { self.drop_retiring(device) }
         }
     }
 
     /// Conta um present para as cadeias guardadas e destrói as que chegaram ao fim (todas, com `all`).
-    pub(super) unsafe fn flush_graveyard(&mut self, device: &ash::Device, all: bool) {
+    pub(super) unsafe fn flush_graveyard(&mut self, device: &ash::Device, all: bool) -> DestroyOutcome {
+        let mut outcome = DestroyOutcome::Done;
         let mut i = 0;
         while i < self.graveyard.len() {
             self.graveyard[i].1 = self.graveyard[i].1.saturating_sub(1);
             if all || self.graveyard[i].1 == 0 {
                 let (built, _) = self.graveyard.remove(i);
                 let mut old = Fx::Ready(built);
-                unsafe { Self::destroy_fx(&mut old, device, self.handle) };
+                outcome = outcome.and(unsafe { Self::destroy_fx(&mut old, device, self.handle) });
                 log!("cadeia guardada destruída");
             } else {
                 i += 1;
             }
         }
+        outcome
     }
 
     /// Destrói já a cadeia em uso, a aposentada e as guardadas (espera as fences de cada uma); o swapchain fica sem efeito até criar outra.
-    pub(super) unsafe fn drop_everything(&mut self, device: &ash::Device) {
-        unsafe {
-            if Self::safe_swap() {
-                let _ = device.device_wait_idle();
+    pub(super) unsafe fn drop_everything(&mut self, device: &ash::Device) -> DestroyOutcome {
+        let outcome = unsafe {
+            if Self::safe_swap()
+                && let Err(e) = device.device_wait_idle()
+            {
+                log!("SAFE_SWAP: device_wait_idle falhou (erro {}); as fences de cada cadeia decidem", e.as_raw());
             }
-            self.drop_retiring(device);
-            self.flush_graveyard(device, true);
+            let mut outcome = self.drop_retiring(device).and(self.flush_graveyard(device, true));
             if matches!(self.fx, Fx::Ready(_)) {
-                Self::destroy_fx(&mut self.fx, device, self.handle);
+                outcome = outcome.and(Self::destroy_fx(&mut self.fx, device, self.handle));
             }
-        }
+            outcome
+        };
         self.fx = Fx::Unbuilt;
+        outcome
     }
 
-    pub(super) unsafe fn drop_retiring(&mut self, device: &ash::Device) {
+    pub(super) unsafe fn drop_retiring(&mut self, device: &ash::Device) -> DestroyOutcome {
         if let Some(built) = self.retiring.take() {
             // Diagnóstico dos Xid 69 (erro de classe da GPU) que aparecem depois de trocar a cadeia de efeitos: com
             // `LINUX_RESHADE_SAFE_SWAP=1` a GPU fica ociosa antes de a cadeia antiga ser destruída. Se os erros somem, a causa é um
             // recurso destruído enquanto a GPU ainda o usava.
-            if Self::safe_swap() {
-                let _ = unsafe { device.device_wait_idle() };
+            if Self::safe_swap()
+                && let Err(e) = unsafe { device.device_wait_idle() }
+            {
+                log!("SAFE_SWAP: device_wait_idle falhou (erro {}); as fences da cadeia decidem", e.as_raw());
             }
             log!("cadeia aposentada: destruindo os recursos dela (espera as fences)");
             let mut old = Fx::Ready(built);
-            unsafe { Self::destroy_fx(&mut old, device, self.handle) };
+            let outcome = unsafe { Self::destroy_fx(&mut old, device, self.handle) };
             log!("cadeia aposentada destruída");
+            outcome
+        } else {
+            DestroyOutcome::Done
         }
     }
 
     /// Destrói a cadeia de `fx` (pronta ou em criação). `owner` é o handle do swapchain dono dela
     /// (0 se nenhum), para a aposentadoria saber a quem ela pertencia.
-    pub(super) unsafe fn destroy_fx(fx: &mut Fx, device: &ash::Device, owner: u64) {
+    pub(super) unsafe fn destroy_fx(fx: &mut Fx, device: &ash::Device, owner: u64) -> DestroyOutcome {
         let built = match std::mem::replace(fx, Fx::Unbuilt) {
             Fx::Ready(built) => Some(built),
             // Uma criação em andamento: espera a thread terminar (com prazo) e descarta o
@@ -211,6 +219,8 @@ impl SwapchainFx {
                         match out {
                             SendOut(Ok(Output::Full(built))) => Some(built),
                             other => {
+                                // Parcial/falha nunca foram à GPU: saem já. O resultado só
+                                // importa para a cadeia inteira, destruída abaixo.
                                 unsafe { destroy_output(other, device, owner) };
                                 None
                             }
@@ -219,7 +229,7 @@ impl SwapchainFx {
                     Some((Err(std::sync::mpsc::RecvTimeoutError::Timeout), result)) => {
                         log!("criação da cadeia não terminou em {JOIN_TIMEOUT:?}: limpeza em segundo plano assume");
                         discard_parts(job.thread.take(), Some(result), device, owner);
-                        None
+                        return DestroyOutcome::Retired;
                     }
                     _ => {
                         if let Some(thread) = job.thread.take() {
@@ -231,23 +241,36 @@ impl SwapchainFx {
             }
             _ => None,
         };
-        if let Some(mut built) = built {
-            unsafe {
-                // Só o trabalho da própria cadeia precisa terminar (suas fences). `vkDeviceWaitIdle` exige que nenhuma outra thread
-                // use NENHUMA fila durante a espera, e o jogo submete de outras threads: era a suspeita dos erros de GPU (Xid 69)
-                // ao trocar de efeitos.
-                if !built.fences.is_empty() {
-                    let _ = device.wait_for_fences(&built.fences, true, 5_000_000_000);
-                }
-                if let Some(timer) = built.gpu.as_mut() {
-                    timer.destroy(device);
-                }
-                built.chain.destroy(device);
-                // Um present já enfileirado ainda pode esperar o semáforo do efeito: ele sai alguns presents depois.
-                retire_semaphores(device, built.semaphores.drain(..));
-                for f in built.fences.drain(..) {
-                    device.destroy_fence(f, None);
-                }
+        let Some(built) = built else { return DestroyOutcome::Done };
+        // Só o trabalho da própria cadeia precisa terminar (suas fences). `vkDeviceWaitIdle` exige que nenhuma outra thread
+        // use NENHUMA fila durante a espera, e o jogo submete de outras threads: era a suspeita dos erros de GPU (Xid 69)
+        // ao trocar de efeitos. Se as fences não sinalizarem, a GPU ainda pode estar executando a
+        // cadeia: ela é aposentada (destruída quando sinalizarem), nunca destruída no timeout.
+        let wait = if built.fences.is_empty() { Ok(()) } else { unsafe { device.wait_for_fences(&built.fences, true, DESTROY_FENCE_TIMEOUT_NS) } };
+        if may_destroy(wait) {
+            unsafe { Self::destroy_built_now(built, device) };
+            DestroyOutcome::Done
+        } else {
+            retire_built(device, owner, built, "fence não sinalizou no destroy");
+            DestroyOutcome::Retired
+        }
+    }
+
+    /// Destrói os recursos da cadeia já, sem esperar: quem chama garantiu que a GPU terminou
+    /// com ela (fences sinalizadas ou dispositivo ocioso).
+    ///
+    /// # Safety
+    /// A GPU não pode estar executando trabalho desta cadeia.
+    pub(super) unsafe fn destroy_built_now(mut built: Built, device: &ash::Device) {
+        unsafe {
+            if let Some(timer) = built.gpu.as_mut() {
+                timer.destroy(device);
+            }
+            built.chain.destroy(device);
+            // Um present já enfileirado ainda pode esperar o semáforo do efeito: ele sai alguns presents depois.
+            retire_semaphores(device, built.semaphores.drain(..));
+            for f in built.fences.drain(..) {
+                device.destroy_fence(f, None);
             }
         }
     }

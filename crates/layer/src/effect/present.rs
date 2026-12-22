@@ -15,6 +15,8 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
     }
     unsafe {
         reap_semaphores(&data.device, false);
+        // Cadeias aposentadas por fence que não sinalizou: destruídas assim que sinalizarem.
+        reap_retired_chains(&data.device, false);
         let swapchain = *info.p_swapchains;
         let index = *info.p_image_indices as usize;
 
@@ -165,7 +167,7 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
             };
             let outcome: Result<Built, (String, Option<postfx::shared::Shared>)> = match result {
                 Ok(SendOut(Ok(Output::Full(built)))) => Ok(built),
-                Ok(SendOut(Ok(Output::Partial(partial)))) => assemble_partial(fx.retiring.take(), partial, &job_steps, built_with, &data.device),
+                Ok(SendOut(Ok(Output::Partial(partial)))) => assemble_partial(fx.retiring.take(), partial, &job_steps, built_with, &data.device, fx.handle),
                 Ok(SendOut(Err(failure))) => Err((failure.why, failure.shared)),
                 Err(_) => Err(("the chain creation thread failed".to_string(), None)),
             };
@@ -368,23 +370,34 @@ pub(super) fn steps_need_depth(steps: &[ResolvedStep]) -> bool {
     })
 }
 
-/// O jogo vai destruir uma imagem de profundidade: os efeitos que a usam saem antes (têm uma view dela).
-pub fn on_depth_image_destroyed(data: &DeviceData, image: u64) {
+/// O jogo vai destruir uma imagem de profundidade: os efeitos que a usam saem antes (têm uma view
+/// dela). `Retired` = alguma cadeia ficou aposentada/pendente referenciando a imagem: quem ia
+/// destruí-la vaza ela em vez de destruir debaixo da view.
+pub fn on_depth_image_destroyed(data: &DeviceData, image: u64) -> DestroyOutcome {
     // Sem o mutex do mapa (e quem chama nunca segura o `snapshot`: ver a ordem em `state.rs`):
     // cada swapchain é travado por vez, e um present de outro swapchain não espera este aviso.
+    let mut outcome = DestroyOutcome::Done;
     let swapchains: Vec<_> = data.swapchains.lock().unwrap().values().cloned().collect();
     for fx_arc in swapchains {
         let mut fx_guard = fx_arc.lock().unwrap();
         let fx = &mut *fx_guard;
         if fx.retiring.as_ref().is_some_and(|b| b.depth_key.is_some_and(|k| k.0 == image)) {
-            unsafe { fx.drop_retiring(&data.device) };
+            outcome = outcome.and(unsafe { fx.drop_retiring(&data.device) });
         }
         if matches!(&fx.fx, Fx::Ready(b) if b.depth_key.is_some_and(|k| k.0 == image)) || matches!(&fx.fx, Fx::Building(j) if j.depth_image == Some(image)) {
-            unsafe { SwapchainFx::destroy_fx(&mut fx.fx, &data.device, fx.handle) };
+            outcome = outcome.and(unsafe { SwapchainFx::destroy_fx(&mut fx.fx, &data.device, fx.handle) });
             fx.fx = Fx::Unbuilt;
             log!("efeito descartado: o jogo destruiu a imagem de profundidade que ele usava");
         }
+        // Cadeias guardadas (LATE_FREE) também têm view da imagem.
+        if fx.graveyard.iter().any(|(b, _)| b.depth_key.is_some_and(|k| k.0 == image)) {
+            outcome = outcome.and(unsafe { fx.flush_graveyard(&data.device, true) });
+        }
     }
+    if retired_chains_touching(data.device.handle().as_raw(), None, Some(image)) > 0 {
+        outcome = DestroyOutcome::Retired;
+    }
+    outcome
 }
 
 /// A imagem que o swapchain apresenta agora (para a captura de tela); `None` se o swapchain não aceita o uso extra.
