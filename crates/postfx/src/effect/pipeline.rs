@@ -13,9 +13,18 @@ use fx_bundle::manifest::Pass;
 pub mod cache {
     use ash::vk::{self, Handle};
     use std::collections::HashMap;
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::{Mutex, OnceLock};
+
+    /// Teto de leitura do arquivo de cache: cache real tem poucos MiB; arquivo enorme/symlink para
+    /// fonte infinita não pode estourar a memória dentro do jogo (o cache é só uma otimização).
+    const MAX_CACHE_BYTES: u64 = 128 << 20;
+    // Flags do Linux (o projeto é Linux): não seguir symlink, não bloquear em FIFO.
+    const O_NOFOLLOW: i32 = 0o400000;
+    const O_NONBLOCK: i32 = 0o4000;
 
     static PATH: OnceLock<PathBuf> = OnceLock::new();
     static CACHES: Mutex<Option<HashMap<u64, vk::PipelineCache>>> = Mutex::new(None);
@@ -39,7 +48,7 @@ pub mod cache {
         if let Some(c) = map.get(&device.handle().as_raw()) {
             return *c;
         }
-        let data = path().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+        let data = path().map(|p| read_limited(&p)).unwrap_or_default();
         let info = vk::PipelineCacheCreateInfo::default().initial_data(&data);
         // SAFETY: `device` válido; `data` vive até o fim da chamada.
         let cache = unsafe { device.create_pipeline_cache(&info, None) }
@@ -54,13 +63,83 @@ pub mod cache {
         DIRTY.store(true, Ordering::Relaxed);
     }
 
+    /// Lê o cache com limite; qualquer problema (grande demais, não regular, ilegível) vira cache
+    /// vazio, que o driver aceita e só custa recompilar.
+    fn read_limited(path: &Path) -> Vec<u8> {
+        let Ok(file) = std::fs::OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(path) else {
+            return Vec::new();
+        };
+        match file.metadata() {
+            Ok(meta) if meta.is_file() && meta.len() <= MAX_CACHE_BYTES => {}
+            _ => return Vec::new(),
+        }
+        let mut data = Vec::new();
+        if file.take(MAX_CACHE_BYTES + 1).read_to_end(&mut data).is_err() || data.len() as u64 > MAX_CACHE_BYTES {
+            return Vec::new();
+        }
+        data
+    }
+
     fn write(path: &Path, data: &[u8]) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-        if std::fs::write(&tmp, data).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        // Tmp único com create_new + O_NOFOLLOW + 0600: symlink plantado no nome previsível de
+        // antes não recebe o cache, e o rename substitui o destino sem seguir link dele.
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        for _ in 0..8 {
+            let tmp = path.with_extension(format!("tmp{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+            let Ok(mut file) = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(O_NOFOLLOW).open(&tmp) else {
+                continue;
+            };
+            let ok = file.write_all(data).and_then(|()| file.sync_all()).is_ok();
+            drop(file);
+            if ok && std::fs::rename(&tmp, path).is_ok() {
+                return;
+            }
             let _ = std::fs::remove_file(&tmp);
+            return;
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::os::unix::fs::MetadataExt;
+
+        fn dir(name: &str) -> PathBuf {
+            let d = std::env::temp_dir().join(format!("lr-pipeline-cache-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        }
+
+        #[test]
+        fn oversized_or_non_regular_cache_is_ignored() {
+            let d = dir("big");
+            let path = d.join("cache.bin");
+            let file = std::fs::File::create(&path).unwrap();
+            file.set_len(MAX_CACHE_BYTES + 1).unwrap();
+            drop(file);
+            assert!(read_limited(&path).is_empty(), "acima do teto: cache vazio, sem ler tudo");
+            let link = d.join("link.bin");
+            std::os::unix::fs::symlink("/dev/zero", &link).unwrap();
+            assert!(read_limited(&link).is_empty(), "symlink para fonte infinita não é seguido");
+        }
+
+        #[test]
+        fn write_replaces_a_planted_symlink_without_touching_the_target() {
+            let d = dir("write");
+            let victim = d.join("victim");
+            std::fs::write(&victim, [7u8; 17]).unwrap();
+            let path = d.join("cache.bin");
+            std::os::unix::fs::symlink(&victim, &path).unwrap();
+            write(&path, b"cache-novo");
+            assert_eq!(std::fs::read(&victim).unwrap(), [7u8; 17], "a vítima não foi escrita");
+            assert_eq!(read_limited(&path), b"cache-novo");
+            assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+            write(&path, b"outro");
+            assert_eq!(read_limited(&path), b"outro", "regravar por cima funciona");
         }
     }
 
