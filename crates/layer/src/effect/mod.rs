@@ -23,12 +23,12 @@ mod retire;
 mod swap;
 
 pub use present::{frame_target, is_swapchain_image, largest_extent, on_depth_image_destroyed, process};
-pub use retire::{reap_semaphores, wait_cleanups};
+pub use retire::{note_leak, reap_semaphores, wait_cleanups};
 pub(crate) use retire::retire_semaphores;
 
 use build::*;
 use frame::*;
-use retire::discard_job_in_background;
+use retire::{discard_job_in_background, discard_parts, destroy_output};
 
 /// Alguma cadeia está sendo criada neste processo (atualizado a cada present por [`process`]).
 static CHAIN_BUILDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -48,9 +48,6 @@ struct FrameWindow {
 const FPS_WINDOW_MS: f32 = 5000.0;
 
 const FPS_REFRESH_FRAMES: u32 = 10;
-
-/// Quantas limpezas em segundo plano (ver [`discard_job_in_background`]) ainda correm: o swapchain e o dispositivo esperam por elas.
-static PENDING_CLEANUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Quantos presents depois de a cadeia sair os semáforos dela são destruídos.
 const SEMAPHORE_RETIRE_PRESENTS: u32 = 8;
@@ -145,10 +142,18 @@ fn kinds(steps: &[ResolvedStep]) -> Vec<(String, usize)> {
 /// Quanto esperar a execução anterior de uma imagem antes de desistir de aplicar o efeito neste frame.
 const FENCE_TIMEOUT_NS: u64 = 250_000_000;
 
+/// Quanto um destroy espera uma criação de cadeia em andamento antes de entregá-la à limpeza em
+/// segundo plano (e vazar o objeto de baixo, se for o caso). Compilar shaders leva segundos; mais
+/// que isto é driver travado, e travar junto não ajuda.
+const JOIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Uma criação de cadeia rodando numa thread própria (a compilação dos shaders pelo driver leva segundos e não pode parar o
 /// jogo). O resultado só é instalado no present seguinte ao fim dela, na thread que usa a fila.
 struct Job {
-    thread: Option<std::thread::JoinHandle<SendOut>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    /// Por onde o resultado chega: quem destrói pode esperar com timeout (`recv_timeout`) em vez
+    /// de um `join` sem prazo segurando o destroy do swapchain/dispositivo/imagem de profundidade.
+    result: Option<std::sync::mpsc::Receiver<SendOut>>,
     /// As etapas deste trabalho (a montagem da cadeia usa estas, não as mais novas que `steps` possa ter).
     steps: Vec<ResolvedStep>,
     /// Só cria os efeitos que faltam; os outros vêm da cadeia aposentada (sem refazê-los, o histórico dos que não mudaram fica).

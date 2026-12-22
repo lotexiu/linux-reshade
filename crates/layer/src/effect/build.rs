@@ -167,7 +167,7 @@ pub(super) fn build_chain(a: BuildArgs) -> Result<Built, String> {
                         device.destroy_fence(f, None);
                     }
                     let mut partial = Fx::Ready(built);
-                    SwapchainFx::destroy_fx(&mut partial, device);
+                    SwapchainFx::destroy_fx(&mut partial, device, 0);
                     return Err(format!("failed to create semaphore/fence (error {})", error.as_raw()));
                 }
             }

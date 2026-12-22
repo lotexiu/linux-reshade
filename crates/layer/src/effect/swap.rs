@@ -84,7 +84,7 @@ impl SwapchainFx {
             } else {
                 log!("criação da cadeia descartada: a escolha mudou");
                 // Sem esperar a thread terminar (a primeira compilação leva segundos e parava o jogo): ela se desfaz sozinha.
-                discard_job_in_background(&mut self.fx, &data.device);
+                discard_job_in_background(&mut self.fx, &data.device, self.handle);
             }
         }
         // Uma falha anterior era da cadeia antiga: com outra vale tentar de novo.
@@ -117,7 +117,7 @@ impl SwapchainFx {
         unsafe {
             self.drop_retiring(device);
             self.flush_graveyard(device, true);
-            Self::destroy_fx(&mut self.fx, device);
+            Self::destroy_fx(&mut self.fx, device, self.handle);
         }
         self.fx = Fx::Failed("destroyed".into());
         crate::status::remove(self.handle);
@@ -153,7 +153,7 @@ impl SwapchainFx {
             if all || self.graveyard[i].1 == 0 {
                 let (built, _) = self.graveyard.remove(i);
                 let mut old = Fx::Ready(built);
-                unsafe { Self::destroy_fx(&mut old, device) };
+                unsafe { Self::destroy_fx(&mut old, device, self.handle) };
                 log!("cadeia guardada destruída");
             } else {
                 i += 1;
@@ -170,7 +170,7 @@ impl SwapchainFx {
             self.drop_retiring(device);
             self.flush_graveyard(device, true);
             if matches!(self.fx, Fx::Ready(_)) {
-                Self::destroy_fx(&mut self.fx, device);
+                Self::destroy_fx(&mut self.fx, device, self.handle);
             }
         }
         self.fx = Fx::Unbuilt;
@@ -186,36 +186,49 @@ impl SwapchainFx {
             }
             log!("cadeia aposentada: destruindo os recursos dela (espera as fences)");
             let mut old = Fx::Ready(built);
-            unsafe { Self::destroy_fx(&mut old, device) };
+            unsafe { Self::destroy_fx(&mut old, device, self.handle) };
             log!("cadeia aposentada destruída");
         }
     }
 
-    pub(super) unsafe fn destroy_fx(fx: &mut Fx, device: &ash::Device) {
+    /// Destrói a cadeia de `fx` (pronta ou em criação). `owner` é o handle do swapchain dono dela
+    /// (0 se nenhum), para a aposentadoria saber a quem ela pertencia.
+    pub(super) unsafe fn destroy_fx(fx: &mut Fx, device: &ash::Device, owner: u64) {
         let built = match std::mem::replace(fx, Fx::Unbuilt) {
             Fx::Ready(built) => Some(built),
-            // Uma criação em andamento: espera a thread terminar e descarta o resultado (nada o usou).
-            Fx::Building(mut job) => match job.thread.take().and_then(|t| t.join().ok()) {
-                Some(SendOut(Ok(Output::Full(built)))) => Some(built),
-                // Os efeitos novos saem antes das texturas compartilhadas que apelidam; a cadeia aposentada (que também as apelida)
-                // já saiu antes (ver `drop_retiring` nos chamadores).
-                Some(SendOut(Ok(Output::Partial(mut partial)))) => {
-                    unsafe {
-                        for effect in partial.effects.iter_mut().flatten() {
-                            effect.destroy(device);
+            // Uma criação em andamento: espera a thread terminar (com prazo) e descarta o
+            // resultado (nada o usou). Sem prazo, um destroy segurava o jogo pelo tempo de
+            // compilação do driver; estourado o prazo, a limpeza em segundo plano assume e quem
+            // destrói o objeto de baixo espera por ela — ou vaza o objeto (ver `wait_cleanups`).
+            Fx::Building(mut job) => {
+                match job.result.take().map(|result| (result.recv_timeout(JOIN_TIMEOUT), result)) {
+                    Some((Ok(out), _)) => {
+                        if let Some(thread) = job.thread.take() {
+                            let _ = thread.join();
                         }
-                        partial.shared.destroy(device);
+                        // A cadeia inteira volta para ser destruída como uma pronta; parcial e
+                        // falha saem aqui (efeitos novos antes das texturas que apelidam).
+                        match out {
+                            SendOut(Ok(Output::Full(built))) => Some(built),
+                            other => {
+                                unsafe { destroy_output(other, device, owner) };
+                                None
+                            }
+                        }
                     }
-                    None
-                }
-                Some(SendOut(Err(mut failure))) => {
-                    if let Some(shared) = failure.shared.as_mut() {
-                        unsafe { shared.destroy(device) };
+                    Some((Err(std::sync::mpsc::RecvTimeoutError::Timeout), result)) => {
+                        log!("criação da cadeia não terminou em {JOIN_TIMEOUT:?}: limpeza em segundo plano assume");
+                        discard_parts(job.thread.take(), Some(result), device, owner);
+                        None
                     }
-                    None
+                    _ => {
+                        if let Some(thread) = job.thread.take() {
+                            let _ = thread.join();
+                        }
+                        None
+                    }
                 }
-                None => None,
-            },
+            }
             _ => None,
         };
         if let Some(mut built) = built {
