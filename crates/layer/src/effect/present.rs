@@ -280,12 +280,15 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
         for (step, runtime) in built.params.iter_mut().enumerate() {
             match &mut runtime.source {
                 StepSource::Published(state) => {
-                    if (own.is_some() || global.is_some()) && let Some(bytes) = state.next(own, global, runtime.params_id) {
+                    if (own.is_some() || global.is_some()) && let Some(bytes) = state.next(index, own, global, runtime.params_id) {
                         built.chain.write_uniforms(step, index, 0, bytes);
                     }
                 }
-                StepSource::Plan(Some(bytes)) => built.chain.write_uniforms(step, index, 0, bytes),
-                StepSource::Plan(None) => {}
+                StepSource::Plan(plan) => {
+                    if let Some(bytes) = plan.take_for(index) {
+                        built.chain.write_uniforms(step, index, 0, bytes);
+                    }
+                }
             }
         }
         // ...depois os valores do runtime (tempo etc.), que valem mais que qualquer parâmetro.

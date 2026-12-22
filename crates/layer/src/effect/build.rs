@@ -8,7 +8,7 @@ pub(super) fn runtime_for(step: &ResolvedStep) -> StepRuntime {
         params_id: step.bundle.params_id(),
         source: match &step.params {
             StepParams::Legacy => StepSource::Published(ParamState::new(fx_bundle::uniforms::default_block(&step.bundle.manifest))),
-            StepParams::Plan(bytes) => StepSource::Plan(bytes.clone()),
+            StepParams::Plan(bytes) => StepSource::Plan(PlanUniforms::new(bytes.clone())),
         },
     }
 }
@@ -91,8 +91,8 @@ pub(super) fn assemble_partial(old: Option<Built>, partial: Partial, steps: &[Re
         if let Some(i) = reuse.get(n).copied().flatten() {
             let (Some(effect), Some(mut runtime)) = (parts.effects.get_mut(i).and_then(Option::take), old_params.get_mut(i).and_then(Option::take)) else { continue };
             // Os uniforms do plano podem ter mudado.
-            if let (StepSource::Plan(bytes), StepParams::Plan(new)) = (&mut runtime.source, &step.params) {
-                *bytes = new.clone();
+            if let (StepSource::Plan(plan), StepParams::Plan(new)) = (&mut runtime.source, &step.params) {
+                plan.update(new);
             }
             effects.push(effect);
             origin.push(n);

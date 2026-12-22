@@ -140,7 +140,41 @@ enum StepSource {
     /// Os blocos publicados (do jogo, antes do global); só a escolha única de um efeito usa.
     Published(ParamState),
     /// A imagem do plano; `None` deixa os padrões do manifesto.
-    Plan(Option<Vec<u8>>),
+    Plan(PlanUniforms),
+}
+
+/// Os uniforms do plano de uma etapa: escritos uma vez por imagem do swapchain e de novo só
+/// quando o plano muda (antes eram reescritos a cada present).
+struct PlanUniforms {
+    bytes: Option<Vec<u8>>,
+    generation: u64,
+    /// A geração já escrita em cada imagem do swapchain.
+    written: Vec<u64>,
+}
+
+impl PlanUniforms {
+    fn new(bytes: Option<Vec<u8>>) -> Self {
+        Self { bytes, generation: 1, written: Vec::new() }
+    }
+
+    fn update(&mut self, new: &Option<Vec<u8>>) {
+        if self.bytes != *new {
+            self.bytes = new.clone();
+            self.generation += 1;
+        }
+    }
+
+    /// Os bytes a escrever na imagem `index` neste present, ou `None` se ela já os tem.
+    fn take_for(&mut self, index: usize) -> Option<&[u8]> {
+        if self.written.len() <= index {
+            self.written.resize(index + 1, 0);
+        }
+        if self.written[index] == self.generation {
+            return None;
+        }
+        self.written[index] = self.generation;
+        self.bytes.as_deref()
+    }
 }
 
 /// A assinatura de uma cadeia: o que identifica o que foi construído.

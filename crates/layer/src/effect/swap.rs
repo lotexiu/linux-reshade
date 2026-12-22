@@ -86,8 +86,8 @@ impl SwapchainFx {
                 // A mesma cadeia: só os uniforms do plano podem ter mudado.
                 log!("plano: mesma cadeia, só os valores dos uniforms foram atualizados");
                 for (runtime, &from) in built.params.iter_mut().zip(&built.origin) {
-                    if let (StepSource::Plan(bytes), Some(StepParams::Plan(new))) = (&mut runtime.source, steps.get(from).map(|s| &s.params)) {
-                        *bytes = new.clone();
+                    if let (StepSource::Plan(plan), Some(StepParams::Plan(new))) = (&mut runtime.source, steps.get(from).map(|s| &s.params)) {
+                        plan.update(new);
                     }
                 }
             }
