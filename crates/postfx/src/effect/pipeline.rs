@@ -268,6 +268,10 @@ pub unsafe fn create_pipeline(
     attachment_count: usize,
 ) -> Result<vk::Pipeline, vk::Result> {
     unsafe {
+        // Os nomes vêm do manifesto; o `CString` precisa viver até a criação do pipeline. Criados
+        // antes dos módulos para um nome inválido não vazar shader module já criado.
+        let vert_name = std::ffi::CString::new(pass.vertex_entry.as_str()).map_err(|_| vk::Result::ERROR_INITIALIZATION_FAILED)?;
+        let frag_name = std::ffi::CString::new(pass.pixel_entry.as_str()).map_err(|_| vk::Result::ERROR_INITIALIZATION_FAILED)?;
         let vert = device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(vertex), None)?;
         let frag = match device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(pixel), None) {
             Ok(m) => m,
@@ -276,9 +280,6 @@ pub unsafe fn create_pipeline(
                 return Err(e);
             }
         };
-        // Os nomes vêm do manifesto; o `CString` precisa viver até a criação do pipeline.
-        let vert_name = std::ffi::CString::new(pass.vertex_entry.as_str()).map_err(|_| vk::Result::ERROR_INITIALIZATION_FAILED)?;
-        let frag_name = std::ffi::CString::new(pass.pixel_entry.as_str()).map_err(|_| vk::Result::ERROR_INITIALIZATION_FAILED)?;
         let stages = [
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::VERTEX).module(vert).name(&vert_name),
             vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::FRAGMENT).module(frag).name(&frag_name),
@@ -340,8 +341,8 @@ pub unsafe fn create_pipeline(
 /// `device` válido; `code` é SPIR-V válido com o entry point `entry`.
 pub unsafe fn create_compute_pipeline(device: &ash::Device, layout: vk::PipelineLayout, code: &[u32], entry: &str) -> Result<vk::Pipeline, vk::Result> {
     unsafe {
-        let module = device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(code), None)?;
         let name = std::ffi::CString::new(entry).map_err(|_| vk::Result::ERROR_INITIALIZATION_FAILED)?;
+        let module = device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(code), None)?;
         let stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(module).name(&name);
         let info = vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout);
         let result = device.create_compute_pipelines(cache::get(device), &[info], None);
