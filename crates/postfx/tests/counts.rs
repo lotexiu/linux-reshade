@@ -61,7 +61,7 @@ fn nine_steps_count_copies_and_barriers_in_unorm_and_srgb() {
         assert_eq!(unorm.draws, 9);
         assert_eq!(unorm.barrier_calls, 45, "{unorm:?}"); // era 54: a transição do frame já em TRANSFER_SRC saiu
         assert_eq!(unorm.image_barriers, 36, "{unorm:?}");
-        assert_eq!(unorm.global_barriers, 9, "{unorm:?}");
+        assert_eq!(unorm.global_barriers, 0, "{unorm:?}"); // era 9: nenhuma barreira ALL/ALL sobrou na cadeia
         assert_eq!(allocated, 9, "uma cópia por etapa");
 
         // sRGB: entra na imagem de trabalho, copia para amostrar e volta — três cópias por etapa.
@@ -69,7 +69,7 @@ fn nine_steps_count_copies_and_barriers_in_unorm_and_srgb() {
         assert_eq!(srgb.copies, 27, "{srgb:?}");
         assert_eq!(srgb.barrier_calls, 81, "{srgb:?}"); // era 99: frame/trabalho já em TRANSFER_SRC não transicionam (no swapchain real o repouso é PRESENT_SRC e essa fica)
         assert_eq!(srgb.image_barriers, 72, "{srgb:?}");
-        assert_eq!(srgb.global_barriers, 9, "{srgb:?}");
+        assert_eq!(srgb.global_barriers, 0, "{srgb:?}");
         assert_eq!(allocated, 18, "cópia + trabalho por etapa");
 
         // Ligar o perfil por passe só acrescenta carimbos: cópias e barreiras não mudam (o custo de
@@ -96,12 +96,12 @@ fn a_depth_step_counts_its_layout_transitions() {
         let (counts, _) = counts_of(&gpu, &[step], FORMAT, Some(live));
         assert_eq!(counts.copies, 0, "{counts:?}");
         assert_eq!(counts.barrier_calls, 5, "{counts:?}"); // global + depth entra/sai + frame entra/sai
-        assert_eq!(counts.global_barriers, 1, "{counts:?}"); // só a global do efeito; as de depth estreitaram para shader
+        assert_eq!(counts.global_barriers, 0, "{counts:?}");
         // A foto da layer já está no layout de leitura: as transições de depth são do layout para ele mesmo.
         let foto = DepthInput { layout: vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL, ..live };
         let (counts, _) = counts_of(&gpu, &[step], FORMAT, Some(foto));
         assert_eq!(counts.barrier_calls, 3, "{counts:?}"); // era 5: as duas transições same-layout da foto saíram
-        assert_eq!(counts.global_barriers, 1, "{counts:?}");
+        assert_eq!(counts.global_barriers, 0, "{counts:?}");
         gpu.device.destroy_image(depth.image, None);
         gpu.device.free_memory(depth.memory, None);
     }
@@ -177,7 +177,7 @@ fn mip_generation_counts_blits_without_global_barriers() {
     unsafe {
         let (counts, _) = counts_of(&gpu, &[Step::named(&mip, "Mip").unwrap()], FORMAT, None);
         assert_eq!(counts.blits, 3, "{counts:?}");
-        assert_eq!(counts.global_barriers, 1, "{counts:?}"); // só a barreira global do efeito
+        assert_eq!(counts.global_barriers, 0, "{counts:?}");
     }
 }
 

@@ -273,15 +273,20 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize) -
 
         // Ordena este trabalho contra TUDO que veio antes na fila (o frame anterior do efeito
         // inclusive): é o que permite compartilhar entre frames a cópia e as texturas intermediárias.
+        // A origem continua ALL (o que veio antes é do jogo ou de outro efeito); o destino são só os
+        // estágios que um efeito usa — transferência, desenho (vértice/fragmento/anexo) e compute.
         let memory = vk::MemoryBarrier::default()
             .src_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
             .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE);
         counts.barrier_calls += 1;
-        counts.global_barriers += 1;
         device.cmd_pipeline_barrier(
             cb,
             vk::PipelineStageFlags::ALL_COMMANDS,
-            vk::PipelineStageFlags::ALL_COMMANDS,
+            vk::PipelineStageFlags::TRANSFER
+                | vk::PipelineStageFlags::VERTEX_SHADER
+                | vk::PipelineStageFlags::FRAGMENT_SHADER
+                | vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                | vk::PipelineStageFlags::COMPUTE_SHADER,
             vk::DependencyFlags::empty(),
             &[memory],
             &[],
