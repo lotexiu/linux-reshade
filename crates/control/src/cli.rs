@@ -26,6 +26,8 @@ usage: lrctl <command> [options]
   flatpak global on|off           turn on/undo for ALL Flatpak apps (one app opts out with LINUX_RESHADE=0)
 
   stats on|off                    turn the layer's performance measurement on/off (shown in 'layers' and in the panel's Performance tab)
+  stats export [--csv|--json] [--seconds N]
+                                  print the measured series (one sample per second) as CSV (default) or JSON
   screenshot                      capture the screen of each game with the layer (with and without effects); the daemon/watch writes the PNGs
 
   depth pick candidate <N>        choose the Nth depth candidate from the 'lrctl layers' list (from 1); with
@@ -88,6 +90,8 @@ pub enum Command {
     Screenshot,
     /// Liga ou desliga a medição de desempenho da layer (aparece em `layers`).
     Stats(bool),
+    /// Exporta a série medida (uma amostra por segundo) em CSV ou JSON.
+    StatsExport { json: bool, seconds: u32 },
     Layers,
     /// Instala a camada do Vulkan para o usuário (a biblioteca numa pasta fixa e o manifesto), ou a tira (`false`).
     Setup(bool),
@@ -283,7 +287,28 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "stats" => match tail {
             [x] if x == "on" => Ok(Command::Stats(true)),
             [x] if x == "off" => Ok(Command::Stats(false)),
-            _ => Err("uso: lrctl stats on|off".to_string()),
+            [x, rest @ ..] if x == "export" => {
+                let (mut json, mut seconds) = (false, 10u32);
+                let mut it = rest.iter();
+                while let Some(arg) = it.next() {
+                    match arg.as_str() {
+                        "--csv" => json = false,
+                        "--json" => json = true,
+                        "--seconds" => {
+                            seconds = it.next().and_then(|v| v.parse().ok()).filter(|n| (1..=3600).contains(n)).ok_or_else(|| tr("usage: lrctl stats export [--csv|--json] [--seconds N]  (N from 1 to 3600)").to_string())?;
+                        }
+                        other => {
+                            if let Some(v) = other.strip_prefix("--seconds=") {
+                                seconds = v.parse().ok().filter(|n| (1..=3600).contains(n)).ok_or_else(|| tr("usage: lrctl stats export [--csv|--json] [--seconds N]  (N from 1 to 3600)").to_string())?;
+                            } else {
+                                return Err(tr("usage: lrctl stats export [--csv|--json] [--seconds N]  (N from 1 to 3600)").to_string());
+                            }
+                        }
+                    }
+                }
+                Ok(Command::StatsExport { json, seconds })
+            }
+            _ => Err(tr("usage: lrctl stats on|off|export [--csv|--json] [--seconds N]").to_string()),
         },
         "current" => no_args(Command::Current { layer }),
         "layers" => no_args(Command::Layers),
@@ -377,6 +402,10 @@ mod tests {
         assert_eq!(parse(&args(&["daemon"])), Ok(Command::Daemon));
         assert_eq!(parse(&args(&["current"])), Ok(Command::Current { layer: None }));
         assert!(parse(&args(&["on", "x"])).is_err());
+        assert_eq!(parse(&args(&["stats", "export"])), Ok(Command::StatsExport { json: false, seconds: 10 }));
+        assert_eq!(parse(&args(&["stats", "export", "--json", "--seconds=30"])), Ok(Command::StatsExport { json: true, seconds: 30 }));
+        assert!(parse(&args(&["stats", "export", "--seconds", "0"])).is_err());
+        assert!(parse(&args(&["stats", "export", "--xml"])).is_err());
     }
 
     #[test]
