@@ -57,6 +57,7 @@ impl Home {
         changed |= replace_if_changed(&mut self.snapshot.games, games);
         changed |= replace_if_changed(&mut self.snapshot.game, self.game.clone());
 
+        changed |= self.refresh_proton();
         changed |= self.load_preset();
         // A tela montada (presets do jogo, técnicas, grupos, controles) só é refeita quando algo de que ela depende mudou: o preset
         // lido de novo, os jogos abertos, as análises, o jogo escolhido ou a pasta de presets dele. Antes era refeita a cada
@@ -75,6 +76,23 @@ impl Home {
         if changed {
             self.version += 1;
         }
+    }
+
+    /// Proton e modo seguro do jogo escolhido: interruptor do `game.ini`, detecção da layer
+    /// aberta (se houver) e marcador de pendente do vigia. Relido a cada atualização, porque
+    /// o pendente aparece e some com o jogo aberto.
+    pub(super) fn refresh_proton(&mut self) -> bool {
+        let view = self.game.clone().map(|id| {
+            let layer = self.snapshot.layers.iter().find(|l| l.status.game_id() == id);
+            let detection = layer.map(|layer| {
+                self.detections.entry(layer.id.clone()).or_insert_with(|| control_core::proton::detection_of(layer)).clone()
+            });
+            let setting = self.presets_dir.as_deref().map_or(preset::game::SafeMode::Auto, |dir| preset::game::safe_mode(dir, &id));
+            let assessment = control_core::proton::assess(setting, detection.as_ref().unwrap_or(&ipc::proton::Detection::default()));
+            let pending = layer.is_some_and(|layer| ipc::safe_pending_in(&self.pending_dir, &id).as_deref() == Some(layer.id.as_str()));
+            crate::proton_note::view(&assessment, detection.as_ref(), pending)
+        });
+        replace_if_changed(&mut self.snapshot.proton, view)
     }
 
     pub(super) fn update_depth_note(&mut self) {

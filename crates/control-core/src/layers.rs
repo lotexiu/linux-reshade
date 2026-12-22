@@ -86,6 +86,15 @@ pub fn render(layers: &[LiveLayer]) -> String {
             }
         }
     }
+    // Em qual Proton cada jogo foi detectado (a layer lê o próprio processo; ver `ipc::proton`).
+    for l in layers.iter().filter(|l| l.status.proton.is_some()) {
+        let app = if l.status.app.is_empty() { l.id.clone() } else { l.status.app.clone() };
+        let d = l.status.proton.as_ref().expect("filtrado acima");
+        text.push_str(&fmt(
+            "\nproton of {} (pid {}): detected as {}{}, {}\n",
+            &[&app, &pid_of(&l.id).unwrap_or("?"), &i18n::tr_dyn(d.kind.label()), &if d.detail.is_empty() { String::new() } else { format!(" ({})", d.detail) }, &i18n::tr_dyn(d.confidence.label())],
+        ));
+    }
     // O desempenho medido (só com a medição ligada: `lrctl stats on`).
     for l in layers.iter().filter(|l| l.status.perf.is_some()) {
         let app = if l.status.app.is_empty() { l.id.clone() } else { l.status.app.clone() };

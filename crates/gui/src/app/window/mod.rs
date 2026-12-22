@@ -47,6 +47,10 @@ pub struct Ui {
     preset: gtk::DropDown,
     preset_names: RefCell<Vec<String>>,
     preset_note: gtk::Label,
+    /// A linha do modo seguro (rótulo + interruptor) e o aviso de Proton do jogo escolhido.
+    safe_row: gtk::Box,
+    safe_mode: gtk::DropDown,
+    proton_note: gtk::Label,
     depth_note: gtk::Label,
     depth_view: Rc<DepthView>,
     depth_button: gtk::Button,

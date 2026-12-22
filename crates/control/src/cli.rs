@@ -60,6 +60,13 @@ usage: lrctl <command> [options]
   preset use <name|none> --game <id>
                                   choose the game's preset; none goes back to the global preset
                                   (the daemon applies the preset to open games as soon as the file changes)
+  proton [--game <id>] [auto|on|off]
+                                  show which Proton each open game was detected as, with the
+                                  evidence, and the safe mode (do not rebuild the effect chain
+                                  while the game is open; changes apply on the next opening).
+                                  With a value and --game, sets that game's safe mode: auto
+                                  follows the detection (Proton Experimental turns it on),
+                                  on/off are manual and win over the detection
 
 options:
   --game <id>                     the game for the 'preset' commands: edits the preset that applies to it
@@ -114,6 +121,8 @@ pub enum Command {
     DepthPolicy { changes: Vec<(String, Option<String>)>, layer: Option<String> },
     /// Edita um preset: o que vale para `game`, ou o arquivo `file`.
     Preset { action: PresetAction, game: Option<String>, file: Option<PathBuf> },
+    /// Mostra a detecção de Proton dos jogos abertos e o modo seguro; com `mode` e `game`, grava o interruptor.
+    Proton { game: Option<String>, mode: Option<preset::game::SafeMode> },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -202,8 +211,11 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     if layer.is_some() && !matches!(command.as_str(), "use" | "current" | "uniforms" | "get" | "set" | "reset" | "depth") {
         return Err(fmt("--layer does not apply to '{}'", &[&command]));
     }
-    if (game.is_some() || file.is_some()) && command != "preset" {
+    if (game.is_some() || file.is_some()) && !matches!(command.as_str(), "preset" | "proton") {
         return Err(fmt("--game and --file only apply to 'preset', not to '{}'", &[&command]));
+    }
+    if file.is_some() && command == "proton" {
+        return Err(tr("--file does not apply to 'proton'").into());
     }
     if game.is_some() && file.is_some() {
         return Err(tr("use --game or --file, not both").into());
@@ -257,6 +269,19 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 _ => return Err(tr("usage: lrctl preset show | enable|disable <technique> | move <technique> <position> | macros [File.fx] [NAME=VALUE,...] | set <File.fx> <parameter> <value...> | new <name> | use <name|none>  (with --game <id> or --file <file>)").into()),
             };
             Ok(Command::Preset { action, game, file })
+        }
+        "proton" => {
+            let mode = match tail {
+                [] => None,
+                [x] if x == "auto" => Some(preset::game::SafeMode::Auto),
+                [x] if x == "on" => Some(preset::game::SafeMode::On),
+                [x] if x == "off" => Some(preset::game::SafeMode::Off),
+                _ => return Err(tr("usage: lrctl proton [--game <id>] [auto|on|off]").into()),
+            };
+            if mode.is_some() && game.is_none() {
+                return Err(tr("'proton auto|on|off' needs --game <id>").into());
+            }
+            Ok(Command::Proton { game, mode })
         }
         "status" => no_args(Command::Status),
         "on" => no_args(Command::On),
@@ -341,6 +366,17 @@ mod tests {
         assert!(parse(&args(&["depth", "pick", "pass", "0"])).is_err());
         assert!(parse(&args(&["depth", "pick", "pass", "x"])).is_err());
         assert!(parse(&args(&["depth", "pick"])).is_err());
+    }
+
+    #[test]
+    fn proton_command_shows_and_sets_the_safe_mode() {
+        assert_eq!(parse(&args(&["proton"])), Ok(Command::Proton { game: None, mode: None }));
+        assert_eq!(
+            parse(&args(&["proton", "on", "--game", "Jogo"])),
+            Ok(Command::Proton { game: Some("Jogo".into()), mode: Some(preset::game::SafeMode::On) })
+        );
+        assert!(parse(&args(&["proton", "on"])).is_err(), "gravar precisa do jogo");
+        assert!(parse(&args(&["proton", "talvez", "--game", "Jogo"])).is_err());
     }
 
     #[test]

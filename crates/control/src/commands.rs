@@ -133,6 +133,77 @@ fn describe_bundle(bundle: &Bundle) -> String {
     fmt("{} ({}x{}, technique(s): {})", &[&bundle.manifest.source, &t.width, &t.height, &names.join(", ")])
 }
 
+/// `lrctl proton [--game <id>] [auto|on|off]`: a detecção de cada jogo aberto (com a
+/// evidência) e o modo seguro dele; com valor e jogo, grava o interruptor no `game.ini`.
+fn proton(game: Option<String>, mode: Option<preset::game::SafeMode>) -> ExitCode {
+    let config = config::Config::load();
+    let Some(presets_dir) = config.presets_dir.clone() else {
+        return fail(tr("no data folder chosen: run 'lrctl config init'"));
+    };
+    if let (Some(game), Some(mode)) = (&game, mode) {
+        return match preset::game::set_safe_mode(&presets_dir, game, mode) {
+            Ok(()) => {
+                println!("{}", fmt("safe mode for {}: {}", &[&game, &match mode {
+                    preset::game::SafeMode::Auto => tr("automatic (follows the Proton detection)"),
+                    preset::game::SafeMode::On => tr("on (manual)"),
+                    preset::game::SafeMode::Off => tr("off (manual)"),
+                }]));
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(e),
+        };
+    }
+    let layers = ipc::live_layers().unwrap_or_default();
+    let mut shown = 0;
+    for layer in &layers {
+        let id = layer.status.game_id();
+        if game.as_deref().is_some_and(|g| !g.eq_ignore_ascii_case(id)) {
+            continue;
+        }
+        shown += 1;
+        let detection = control_core::proton::detection_of(layer);
+        let assessment = control_core::proton::assess_layer(&presets_dir, layer, &detection);
+        let pending = ipc::safe_pending(id).as_deref() == Some(layer.id.as_str());
+        println!(
+            "{}",
+            fmt(
+                "{}: detected as {}{}, {}; safe mode {} ({}){}; evidence: {}",
+                &[
+                    &id,
+                    &control_core::i18n::tr_dyn(detection.kind.label()),
+                    &if detection.detail.is_empty() { String::new() } else { format!(" ({})", detection.detail) },
+                    &control_core::i18n::tr_dyn(detection.confidence.label()),
+                    &if assessment.active { tr("on") } else { tr("off") },
+                    &match assessment.setting {
+                        preset::game::SafeMode::Auto => tr("automatic"),
+                        preset::game::SafeMode::On => tr("manual on"),
+                        preset::game::SafeMode::Off => tr("manual off"),
+                    },
+                    &if pending { tr("; a change is pending for the next opening") } else { "" },
+                    &detection.evidence.join("; "),
+                ]
+            )
+        );
+    }
+    if shown == 0 {
+        match &game {
+            Some(game) => println!(
+                "{}",
+                fmt(
+                    "{} is not open with the layer; safe mode setting: {}",
+                    &[&game, &match preset::game::safe_mode(&presets_dir, game) {
+                        preset::game::SafeMode::Auto => tr("automatic"),
+                        preset::game::SafeMode::On => tr("on (manual)"),
+                        preset::game::SafeMode::Off => tr("off (manual)"),
+                    }]
+                )
+            ),
+            None => println!("{}", tr("no game with the layer active")),
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 pub fn run(command: Command, state: &ipc::Writer) -> ExitCode {
     match command {
         Command::On => report(Action::EffectsOn, state),
@@ -241,6 +312,7 @@ pub fn run(command: Command, state: &ipc::Writer) -> ExitCode {
         Command::DepthPick { pick, layer } => depth_pick(pick, layer),
         Command::DepthPolicy { changes, layer } => depth_policy(changes, layer),
         Command::Preset { action, game, file } => crate::preset_cmd::run(action, game, file),
+        Command::Proton { game, mode } => proton(game, mode),
         Command::Effects => match Compiler::from_env() {
             Ok(compiler) => {
                 let available = compiler.available();

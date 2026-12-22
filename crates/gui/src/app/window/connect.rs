@@ -102,6 +102,23 @@ impl Ui {
             }
         });
 
+        self.safe_mode.connect_selected_notify({
+            let (weak, redraw) = (weak.clone(), redraw.clone());
+            move |dd| {
+                let Some(ui) = weak.upgrade() else { return };
+                if ui.updating.get() {
+                    return;
+                }
+                let mode = match dd.selected() {
+                    1 => preset::game::SafeMode::On,
+                    2 => preset::game::SafeMode::Off,
+                    _ => preset::game::SafeMode::Auto,
+                };
+                ui.home.borrow_mut().set_safe_mode(mode);
+                redraw();
+            }
+        });
+
         self.delete_preset.connect_clicked({
             let weak = weak.clone();
             move |_| {

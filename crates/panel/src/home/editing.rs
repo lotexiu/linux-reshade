@@ -132,6 +132,25 @@ impl Home {
         }
     }
 
+    /// O interruptor manual de modo seguro do jogo escolhido (`safe_mode` no `game.ini`):
+    /// manda sobre a detecção de Proton. Desligar com pendente aplica na olhada seguinte do
+    /// vigia; ligar não desfaz nada do que já está desenhando.
+    pub fn set_safe_mode(&mut self, mode: preset::game::SafeMode) {
+        let Some(id) = self.game.clone() else { return };
+        let result = self.dir().map(|dir| dir.to_path_buf()).and_then(|dir| preset::game::set_safe_mode(&dir, &id, mode).map_err(|e| e.to_string()));
+        match result {
+            Ok(()) => {
+                let notice = match mode {
+                    preset::game::SafeMode::On => fmt("Safe mode on for {}: changes that would rebuild the effect chain will apply on the next opening.", &[&id]),
+                    preset::game::SafeMode::Off => fmt("Safe mode off for {}: pending changes apply now.", &[&id]),
+                    preset::game::SafeMode::Auto => fmt("Safe mode automatic for {}: it follows the Proton detection.", &[&id]),
+                };
+                self.done(Some(notice));
+            }
+            Err(why) => self.done(Some(fmt("could not save the safe mode: {}", &[&why]))),
+        }
+    }
+
     /// Define as definições de pré-processador só de um efeito (as dele valem mais que as do preset).
     pub fn set_effect_macros(&mut self, file: &str, text: &str) {
         let parsed = preset::parse_macros(text);

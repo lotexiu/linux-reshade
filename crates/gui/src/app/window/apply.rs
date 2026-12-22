@@ -57,6 +57,34 @@ impl Ui {
                 (None, false) => tr("There is no global preset yet. Add an effect to create it (it applies to games without their own preset).").to_string(),
             });
 
+            // Proton e modo seguro do jogo escolhido (some no preset global).
+            match &s.proton {
+                Some(v) => {
+                    self.safe_row.set_visible(true);
+                    let selected = match v.setting {
+                        preset::game::SafeMode::Auto => 0,
+                        preset::game::SafeMode::On => 1,
+                        preset::game::SafeMode::Off => 2,
+                    };
+                    if self.safe_mode.selected() != selected {
+                        self.safe_mode.set_selected(selected);
+                    }
+                    self.proton_note.set_text(&v.text);
+                    if v.attention {
+                        self.proton_note.add_css_class("warning");
+                    } else {
+                        self.proton_note.remove_css_class("warning");
+                    }
+                    self.proton_note.set_visible(!v.text.is_empty());
+                    self.macros.set_note(v.macro_note.clone());
+                }
+                None => {
+                    self.safe_row.set_visible(false);
+                    self.proton_note.set_visible(false);
+                    self.macros.set_note(None);
+                }
+            }
+
             match &s.depth_note {
                 Some(n) => {
                     self.depth_note.set_text(&n.text);
@@ -105,8 +133,12 @@ impl Ui {
             self.rebuild(groups);
             *self.signature.borrow_mut() = signature;
         }
+        let macro_note = self.home.borrow().snapshot().proton.as_ref().and_then(|v| v.macro_note.clone());
         for (row, g) in self.rows.borrow().iter().zip(groups) {
             EffectRow::update(row, g);
+            if let Some(macros) = &row.macros {
+                macros.set_note(macro_note.clone());
+            }
             if let Some(view) = &row.controls {
                 view.borrow_mut().show(&g.controls);
             }

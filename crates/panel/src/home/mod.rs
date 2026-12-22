@@ -64,6 +64,11 @@ pub struct Home {
     layers_rev: u64,
     infos_rev: u64,
     view_key: Option<(u64, u64, u64, Option<String>, usize, Option<SystemTime>)>,
+    /// A detecção de Proton de cada layer aberta, lida uma vez (reserva por pid quando a
+    /// layer não publica a dela).
+    detections: HashMap<String, ipc::proton::Detection>,
+    /// Onde o vigia deixa o marcador de pendente do modo seguro.
+    pending_dir: PathBuf,
     snapshot: HomeSnapshot,
 }
 
@@ -108,7 +113,7 @@ impl Home {
     }
 
     pub fn with_layers(compiler: Result<Compiler, String>, presets_dir: Option<PathBuf>, state: ipc::Writer, layers: LayersSource) -> Self {
-        let mut home = Self { compiler, presets_dir, state, layers, game: None, loaded: None, schemas: HashMap::new(), analysis_seen: None, analysis_checked: None, version: 0, loaded_rev: 0, layers_rev: 0, infos_rev: 0, view_key: None, snapshot: HomeSnapshot::default() };
+        let mut home = Self { compiler, presets_dir, state, layers, game: None, loaded: None, schemas: HashMap::new(), analysis_seen: None, analysis_checked: None, version: 0, loaded_rev: 0, layers_rev: 0, infos_rev: 0, view_key: None, detections: HashMap::new(), pending_dir: ipc::state_dir(), snapshot: HomeSnapshot::default() };
         if let Err(why) = &home.compiler {
             home.snapshot.notice = Some(fmt("no effect compiler: {}", &[why]));
         } else if home.presets_dir.is_none() {
@@ -119,6 +124,13 @@ impl Home {
         home.refresh();
         home.prepare_effects();
         home
+    }
+
+    /// Onde procurar o marcador de pendente (testes usam uma pasta própria).
+    pub fn with_pending_dir(mut self, dir: PathBuf) -> Self {
+        self.pending_dir = dir;
+        self.refresh();
+        self
     }
 
     pub fn snapshot(&self) -> &HomeSnapshot {

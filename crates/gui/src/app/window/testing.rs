@@ -242,6 +242,23 @@ impl Ui {
         self.apply();
         check(self.macros.text().is_empty(), "o editor não limpou depois de apagar as definições");
 
+        // 3d. o interruptor de modo seguro: o widget segue o modelo, ciclar grava e volta ao que estava
+        if let Some(view) = self.home.borrow().snapshot().proton.clone() {
+            let expected = match view.setting {
+                preset::game::SafeMode::Auto => 0,
+                preset::game::SafeMode::On => 1,
+                preset::game::SafeMode::Off => 2,
+            };
+            check(self.safe_mode.selected() == expected, "o interruptor de modo seguro não segue o modelo");
+            check(self.safe_row.is_visible(), "a linha do modo seguro não aparece com jogo escolhido");
+            self.safe_mode.set_selected(1);
+            check(self.home.borrow().snapshot().proton.as_ref().is_some_and(|v| v.setting == preset::game::SafeMode::On && v.active), "ligar o modo seguro não chegou ao modelo");
+            self.safe_mode.set_selected(expected);
+            check(self.home.borrow().snapshot().proton.as_ref().is_some_and(|v| v.setting == view.setting), "o modo seguro não voltou ao que estava");
+            // A nota das definições acompanha o modelo (presente ou ausente, igual nos dois).
+            check(self.macros.note() == self.home.borrow().snapshot().proton.as_ref().and_then(|v| v.macro_note.clone()), "a nota do editor de definições não segue o modelo");
+        }
+
         // 4. o interruptor de efeitos ligados
         self.enabled.set_active(true);
         check(self.home.borrow().snapshot().enabled, "o interruptor não ligou os efeitos");

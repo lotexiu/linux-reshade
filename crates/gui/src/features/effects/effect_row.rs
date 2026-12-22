@@ -38,6 +38,8 @@ pub struct EffectRow {
     pub dot: gtk::Label,
     pub alert_slot: gtk::Box,
     pub controls: Option<RefCell<ControlsView>>,
+    /// O editor de definições do efeito (para a nota do modo seguro acompanhar o modelo).
+    pub macros: Option<Rc<MacroEditor>>,
     pub row: gtk::ListBoxRow,
     /// O que a linha mostra e só muda refazendo-a (nomes, teclas, definições...): a mesma assinatura, a linha serve (ver `signature_of`).
     pub signature: String,
@@ -276,6 +278,7 @@ impl EffectRow {
             );
             RefCell::new(view)
         });
+        let mut macros_editor: Option<Rc<MacroEditor>> = None;
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 4);
         crate::app::window::margins(&outer, 8);
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -360,6 +363,7 @@ impl EffectRow {
                 }
             });
             panel.append(&macros.button);
+            macros_editor = Some(macros);
             if let Some(view) = &controls {
                 panel.append(&view.borrow().root);
                 let reset = gtk::Button::with_label(tr("Restore the effect's defaults"));
@@ -407,6 +411,6 @@ impl EffectRow {
         row.set_activatable(false);
         row.set_child(Some(&outer));
         let haystack = std::iter::once(g.name.clone()).chain(std::iter::once(g.file.clone())).chain(g.techniques.iter().flat_map(|t| [t.label.clone(), t.id.name.clone()])).collect::<Vec<_>>().join(" ").to_lowercase();
-        EffectRow { file: g.file.clone(), haystack, check, sub_checks, dot, alert_slot, controls, row, signature: Self::signature_of(g), up, down }
+        EffectRow { file: g.file.clone(), haystack, check, sub_checks, dot, alert_slot, controls, macros: macros_editor, row, signature: Self::signature_of(g), up, down }
     }
 }

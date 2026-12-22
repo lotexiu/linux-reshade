@@ -332,3 +332,37 @@ fn the_global_enable_switch_goes_through_the_shared_state() {
     h.set_enabled(true);
     assert!(h.snapshot().enabled);
 }
+
+#[test]
+fn the_proton_warning_pending_and_safe_mode_switch_reach_the_snapshot() {
+    let e = env("proton");
+    let pending_dir = e.root.join("pending-dir");
+    let mut layers = open_game("Jogo");
+    layers[0].status.proton = Some(ipc::proton::Detection {
+        kind: ipc::proton::Kind::Experimental,
+        confidence: ipc::proton::Confidence::High,
+        detail: "Proton - Experimental".into(),
+        evidence: vec!["fixture".into()],
+    });
+    let (h, presets) = home(e, layers);
+    let mut h = h.with_pending_dir(pending_dir.clone());
+    let view = h.snapshot().proton.clone().expect("jogo escolhido tem vista de Proton");
+    assert!(view.active && view.attention && !view.pending, "{view:?}");
+    assert!(view.text.contains("Detected as Proton Experimental"), "{}", view.text);
+    assert!(view.macro_note.is_some());
+
+    // O vigia marca pendente: a vista mostra na atualização seguinte.
+    ipc::set_safe_pending_in(&pending_dir, "Jogo", Some("layer-1-1")).unwrap();
+    h.refresh();
+    let view = h.snapshot().proton.clone().unwrap();
+    assert!(view.pending && view.text.contains("pending"), "{view:?}");
+
+    // O interruptor manual grava no game.ini e manda sobre a detecção.
+    h.set_safe_mode(preset::game::SafeMode::Off);
+    assert_eq!(preset::game::safe_mode(&presets, "Jogo"), preset::game::SafeMode::Off);
+    let view = h.snapshot().proton.clone().unwrap();
+    assert!(!view.active && view.setting == preset::game::SafeMode::Off, "{view:?}");
+    h.set_safe_mode(preset::game::SafeMode::Auto);
+    assert_eq!(preset::game::safe_mode(&presets, "Jogo"), preset::game::SafeMode::Auto);
+    assert!(h.snapshot().proton.as_ref().is_some_and(|v| v.active));
+}

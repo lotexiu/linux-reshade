@@ -14,6 +14,7 @@
  · unusable: {}	 · não serve: {}
 'preset new' needs --game <id>	'preset new' precisa de --game <id>
 'preset use' needs --game <id>	'preset use' precisa de --game <id>
+'proton auto|on|off' needs --game <id>	'proton auto|on|off' precisa de --game <id>
 'use inherit' needs --layer <game>	'use inherit' precisa de --layer <jogo>
 '{}' takes no arguments	'{}' não aceita argumentos
 (could not open {})	(não consegui abrir {})
@@ -24,6 +25,7 @@
 (use the global preset)	(usar o preset global)
 , reversed	, invertida
 --bundle needs a directory	--bundle precisa de um diretório
+--file does not apply to 'proton'	--file não se aplica a 'proton'
 --file needs an .ini file	--file precisa de um arquivo .ini
 --game and --file only apply to 'preset', not to '{}'	--game e --file só valem em 'preset', não em '{}'
 --game needs the game id	--game precisa do id do jogo
@@ -32,6 +34,8 @@
 1D or 3D texture {} used as a target or semantic	textura {} 1D ou 3D usada como alvo ou semântica
 : turn the measurement on above	: ligue a medição acima
 : waiting for the next second	: aguardando o próximo segundo
+; a change is pending for the next opening	; há mudança pendente para a próxima abertura
+A change is pending and will apply on the next opening.	Há uma mudança pendente, que vale na próxima abertura.
 About	Sobre
 Add effect	Adicionar efeito
 Add folder…	Adicionar pasta…
@@ -47,6 +51,7 @@ As a fraction of the height.	Em fração da altura.
 As a fraction of the width.	Em fração da largura.
 Ask before deleting a preset	Perguntar antes de apagar um preset
 Automatic	Automático
+Automatic (detect Proton)	Automático (detectar o Proton)
 Automatic (the layer chooses)	Automática (a layer escolhe)
 Back	Voltar
 Back to the preset's effect list	Voltar à lista de efeitos do preset
@@ -68,6 +73,7 @@ Compiled effects and compatibility analyses are kept. Forced clearing is for tes
 Compiles the effects of open games and registers the shortcuts	Compila os efeitos dos jogos abertos e registra os atalhos
 Compiling {} effects…	Compilando {} efeitos…
 Compiling… {}/{}	Compilando… {}/{}
+Could not detect which Proton this game uses. If it is Proton Experimental, turn safe mode on here: there is a report of a GPU failure when changing definitions live in that Proton.	Não deu para detectar qual Proton este jogo usa. Se for o Proton Experimental, ligue o modo seguro aqui: há relato de falha de GPU ao trocar definições ao vivo nesse Proton.
 Could not install: {}	Não consegui instalar: {}
 Create	Criar
 CreateSession without session_handle	CreateSession sem session_handle
@@ -87,6 +93,10 @@ Depth in use: {}x{} {}, {}.	Profundidade em uso: {}x{} {}, {}.
 Depth multiplier	Multiplicador da profundidade
 Depth of the game not found yet: open a 3D scene and wait a moment.	Ainda não achei a profundidade do jogo: abra uma cena 3D e espere um instante.
 Depth…	Profundidade…
+Detected as Proton Experimental, but safe mode is off for this game (set by hand): definition changes apply live. There is a report of a GPU failure when changing definitions live in this Proton.	Detectado como Proton Experimental, mas o modo seguro está desligado para este jogo (na mão): as trocas de definições valem ao vivo. Há relato de falha de GPU ao trocar definições ao vivo nesse Proton.
+Detected as Proton Experimental. There is a report of a GPU failure when changing definitions live in this Proton; safe mode defers changes that would rebuild the effect chain until the next opening. For live tweaking, GE-Proton is the documented recommendation.	Detectado como Proton Experimental. Há relato de falha de GPU ao trocar definições ao vivo nesse Proton; o modo seguro adia as trocas que recriariam a cadeia de efeitos para a próxima abertura. Para ajustar ao vivo, a recomendação documentada é o GE-Proton.
+Detected as Proton Experimental: there is a report of a GPU failure when changing definitions live.	Detectado como Proton Experimental: há relato de falha de GPU ao trocar definições ao vivo.
+Detected as {}.	Detectado como {}.
 Distance (in game units) treated as the background when linearizing.	Distância (em unidades do jogo) tratada como o fundo ao linearizar.
 Don't ask again (you can turn this back on in the settings)	Não perguntar novamente (dá para voltar a perguntar nas configurações)
 Done.	Pronto.
@@ -187,6 +197,13 @@ Run earlier	Rodar antes
 Run later	Rodar depois
 SPIR-V with {} bytes	SPIR-V com {} bytes
 SPIR-V without the magic number	SPIR-V sem o magic number
+Safe mode	Modo seguro
+Safe mode automatic for {}: it follows the Proton detection.	Modo seguro automático para {}: segue a detecção de Proton.
+Safe mode is on for this game (set by hand): changes that would rebuild the effect chain are saved now and apply on the next opening.	O modo seguro está ligado para este jogo (na mão): trocas que recriariam a cadeia de efeitos são gravadas agora e valem na próxima abertura.
+Safe mode off for {}: pending changes apply now.	Modo seguro desligado para {}: mudanças pendentes valem agora.
+Safe mode on for {}: changes that would rebuild the effect chain will apply on the next opening.	Modo seguro ligado para {}: trocas que recriariam a cadeia de efeitos valem na próxima abertura.
+Safe mode: changing definitions is saved now and applies on the next opening of the game.	Modo seguro: trocar definições é gravado agora e vale na próxima abertura do jogo.
+Safe mode: do not rebuild the effect chain while this game is open; definition and preset changes apply on the next opening. Automatic turns it on when the game is detected as Proton Experimental.	Modo seguro: não recriar a cadeia de efeitos com este jogo aberto; trocas de definições e de preset valem na próxima abertura. O automático liga quando o jogo é detectado como Proton Experimental.
 Saved.	Salvo.
 Saved. The daemon applies it within 2 s.	Salvo. O daemon aplica em até 2 s.
 Saved. The daemon restarts by itself; close and reopen the panel so it also uses the new value.	Salvo. O daemon reinicia sozinho; feche e abra o painel para ele também usar o novo valor.
@@ -246,15 +263,20 @@ Vulkan layer: installed and up to date\n{}	Camada do Vulkan: instalada e atual\n
 Vulkan layer: not installed (or out of date)	Camada do Vulkan: não instalada (ou desatualizada)
 Where the compiled effects are kept; it can be deleted freely.	Onde os efeitos compilados ficam guardados; pode ser apagada à vontade.
 Where the global preset and each game's folder live.	Onde ficam o preset global e a pasta de cada jogo.
+Wine (not Proton)	Wine (não é Proton)
 Yes	Sim
 Your own definition, not in the known list	Definição sua, fora da lista conhecida
 \nchain of {} (pid {}):\n	\ncadeia de {} (pid {}):\n
 \ndepth of {} (pid {}):\n	\nprofundidade de {} (pid {}):\n
 \nno data folder chosen: what is in the repository clone applies.\nTo create the default one (~/.local/share/linux-reshade): lrctl config init\nTo choose another: lrctl config init <folder>\n	\nnenhuma pasta de dados escolhida: vale o que está no clone do repositório.\nPara criar a padrão (~/.local/share/linux-reshade): lrctl config init\nPara escolher outra: lrctl config init <pasta>\n
 \nperformance of {} (pid {}):\n	\ndesempenho de {} (pid {}):\n
+\nproton of {} (pid {}): detected as {}{}, {}\n	\nproton de {} (pid {}): detectado como {}{}, {}\n
 action handled by the daemon	ação tratada pelo daemon
 all games	todos os jogos
 already read	já foi lido
+another Proton	outro Proton
+automatic	automático
+automatic (follows the Proton detection)	automático (segue a detecção de Proton)
 automatic depth	profundidade automática
 available: {}	existem: {}
 backend failure: {}	falha no backend: {}
@@ -287,6 +309,7 @@ could not request the screenshot: {}	não consegui pedir a captura: {}
 could not restart the daemon: {}	não consegui reiniciar o daemon: {}
 could not run flatpak: {}	não consegui rodar o flatpak: {}
 could not save the depth choice: {}	não consegui gravar a escolha da profundidade: {}
+could not save the safe mode: {}	não consegui gravar o modo seguro: {}
 could not start the daemon	não consegui iniciar o daemon
 could not start the shortcuts: {}; retrying in {}s	não consegui iniciar os atalhos: {}; tentando de novo em {}s
 created and chosen for {}: {}	criado e escolhido para {}: {}
@@ -330,6 +353,7 @@ game open: global shortcuts on	jogo aberto: atalhos globais ligados
 games with the layer: {}	jogos com a layer: {}
 global setting: off	configuração global: desligada
 global setting: on (all apps)	configuração global: ligada (todos os apps)
+high confidence	confiança alta
 image files	Usa imagens de arquivo
 incompatible channel version	versão do canal incompatível
 incompatible channel version; delete the file	versão do canal incompatível; apague o arquivo
@@ -356,10 +380,15 @@ linux-reshade: previous preset of the game	linux-reshade: preset anterior do jog
 linux-reshade: reload the effects	linux-reshade: recarregar os efeitos
 linux-reshade: turn the effects on/off	linux-reshade: ligar/desligar efeitos
 linux-reshade: turn {} on/off ({})	linux-reshade: ligar/desligar {} ({})
+low confidence	confiança baixa
 lrctl: could not open {}: {}	lrctl: não consegui abrir {}: {}
+manual off	manual desligado
+manual on	manual ligado
+medium confidence	confiança média
 memory	memória
 mipmaps	Usa mipmaps
 missing header	cabeçalho ausente
+native (no Proton)	nativo (sem Proton)
 no CPU-visible memory	sem memória visível ao processador
 no SPIR-V for {}	sem SPIR-V de {}
 no compiler or presets folder	sem compilador ou pasta de presets
@@ -389,9 +418,11 @@ no step is supported ({})	nenhuma etapa é suportada ({})
 not UTF-8	não é UTF-8
 not supported: {}	não suportado: {}
 off	desligado
+off (manual)	desligado (manual)
 off here only (LINUX_RESHADE=0)	desligado só aqui (LINUX_RESHADE=0)
 on	ligado
 on (global)	ligado (global)
+on (manual)	ligado (manual)
 parameters back to the default values ({})	parâmetros de volta aos valores padrão ({})
 pass {}: samples the depth and this game does not offer it (or it has not been found yet)	passe {}: amostra a profundidade e este jogo não a oferece (ou ainda não foi achada)
 pass {}: samples the depth, but the image layout is unknown	passe {}: amostra a profundidade, mas o layout da imagem é desconhecido
@@ -407,6 +438,9 @@ ready	pronto
 reversed	invertida
 sRGB	Usa sRGB
 sRGB target format without a UNORM equivalent	alvo em formato sRGB sem equivalente UNORM
+safe mode for {}: {}	modo seguro de {}: {}
+safe mode: recompiled bundle for {} was not republished with the game open; it applies on the next opening	modo seguro: o bundle recompilado de {} não foi republicado com o jogo aberto; vale na próxima abertura
+safe mode: the change for {} was saved but not applied with the game open; it applies on the next opening	modo seguro: a mudança de {} foi gravada, mas não aplicada com o jogo aberto; vale na próxima abertura
 sampleable	amostrável
 sampler {}: sRGB read of a render target texture	sampler {}: leitura sRGB de uma textura de render target
 say which preset: --game <id> (the one that applies to the game) or --file <file.ini>	diga qual preset: --game <id> (o que vale para o jogo) ou --file <arquivo.ini>
@@ -478,6 +512,7 @@ uniform {}: non-finite value	uniform {}: valor não finito
 uniform {}: only scalars and vectors can be changed	uniform {}: só escalares e vetores podem ser alterados
 uniform {}: {} is not a 32-bit int	uniform {}: {} não é um int de 32 bits
 uniform {}: {} is not a 32-bit uint	uniform {}: {} não é um uint de 32 bits
+unknown	desconhecido
 unknown command: {}	comando desconhecido: {}
 unknown key: {}	tecla desconhecida: {}
 unknown modifier: {} (use Ctrl, Alt, Shift or Super)	modificador desconhecido: {} (use Ctrl, Alt, Shift ou Super)
@@ -491,6 +526,7 @@ usage: lrctl depth pick candidate <N> | pass <N> | auto  (--layer <game> optiona
 usage: lrctl depth policy [split|copy|snapshot|resignal=on|off|default ...]  (--layer <game> optional)	uso: lrctl depth policy [split|copy|snapshot|resignal=on|off|default ...]  (--layer <jogo> opcional)
 usage: lrctl get <name>	uso: lrctl get <nome>
 usage: lrctl preset show | enable|disable <technique> | move <technique> <position> | macros [File.fx] [NAME=VALUE,...] | set <File.fx> <parameter> <value...> | new <name> | use <name|none>  (with --game <id> or --file <file>)	uso: lrctl preset show | enable|disable <técnica> | move <técnica> <posição> | macros [Arquivo.fx] [NOME=VALOR,...] | set <Arquivo.fx> <parâmetro> <valor...> | new <nome> | use <nome|none>  (com --game <id> ou --file <arquivo>)
+usage: lrctl proton [--game <id>] [auto|on|off]	uso: lrctl proton [--game <id>] [auto|on|off]
 usage: lrctl set <name> <value...>	uso: lrctl set <nome> <valor...>
 usage: lrctl use <Name|bundle-directory> | lrctl use none | lrctl use inherit --layer <game>	uso: lrctl use <Nome|diretório-do-bundle> | lrctl use none | lrctl use inherit --layer <jogo>
 use --game or --file, not both	use --game ou --file, não os dois
@@ -505,6 +541,7 @@ watching the games with the layer (Ctrl+C to quit)	vigiando os jogos com a layer
 watching the games with the layer: compiling the effects chosen by name for each resolution	vigiando os jogos com a layer: compila os efeitos escolhidos por nome para cada resolução
 without SAMPLED	sem SAMPLED
 {1} folder(s), {2} .{3} file(s)	{1} pasta(s), {2} arquivo(s) .{3}
+{} is not open with the layer; safe mode setting: {}	{} não está aberto com a layer; interruptor de modo seguro: {}
 {}(none chosen)\n	{}(nenhuma escolhida)\n
 {}(none)\n	{}(nenhum)\n
 {} (JPEG {}); only RGB and grayscale	{} (JPEG {}); só RGB e tons de cinza
@@ -538,6 +575,7 @@ without SAMPLED	sem SAMPLED
 {}: compute pass in a version 1 bundle	{}: passe de compute num bundle da versão 1
 {}: compute pass without a dispatch size	{}: passe de compute sem tamanho de despacho
 {}: data size does not match	{}: tamanho dos dados não confere
+{}: detected as {}{}, {}; safe mode {} ({}){}; evidence: {}	{}: detectado como {}{}, {}; modo seguro {} ({}){}; evidência: {}
 {}: dispatch with a zero dimension	{}: despacho com uma dimensão zero
 {}: entry point {} does not exist	{}: entry point {} não existe
 {}: entry point {} is not a compute one	{}: entry point {} não é de compute

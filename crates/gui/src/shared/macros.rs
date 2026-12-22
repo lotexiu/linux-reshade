@@ -16,7 +16,9 @@ pub struct MacroEditor {
     list: gtk::Box,
     /// O texto que a lista mostra agora (a forma guardada no preset).
     text: RefCell<String>,
-    on_change: RefCell<Option<Rc<dyn Fn(String)>>>,
+        on_change: RefCell<Option<Rc<dyn Fn(String)>>>,
+    /// Aviso mostrado no topo da lista (ex.: modo seguro do Proton Experimental).
+    note: RefCell<Option<String>>,
     /// Verdadeiro enquanto a lista é refeita a partir do texto (para não tratar isso como ação da pessoa).
     building: Cell<bool>,
     generation: Cell<u64>,
@@ -43,9 +45,24 @@ impl MacroEditor {
         button.set_label(label);
         button.set_tooltip_text(Some(tooltip));
         button.set_popover(Some(&popover));
-        let editor = Rc::new(Self { button, list, text: RefCell::new(String::new()), on_change: RefCell::new(None), building: Cell::new(false), generation: Cell::new(0) });
+        let editor = Rc::new(Self { button, list, text: RefCell::new(String::new()), on_change: RefCell::new(None), note: RefCell::new(None), building: Cell::new(false), generation: Cell::new(0) });
         editor.rebuild();
         editor
+    }
+
+    /// O aviso do topo da lista (`None`: nenhum). Refaz a lista se mudou e ela não está aberta.
+    pub fn set_note(self: &Rc<Self>, note: Option<String>) {
+        if *self.note.borrow() == note {
+            return;
+        }
+        *self.note.borrow_mut() = note;
+        if !self.button.is_active() {
+            self.rebuild();
+        }
+    }
+
+    pub fn note(&self) -> Option<String> {
+        self.note.borrow().clone()
     }
 
     pub fn text(&self) -> String {
@@ -93,6 +110,15 @@ impl MacroEditor {
         self.building.set(true);
         while let Some(child) = self.list.first_child() {
             self.list.remove(&child);
+        }
+        if let Some(note) = self.note.borrow().clone() {
+            let label = gtk::Label::new(Some(&note));
+            label.set_halign(gtk::Align::Start);
+            label.set_xalign(0.0);
+            label.set_wrap(true);
+            label.add_css_class("warning");
+            label.add_css_class("caption");
+            self.list.append(&label);
         }
         let text = self.text.borrow().clone();
         let weak = Rc::downgrade(self);

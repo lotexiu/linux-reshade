@@ -99,6 +99,8 @@ pub struct HomeSnapshot {
     pub depth_clears: Vec<crate::DepthClear>,
     pub depth_passes: Vec<crate::DepthPass>,
     pub depth_pick: ipc::DepthPick,
+    /// Proton e modo seguro do jogo escolhido (`None`: preset global, sem jogo).
+    pub proton: Option<crate::ProtonView>,
     /// A última mensagem para o usuário; some na próxima ação.
     pub notice: Option<String>,
 }

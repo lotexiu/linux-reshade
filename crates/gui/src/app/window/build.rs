@@ -36,6 +36,18 @@ impl Ui {
         depth_note.add_css_class("caption");
         depth_note.set_visible(false);
         depth_note.set_hexpand(true);
+        // Modo seguro do Proton Experimental: interruptor por jogo + aviso não-bloqueante.
+        let safe_mode = gtk::DropDown::from_strings(&[tr("Automatic (detect Proton)"), tr("On"), tr("Off")]);
+        safe_mode.set_tooltip_text(Some(tr("Safe mode: do not rebuild the effect chain while this game is open; definition and preset changes apply on the next opening. Automatic turns it on when the game is detected as Proton Experimental.")));
+        let safe_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        safe_row.append(&caption(tr("Safe mode")));
+        safe_row.append(&safe_mode);
+        let proton_note = gtk::Label::new(None);
+        proton_note.set_halign(gtk::Align::Start);
+        proton_note.set_xalign(0.0);
+        proton_note.set_wrap(true);
+        proton_note.add_css_class("caption");
+        proton_note.set_visible(false);
         let preset_note = gtk::Label::new(None);
         preset_note.set_halign(gtk::Align::Start);
         preset_note.set_wrap(true);
@@ -117,6 +129,8 @@ impl Ui {
         page.append(&line(tr("Game"), &[game.upcast_ref(), flatpak_button.upcast_ref(), launch_button.upcast_ref()]));
         page.append(&line(tr("Preset"), &[preset.upcast_ref(), new_preset.upcast_ref(), delete_preset.upcast_ref()]));
         page.append(&preset_note);
+        page.append(&safe_row);
+        page.append(&proton_note);
         // Definições do pré-processador e profundidade na mesma linha, com a profundidade em uso à direita dos botões.
         macros.button.set_size_request(230, -1);
         let depth_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -233,6 +247,9 @@ impl Ui {
             preset,
             preset_names: RefCell::new(Vec::new()),
             preset_note,
+            safe_row,
+            safe_mode,
+            proton_note,
             depth_note: depth_note.clone(),
             depth_view: depth_view.clone(),
             depth_button: depth_button.clone(),
