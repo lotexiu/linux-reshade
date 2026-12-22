@@ -210,6 +210,17 @@ impl Home {
             Some(id) => self.snapshot.layers.iter().find(|l| l.status.game_id() == id).map(|l| l.status.techniques.clone()).unwrap_or_default(),
             None => Vec::new(),
         };
+        // O custo medido de cada etapa, na ordem da cadeia (só com a medição ligada).
+        let mut gpu_reported: Vec<(String, u32)> = match &self.game {
+            Some(id) => self
+                .snapshot
+                .layers
+                .iter()
+                .find(|l| l.status.game_id() == id)
+                .and_then(|l| l.status.perf.as_ref().map(|p| p.gpu_steps.clone()))
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
         for row in presets::rows(&preset) {
             let Some(file) = row.id.file.clone().or_else(|| Some(format!("{}.fx", row.id.name))) else { continue };
             let name = effect_name(&file).to_string();
@@ -240,8 +251,13 @@ impl Home {
             } else {
                 None
             };
+            let gpu_us = if row.enabled {
+                gpu_reported.iter().position(|(name, _)| *name == row.id.name).map(|i| gpu_reported.remove(i).1)
+            } else {
+                None
+            };
             let key = preset.technique_key(&row.id).and_then(|k| shortcuts::trigger::from_vk(k.code, k.ctrl, k.shift, k.alt)).unwrap_or_default();
-            self.snapshot.techniques.push(TechniqueView { id: row.id, label, file, enabled: row.enabled, controls, runtime, problem, key });
+            self.snapshot.techniques.push(TechniqueView { id: row.id, label, file, enabled: row.enabled, controls, runtime, gpu_us, problem, key });
         }
         // Agrupa por efeito: os parâmetros vêm da primeira técnica de cada arquivo.
         for t in &self.snapshot.techniques {

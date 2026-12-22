@@ -136,7 +136,12 @@ fn what_the_layer_did_with_each_technique_is_shown_for_the_open_game() {
         ipc::TechniqueStatus { name: "Sepia".into(), state: TechniqueState::Applied },
         ipc::TechniqueStatus { name: "CAS".into(), state: TechniqueState::Skipped("passe 0: escrita sRGB numa textura".into()) },
     ];
+    // Sem medição, nenhum custo; com medição, o custo casa por nome na ordem da cadeia.
+    layers[0].status.perf = Some(ipc::PerfStats { gpu_us: 470, gpu_depth_us: Some(30), gpu_steps: vec![("Sepia".into(), 420), ("CAS".into(), 20)], ..Default::default() });
     let (h, _) = home(e, layers);
+    let costs: Vec<_> = h.snapshot().techniques.iter().map(|t| (t.id.name.as_str(), t.gpu_us)).collect();
+    assert_eq!(costs, [("Sepia", Some(420)), ("CAS", Some(20)), ("Outra", None), ("Off", None)]);
+    assert_eq!(h.snapshot().groups[0].gpu_us(), Some(420));
     let rt: Vec<_> = h.snapshot().techniques.iter().map(|t| (t.id.name.as_str(), t.runtime.clone())).collect();
     assert_eq!(
         rt,

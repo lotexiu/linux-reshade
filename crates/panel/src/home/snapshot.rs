@@ -33,6 +33,9 @@ pub struct TechniqueView {
     /// O que a layer do jogo aberto fez com esta técnica (aplicada ou pulada e por quê); `None` se o jogo não está
     /// aberto com este preset, ou a técnica está desligada.
     pub runtime: Option<TechniqueState>,
+    /// Custo de GPU medido desta técnica no jogo aberto (microssegundos por quadro); `None` sem
+    /// medição ligada — e aí nada aparece na linha do efeito.
+    pub gpu_us: Option<u32>,
     /// Por que não dá para mostrar os parâmetros ou rodar (efeito não achado, ainda não compilado...).
     pub problem: Option<String>,
     /// O atalho que liga e desliga a técnica (formato XDG, `CTRL+F11`); vazio: sem atalho. Vem do `Key<técnica>` do preset.
@@ -59,6 +62,12 @@ impl EffectGroup {
     /// Alguma técnica do efeito está ligada.
     pub fn any_enabled(&self) -> bool {
         self.techniques.iter().any(|t| t.enabled)
+    }
+
+    /// Custo de GPU somado das técnicas do efeito, se alguma foi medida.
+    pub fn gpu_us(&self) -> Option<u32> {
+        let measured: Vec<u32> = self.techniques.iter().filter_map(|t| t.gpu_us).collect();
+        (!measured.is_empty()).then(|| measured.iter().sum())
     }
 
     pub fn all_enabled(&self) -> bool {
