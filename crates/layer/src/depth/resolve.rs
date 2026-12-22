@@ -205,19 +205,22 @@ pub(super) unsafe fn record(data: &DeviceData, cmd: vk::CommandBuffer, src: vk::
 
         let aspect = if postfx::effect::depth_has_stencil(src_format) { vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL } else { vk::ImageAspectFlags::DEPTH };
         let range = vk::ImageSubresourceRange { aspect_mask: aspect, level_count: 1, layer_count: 1, ..Default::default() };
-        let barrier = |old: vk::ImageLayout, new: vk::ImageLayout| {
+        let barrier = |old: vk::ImageLayout, new: vk::ImageLayout, src_access: vk::AccessFlags, dst_access: vk::AccessFlags| {
             vk::ImageMemoryBarrier::default()
                 .image(src)
                 .old_layout(old)
                 .new_layout(new)
-                .src_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
-                .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
+                .src_access_mask(src_access)
+                .dst_access_mask(dst_access)
                 .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                 .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                 .subresource_range(range)
         };
-        let all = vk::PipelineStageFlags::ALL_COMMANDS;
-        device.cmd_pipeline_barrier(cmd, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(src_layout, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL)]);
+        // Quem escreveu foi o jogo (ALL); quem lê é o fragmento do resolve. Na volta, o próximo uso
+        // do jogo é desconhecido (ALL).
+        let (all, fragment) = (vk::PipelineStageFlags::ALL_COMMANDS, vk::PipelineStageFlags::FRAGMENT_SHADER);
+        let memory = vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE;
+        device.cmd_pipeline_barrier(cmd, all, fragment, vk::DependencyFlags::empty(), &[], &[], &[barrier(src_layout, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL, memory, vk::AccessFlags::SHADER_READ)]);
         let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width, height } };
         device.cmd_begin_render_pass(cmd, &vk::RenderPassBeginInfo::default().render_pass(resolver.render_pass).framebuffer(target.framebuffer).render_area(area), vk::SubpassContents::INLINE);
         device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, resolver.pipeline);
@@ -226,7 +229,7 @@ pub(super) unsafe fn record(data: &DeviceData, cmd: vk::CommandBuffer, src: vk::
         device.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, resolver.pipeline_layout, 0, &[set], &[]);
         device.cmd_draw(cmd, 3, 1, 0, 0);
         device.cmd_end_render_pass(cmd);
-        device.cmd_pipeline_barrier(cmd, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL, src_layout)]);
+        device.cmd_pipeline_barrier(cmd, fragment, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL, src_layout, vk::AccessFlags::SHADER_READ, memory)]);
     }
     true
 }
