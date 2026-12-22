@@ -106,10 +106,20 @@ cmd_doctor() {
     printf '  arquitetura: %s \033[1;33m(layer e AppImage hoje são x86_64; jogo %s roda sem efeito)\033[0m\n' "$arch" "$arch"
     problems=$((problems + 1))
   fi
+  # Limite que não aparece como erro: não há layer de 32 bits/ARM64/musl, então jogo dessa
+  # arquitetura/libc roda sem efeito e sem mensagem (o loader não carrega layer de outra
+  # arquitetura). Dizer aqui é o aviso barato e seguro; detectar o jogo seria frágil.
+  printf '  limites:     layer só x86_64/glibc; jogo 32 bits, ARM64 ou musl roda sem efeito e sem erro\n'
   printf '  gpu:         %s\n' "$(lspci 2>/dev/null | grep -iE 'vga|3d' | sed 's/.*: //' | paste -sd';' || true)"
   # A glibc da máquina é o teto do que ela monta: AppImage/layer compilados aqui só abrem em
   # distro com glibc >= os símbolos deles (scripts/check-glibc.sh confere os artefatos).
-  printf '  glibc:       %s\n' "$(getconf GNU_LIBC_VERSION 2>/dev/null || ldd --version 2>/dev/null | head -n 1 || echo '?')"
+  local libc; libc="$(getconf GNU_LIBC_VERSION 2>/dev/null || true)"
+  if [ -n "$libc" ]; then
+    printf '  glibc:       %s\n' "$libc"
+  else
+    printf '  glibc:       \033[1;33mnão é glibc\033[0m (%s; binário/AppImage glibc não abre aqui, ex.: musl/Alpine)\n' "$(ldd --version 2>&1 | head -n 1 || echo '?')"
+    problems=$((problems + 1))
+  fi
   if pkg-config --exists gtk4 2>/dev/null; then
     local gtk_version; gtk_version="$(pkg-config --modversion gtk4)"
     if version_ge "$gtk_version" 4.10; then
@@ -166,7 +176,12 @@ cmd_doctor() {
   if [ -f "$MANIFEST" ]; then
     local lib; lib="$(sed -n 's/.*"library_path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$MANIFEST" | head -n 1)"
     if [ -n "$lib" ] && [ -f "$lib" ]; then
-      printf '  manifesto:   instalado, layer em %s (%s)\n' "$lib" "$(readelf -h "$lib" 2>/dev/null | sed -n 's/.*Machine:[[:space:]]*//p' || echo 'arquitetura ?')"
+      local elf_class; elf_class="$(readelf -h "$lib" 2>/dev/null | sed -n 's/.*Class:[[:space:]]*//p' || true)"
+      printf '  manifesto:   instalado, layer em %s (%s, %s)\n' "$lib" "$(readelf -h "$lib" 2>/dev/null | sed -n 's/.*Machine:[[:space:]]*//p' || echo 'arquitetura ?')" "${elf_class:-classe ?}"
+      if [ "$elf_class" != "ELF64" ]; then
+        printf '               \033[1;33ma layer instalada não é ELF64: jogo 64 bits não a carrega\033[0m\n'
+        problems=$((problems + 1))
+      fi
     else
       printf '  manifesto:   \033[1;31minstalado mas a layer sumiu\033[0m (%s; rode scripts/dev.sh install)\n' "${lib:-sem library_path}"
       problems=$((problems + 1))
