@@ -7,6 +7,7 @@ use ash::vk::{self, Handle};
 use std::ffi::{CStr, CString, c_char};
 use vk_layer::abi::*;
 use vk_layer::dispatch::dispatch_key;
+use vk_layer::guard::guarded;
 
 /// Apaga o tipo de um ponteiro de função para devolvê-lo como `PFN_vkVoidFunction`.
 pub fn erase<F: Copy>(f: F) -> vk::PFN_vkVoidFunction {
@@ -70,6 +71,9 @@ pub unsafe extern "system" fn vkNegotiateLoaderLayerInterfaceVersion(
 ) -> vk::Result {
     crate::crash::install();
     crate::log::log!("negociação com o loader");
+    if interface.is_null() {
+        return vk::Result::ERROR_INITIALIZATION_FAILED;
+    }
     let interface = unsafe { &mut *interface };
     if interface.s_type != NEGOTIATE_INTERFACE_STRUCT
         || interface.loader_layer_interface_version < LOADER_LAYER_INTERFACE_VERSION
@@ -142,6 +146,14 @@ pub unsafe extern "system" fn get_instance_proc_addr(
     instance: vk::Instance,
     name: *const c_char,
 ) -> vk::PFN_vkVoidFunction {
+    // Classe proc-addr: pânico vira "não tenho" (nulo), nunca aborta o loader/jogo.
+    guarded(|| unsafe { get_instance_proc_addr_inner(instance, name) }).unwrap_or(None)
+}
+
+unsafe fn get_instance_proc_addr_inner(
+    instance: vk::Instance,
+    name: *const c_char,
+) -> vk::PFN_vkVoidFunction {
     let name = name_of(name);
     if let Some(f) = intercept_instance(name) {
         return Some(f);
@@ -163,6 +175,13 @@ pub unsafe extern "system" fn get_instance_proc_addr(
 }
 
 pub unsafe extern "system" fn get_device_proc_addr(
+    device: vk::Device,
+    name: *const c_char,
+) -> vk::PFN_vkVoidFunction {
+    guarded(|| unsafe { get_device_proc_addr_inner(device, name) }).unwrap_or(None)
+}
+
+unsafe fn get_device_proc_addr_inner(
     device: vk::Device,
     name: *const c_char,
 ) -> vk::PFN_vkVoidFunction {
