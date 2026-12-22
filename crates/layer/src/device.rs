@@ -9,6 +9,36 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use vk_layer::chain;
 use vk_layer::dispatch::dispatch_key;
 
+/// Comandos de dispositivo que a layer intercepta e pode precisar repassar para um objeto que
+/// não registrou (ver `state::remember_next_function`).
+const FORWARDED_DEVICE_FUNCTIONS: &[&str] = &[
+    "vkDestroyDevice",
+    "vkGetDeviceQueue",
+    "vkGetDeviceQueue2",
+    "vkCreateSwapchainKHR",
+    "vkDestroySwapchainKHR",
+    "vkQueuePresentKHR",
+    "vkQueueSubmit",
+    "vkQueueSubmit2",
+    "vkCreateImage",
+    "vkDestroyImage",
+    "vkCreateImageView",
+    "vkDestroyImageView",
+    "vkCreateFramebuffer",
+    "vkDestroyFramebuffer",
+    "vkCreateRenderPass",
+    "vkCreateRenderPass2",
+    "vkDestroyRenderPass",
+    "vkCreateGraphicsPipelines",
+    "vkDestroyPipeline",
+    "vkCreateCommandPool",
+    "vkDestroyCommandPool",
+    "vkResetCommandPool",
+    "vkAllocateCommandBuffers",
+    "vkFreeCommandBuffers",
+    "vkResetCommandBuffer",
+];
+
 pub unsafe extern "system" fn create_device(
     physical_device: vk::PhysicalDevice,
     p_create_info: *const vk::DeviceCreateInfo<'_>,
@@ -18,6 +48,12 @@ pub unsafe extern "system" fn create_device(
     unsafe {
         // O PhysicalDevice compartilha a chave de dispatch do Instance.
         let Some(instance) = INSTANCES.get(dispatch_key(physical_device.as_raw())) else {
+            // Instance que esta layer não registrou: repassa a criação ao próximo elo, sem
+            // efeito neste dispositivo, em vez de fazer o jogo falhar ao abrir.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCreateDevice>("vkCreateDevice") {
+                log!("vkCreateDevice de instance não registrado: repassando ao próximo elo, sem efeito");
+                return next(physical_device, p_create_info, p_allocator, p_device);
+            }
             return vk::Result::ERROR_INITIALIZATION_FAILED;
         };
         let Some(link) = chain::device_link(p_create_info) else {
@@ -36,9 +72,28 @@ pub unsafe extern "system" fn create_device(
         let supported = instance.instance.get_physical_device_features(physical_device);
         let mut patched = *p_create_info;
         let mut features = vk::PhysicalDeviceFeatures::default();
-        if let Some(f2) = features2_in_chain(p_create_info) {
-            // O jogo usa `VkPhysicalDeviceFeatures2`: acrescenta na própria struct dele (memória dele, válida e gravável).
-            enable_extra_features(&mut (*f2).features, &supported);
+        // A cadeia copiada vive até a chamada ao próximo elo terminar.
+        let mut chain_copy = None;
+        if features2_in_chain(p_create_info).is_some() {
+            // O jogo usa `VkPhysicalDeviceFeatures2`: copia a cadeia inteira e liga as features
+            // extras na cópia. Escrever na struct dele seria escrever através de ponteiro
+            // `const` (pode ser memória somente-leitura) e a alteração persistiria numa nova
+            // tentativa depois de uma falha.
+            match chain::copy_chain((*p_create_info).p_next) {
+                Ok(mut copy) => {
+                    if let Some(f2) = copy.find_mut(vk::StructureType::PHYSICAL_DEVICE_FEATURES_2) {
+                        enable_extra_features(&mut (*(f2 as *mut vk::PhysicalDeviceFeatures2<'_>)).features, &supported);
+                    }
+                    patched.p_next = copy.head();
+                    chain_copy = Some(copy);
+                }
+                Err(s_type) => {
+                    // Struct de tamanho desconhecido na cadeia: não dá para copiar sem perder
+                    // structs do jogo. Degrada sem as features extras (algum efeito pode ser
+                    // recusado com motivo) em vez de escrever na memória dele.
+                    log!("vkCreateDevice: cadeia com struct desconhecida (sType {}); features extras dos efeitos não ligadas neste dispositivo", s_type.as_raw());
+                }
+            }
         } else {
             if !(*p_create_info).p_enabled_features.is_null() {
                 features = *(*p_create_info).p_enabled_features;
@@ -49,8 +104,15 @@ pub unsafe extern "system" fn create_device(
 
         // `vkCreateDevice` do próximo elo, carregado junto com o Instance.
         let result = (instance.instance.fp_v1_0().create_device)(physical_device, &patched, p_allocator, p_device);
+        drop(chain_copy);
         if result != vk::Result::SUCCESS {
+            // Restaura o elo para uma nova tentativa com o mesmo create-info não pular esta layer.
+            (*link).u.p_layer_info = layer_info;
             return result;
+        }
+        // Anota as funções do próximo elo para repassar chamadas de objetos não registrados.
+        for name in FORWARDED_DEVICE_FUNCTIONS {
+            crate::state::remember_next_function(name, next_gdpa(*p_device, std::ffi::CString::new(*name).unwrap().as_ptr()));
         }
 
         let handle = *p_device;
@@ -99,6 +161,9 @@ pub unsafe extern "system" fn create_device(
 
 pub unsafe extern "system" fn destroy_device(device: vk::Device, p_allocator: *const vk::AllocationCallbacks<'_>) {
     unsafe {
+        if device == vk::Device::null() {
+            return;
+        }
         if let Some(data) = DEVICES.remove(dispatch_key(device.as_raw())) {
             crate::state::DEVICES_GENERATION.fetch_add(1, Ordering::AcqRel);
             log!("vkDestroyDevice (presents={})", data.presents.load(Ordering::Relaxed));
@@ -115,6 +180,9 @@ pub unsafe extern "system" fn destroy_device(device: vk::Device, p_allocator: *c
             drop(data.pipeline_cache.lock().unwrap().take());
             postfx::pipeline_cache::release(&data.device);
             (data.device.fp_v1_0().destroy_device)(device, p_allocator);
+        } else if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkDestroyDevice>("vkDestroyDevice") {
+            log!("vkDestroyDevice de dispositivo não registrado: repassando ao próximo elo");
+            next(device, p_allocator);
         }
     }
 }
@@ -127,7 +195,12 @@ pub unsafe extern "system" fn get_device_queue(
     p_queue: *mut vk::Queue,
 ) {
     unsafe {
-        let Some(data) = DEVICES.get(dispatch_key(device.as_raw())) else { return };
+        let Some(data) = DEVICES.get(dispatch_key(device.as_raw())) else {
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkGetDeviceQueue>("vkGetDeviceQueue") {
+                next(device, queue_family_index, queue_index, p_queue);
+            }
+            return;
+        };
         (data.device.fp_v1_0().get_device_queue)(device, queue_family_index, queue_index, p_queue);
         data.queues.lock().unwrap().insert((*p_queue).as_raw(), queue_family_index);
     }
@@ -139,7 +212,12 @@ pub unsafe extern "system" fn get_device_queue2(
     p_queue: *mut vk::Queue,
 ) {
     unsafe {
-        let Some(data) = DEVICES.get(dispatch_key(device.as_raw())) else { return };
+        let Some(data) = DEVICES.get(dispatch_key(device.as_raw())) else {
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkGetDeviceQueue2>("vkGetDeviceQueue2") {
+                next(device, p_queue_info, p_queue);
+            }
+            return;
+        };
         (data.device.fp_v1_1().get_device_queue2)(device, p_queue_info, p_queue);
         if *p_queue != vk::Queue::null() {
             data.queues.lock().unwrap().insert((*p_queue).as_raw(), (*p_queue_info).queue_family_index);

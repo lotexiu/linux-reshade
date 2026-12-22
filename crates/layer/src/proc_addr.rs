@@ -15,7 +15,22 @@ pub fn erase<F: Copy>(f: F) -> vk::PFN_vkVoidFunction {
     Some(unsafe { std::mem::transmute_copy::<F, unsafe extern "system" fn()>(&f) })
 }
 
+/// A função do próximo elo para repassar uma chamada de objeto não registrado (ver
+/// `state::remember_next_function`), já no tipo do comando. `None` se o elo é desconhecido ou
+/// ambíguo: aí não repassar é mais seguro que chamar a layer errada.
+///
+/// # Safety
+/// `T` é o tipo de ponteiro de função do comando `name`.
+pub unsafe fn forward<T: Copy>(name: &str) -> Option<T> {
+    assert_eq!(size_of::<T>(), size_of::<usize>());
+    let function = crate::state::next_function(name)?;
+    Some(unsafe { std::mem::transmute_copy::<usize, T>(&function) })
+}
+
 fn name_of<'a>(p: *const c_char) -> &'a [u8] {
+    if p.is_null() {
+        return b"";
+    }
     // SAFETY: o loader sempre passa um nome terminado em NUL.
     unsafe { CStr::from_ptr(p) }.to_bytes()
 }

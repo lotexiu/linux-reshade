@@ -25,14 +25,20 @@ pub unsafe extern "system" fn create_instance(
         let Some(next_create) = std::mem::transmute::<vk::PFN_vkVoidFunction, Option<vk::PFN_vkCreateInstance>>(
             next_gipa(vk::Instance::null(), c"vkCreateInstance".as_ptr()),
         ) else {
+            // Restaura o elo: se o jogo tentar de novo com o mesmo create-info, a cadeia tem de
+            // estar como o loader a entregou, senão esta layer é pulada em silêncio.
+            (*link).u.p_layer_info = layer_info;
             return vk::Result::ERROR_INITIALIZATION_FAILED;
         };
         log!("vkCreateInstance: chamando o próximo elo");
         let result = next_create(p_create_info, p_allocator, p_instance);
         log!("vkCreateInstance: o próximo elo devolveu {}", result.as_raw());
         if result != vk::Result::SUCCESS {
+            (*link).u.p_layer_info = layer_info;
             return result;
         }
+        crate::state::remember_next_function("vkDestroyInstance", next_gipa(*p_instance, c"vkDestroyInstance".as_ptr()));
+        crate::state::remember_next_function("vkCreateDevice", next_gipa(*p_instance, c"vkCreateDevice".as_ptr()));
 
         std::sync::LazyLock::force(&crate::effect::START); // marca o início para o `timer`
         let handle = *p_instance;
@@ -59,10 +65,18 @@ pub unsafe extern "system" fn destroy_instance(
     p_allocator: *const vk::AllocationCallbacks<'_>,
 ) {
     unsafe {
+        if instance == vk::Instance::null() {
+            return; // destruir nulo é no-op permitido; não há chave de dispatch para ler
+        }
         if let Some(data) = INSTANCES.remove(dispatch_key(instance.as_raw())) {
             log!("vkDestroyInstance");
             crate::status::instance_destroyed();
             (data.instance.fp_v1_0().destroy_instance)(instance, p_allocator);
+        } else if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkDestroyInstance>("vkDestroyInstance") {
+            // Instance válido que esta layer não registrou: repassa ao próximo elo em vez de
+            // deixar o objeto vivo para sempre.
+            log!("vkDestroyInstance de instance não registrado: repassando ao próximo elo");
+            next(instance, p_allocator);
         }
     }
 }
