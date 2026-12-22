@@ -63,10 +63,15 @@ pub struct Compiler {
 }
 
 /// Valores das macros `BUFFER_*` com que o efeito foi compilado.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Target {
     pub width: u32,
     pub height: u32,
+    /// Espaço de cor com que o efeito foi compilado (`BUFFER_COLOR_SPACE`): hoje só `"srgb"`, que é
+    /// o que o fx2spv grava. Ausente em bundles antigos; outro valor é recusado na validação em
+    /// vez de ignorado (aplicar a outro espaço daria cor errada em silêncio).
+    #[serde(default)]
+    pub color_space: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

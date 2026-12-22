@@ -16,7 +16,7 @@ pub(super) fn runtime_for(step: &ResolvedStep) -> StepRuntime {
 /// Cria só os efeitos que faltam (ver [`Partial`]) numa thread: os de `reuse` já existem na cadeia aposentada.
 pub(super) fn build_partial(a: BuildArgs, reuse: Vec<Option<usize>>, mut shared: postfx::shared::Shared) -> Result<Output, Failure> {
     for (n, step) in a.steps.iter().enumerate() {
-        let t = step.bundle.manifest.target;
+        let t = &step.bundle.manifest.target;
         if (t.width, t.height) != (a.extent.width, a.extent.height) {
             return Err(Failure { why: format!("step {n}: the bundle was compiled for {}x{} and the swapchain is {}x{}", t.width, t.height, a.extent.width, a.extent.height), shared: Some(shared) });
         }
@@ -105,7 +105,7 @@ pub(super) fn assemble_partial(old: Option<Built>, partial: Partial, steps: &[Re
 /// Cria a cadeia (sem usar nenhuma fila: a inicialização das texturas termina depois, na thread do present).
 pub(super) fn build_chain(a: BuildArgs) -> Result<Built, String> {
     for (n, step) in a.steps.iter().enumerate() {
-        let t = step.bundle.manifest.target;
+        let t = &step.bundle.manifest.target;
         if (t.width, t.height) != (a.extent.width, a.extent.height) {
             return Err(format!("step {n}: the bundle was compiled for {}x{} and the swapchain is {}x{}", t.width, t.height, a.extent.width, a.extent.height));
         }

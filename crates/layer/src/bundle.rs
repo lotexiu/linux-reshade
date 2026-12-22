@@ -169,7 +169,7 @@ fn load(state: &mut State, dir: PathBuf) -> Loaded {
     }
     match Bundle::load(&dir) {
         Ok(bundle) => {
-            let t = bundle.manifest.target;
+            let t = &bundle.manifest.target;
             log!("bundle carregado: {} ({}x{}, {} técnica(s))", dir.display(), t.width, t.height, bundle.manifest.techniques.len());
             let bundle = Arc::new(bundle);
             state.cache.insert(dir, bundle.clone());
