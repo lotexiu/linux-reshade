@@ -26,7 +26,15 @@ pub fn busy_guard_in(dir: &std::path::Path) -> BusyGuard {
         return BusyGuard { path: None };
     }
     let path = dir.join(format!("busy-{}-{}", std::process::id(), COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    BusyGuard { path: fs::write(&path, b"").ok().map(|()| path) }
+    // create_new + O_NOFOLLOW: nome ocupado/plantado não vira escrita no alvo.
+    let created = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(&path)
+        .is_ok();
+    BusyGuard { path: created.then_some(path) }
 }
 
 pub fn busy_guard() -> BusyGuard {
@@ -37,7 +45,11 @@ pub fn busy_guard() -> BusyGuard {
 pub fn busy_now_in(dir: &std::path::Path) -> bool {
     let Ok(entries) = fs::read_dir(dir) else { return false };
     entries.flatten().any(|e| {
-        e.file_name().to_string_lossy().starts_with("busy-") && e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < BUSY_MAX_AGE)
+        // symlink_metadata: link plantado para arquivo novo não finge "processando".
+        e.file_name().to_string_lossy().starts_with("busy-")
+            && e.path().symlink_metadata().is_ok_and(|m| {
+                m.is_file() && m.uid() == rustix::process::getuid().as_raw() && m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < BUSY_MAX_AGE)
+            })
     })
 }
 
@@ -55,7 +67,7 @@ fn overlay_file(dir: &std::path::Path, game: &str) -> Option<PathBuf> {
 pub fn set_overlay_in(dir: &std::path::Path, game: &str, effect: &str, uniform: &str) -> io::Result<()> {
     let Some(file) = overlay_file(dir, game) else { return Ok(()) };
     ensure_private_dir(dir)?;
-    fs::write(file, format!("{effect}\n{uniform}\n"))
+    write_private_file(&file, format!("{effect}\n{uniform}\n").as_bytes())
 }
 
 pub fn set_overlay(game: &str, effect: &str, uniform: &str) -> io::Result<()> {
@@ -65,11 +77,11 @@ pub fn set_overlay(game: &str, effect: &str, uniform: &str) -> io::Result<()> {
 /// `(efeito, uniform)` editado nos últimos `max_age`; `None` se faz mais tempo (ou nunca).
 pub fn overlay_in(dir: &std::path::Path, game: &str, max_age: std::time::Duration) -> Option<(String, String)> {
     let file = overlay_file(dir, game)?;
-    let age = fs::metadata(&file).and_then(|m| m.modified()).ok()?.elapsed().unwrap_or_default();
+    let age = fs::symlink_metadata(&file).and_then(|m| m.modified()).ok()?.elapsed().unwrap_or_default();
     if age > max_age {
         return None;
     }
-    let text = fs::read_to_string(file).ok()?;
+    let text = read_control_file(&file, 4096)?;
     let mut lines = text.lines();
     Some((lines.next()?.to_string(), lines.next()?.to_string()))
 }
@@ -83,7 +95,7 @@ pub fn overlay(game: &str, max_age: std::time::Duration) -> Option<(String, Stri
 const STATS_FILE: &str = "stats-on";
 
 pub fn stats_on_in(dir: &std::path::Path) -> bool {
-    dir.join(STATS_FILE).exists()
+    private_file_exists(&dir.join(STATS_FILE))
 }
 
 pub fn stats_on() -> bool {
@@ -94,7 +106,7 @@ pub fn set_stats_on_in(dir: &std::path::Path, on: bool) -> io::Result<()> {
     match (on, stats_on_in(dir)) {
         (true, false) => {
             ensure_private_dir(dir)?;
-            fs::write(dir.join(STATS_FILE), b"")
+            write_private_file(&dir.join(STATS_FILE), b"")
         }
         (false, true) => fs::remove_file(dir.join(STATS_FILE)),
         _ => Ok(()),

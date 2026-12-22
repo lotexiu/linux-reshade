@@ -4,10 +4,13 @@
 
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 const REQUEST_FILE: &str = "screenshot-request";
 const MAGIC: &[u8; 4] = b"LRSH";
+/// Teto de pixels de uma captura crua (256 MiB: cobre 8K com folga).
+const MAX_RAW_PIXELS: u64 = 256 << 20;
 
 /// Um pedido de captura: o número cresce a cada pedido (a layer age quando vê um número novo) e diz se vale guardar também o
 /// quadro sem efeitos.
@@ -21,7 +24,7 @@ pub struct ShotRequest {
 pub fn request_screenshot_in(dir: &Path, also_without_effects: bool) -> io::Result<u64> {
     crate::ensure_private_dir(dir)?;
     let number = read_request_in(dir).map_or(1, |r| r.number + 1);
-    fs::write(dir.join(REQUEST_FILE), format!("{number}\n{}\n", u8::from(also_without_effects)))?;
+    crate::write_private_file(&dir.join(REQUEST_FILE), format!("{number}\n{}\n", u8::from(also_without_effects)).as_bytes())?;
     Ok(number)
 }
 
@@ -30,7 +33,7 @@ pub fn request_screenshot(also_without_effects: bool) -> io::Result<u64> {
 }
 
 pub fn read_request_in(dir: &Path) -> Option<ShotRequest> {
-    let text = fs::read_to_string(dir.join(REQUEST_FILE)).ok()?;
+    let text = crate::read_control_file(&dir.join(REQUEST_FILE), 256)?;
     let mut lines = text.lines();
     let number = lines.next()?.trim().parse().ok()?;
     let also_without_effects = lines.next().is_some_and(|l| l.trim() == "1");
@@ -113,13 +116,28 @@ pub struct RawShot {
 
 /// Grava a captura crua (primeiro num arquivo temporário, depois renomeado: o daemon só vê arquivos inteiros).
 pub fn write_raw_in(dir: &Path, shot: &RawShot, unique: u128) -> io::Result<PathBuf> {
+    if shot.game.is_empty() || shot.game.contains(['/', '\\', '\0']) || shot.game == "." || shot.game == ".." {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, shot.game.clone()));
+    }
     let shots = shots_dir_in(dir);
     crate::ensure_private_dir(dir)?;
-    fs::create_dir_all(&shots)?;
+    crate::ensure_private_dir(&shots)?;
     let kind = if shot.kind == Kind::WithEffects { "com" } else { "sem" };
     let name = format!("{}__{unique}__{kind}", shot.game);
-    let tmp = shots.join(format!("{name}.tmp"));
-    let mut file = fs::File::create(&tmp)?;
+    // Tmp com create_new + O_NOFOLLOW: symlink plantado no nome previsível não recebe os pixels.
+    let (tmp, mut file) = (0..8)
+        .find_map(|n| {
+            let tmp = shots.join(if n == 0 { format!("{name}.tmp") } else { format!("{name}.{n}.tmp") });
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+                .open(&tmp)
+                .ok()?;
+            Some((tmp, file))
+        })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, name.clone()))?;
     file.write_all(MAGIC)?;
     file.write_all(&shot.width.to_le_bytes())?;
     file.write_all(&shot.height.to_le_bytes())?;
@@ -142,21 +160,37 @@ pub fn read_raw(path: &Path) -> Option<RawShot> {
     };
     let _unique = parts.next()?;
     let game = parts.next()?.to_string();
-    let bytes = fs::read(path).ok()?;
-    if bytes.len() < 16 || &bytes[..4] != MAGIC {
+    // Cabeçalho primeiro, dimensões conferidas e leitura limitada ao tamanho que elas declaram:
+    // arquivo enorme ou symlink para fonte infinita não entra inteiro na memória.
+    use std::io::Read;
+    let mut file = crate::open_private_read(path).ok()?;
+    let mut header = [0u8; 16];
+    file.read_exact(&mut header).ok()?;
+    if &header[..4] != MAGIC {
         return None;
     }
-    let width = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
-    let height = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
-    let order = Order::from_code(bytes[12]);
-    let pixels = bytes[16..].to_vec();
-    (pixels.len() as u64 == u64::from(width) * u64::from(height) * 4).then_some(RawShot { game, kind, width, height, order, pixels })
+    let width = u32::from_le_bytes(header[4..8].try_into().ok()?);
+    let height = u32::from_le_bytes(header[8..12].try_into().ok()?);
+    let order = Order::from_code(header[12]);
+    let expected = u64::from(width) * u64::from(height) * 4;
+    if width == 0 || height == 0 || expected > MAX_RAW_PIXELS {
+        return None;
+    }
+    let mut pixels = Vec::new();
+    file.take(expected + 1).read_to_end(&mut pixels).ok()?;
+    (pixels.len() as u64 == expected).then_some(RawShot { game, kind, width, height, order, pixels })
 }
 
 /// As capturas cruas esperando conversão (as mais antigas primeiro).
 pub fn pending_raw_in(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = fs::read_dir(shots_dir_in(dir)).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "raw")).collect();
-    files.sort();
+    let mut files: Vec<PathBuf> = fs::read_dir(shots_dir_in(dir))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "raw") && p.symlink_metadata().is_ok_and(|m| m.is_file()))
+        .collect();
+    files.sort_by_key(|p| (p.symlink_metadata().and_then(|m| m.modified()).ok(), p.clone()));
     files
 }
 
@@ -177,6 +211,40 @@ mod tests {
         assert_eq!(request_screenshot_in(&d, true).unwrap(), 1);
         assert_eq!(request_screenshot_in(&d, false).unwrap(), 2);
         assert_eq!(read_request_in(&d), Some(ShotRequest { number: 2, also_without_effects: false }));
+    }
+
+    #[test]
+    fn a_symlinked_request_and_tmp_do_not_touch_the_target() {
+        let d = dir("symlink");
+        fs::create_dir_all(shots_dir_in(&d)).unwrap();
+        let victim = d.join("victim");
+        fs::write(&victim, [7u8; 17]).unwrap();
+        std::os::unix::fs::symlink(&victim, d.join(REQUEST_FILE)).unwrap();
+        assert!(request_screenshot_in(&d, false).is_err());
+        assert_eq!(read_request_in(&d), None);
+        let shot = RawShot { game: "Jogo".into(), kind: Kind::WithEffects, width: 1, height: 1, order: Order::Rgba, pixels: vec![1, 2, 3, 4] };
+        std::os::unix::fs::symlink(&victim, shots_dir_in(&d).join("Jogo__42__com.tmp")).unwrap();
+        let done = write_raw_in(&d, &shot, 42).unwrap();
+        assert_eq!(read_raw(&done), Some(shot), "tmp alternativo funciona");
+        assert_eq!(fs::read(&victim).unwrap(), [7u8; 17], "a vítima não recebeu pixels nem pedido");
+    }
+
+    #[test]
+    fn absurd_raw_dimensions_are_refused_from_the_header() {
+        let d = dir("absurd");
+        fs::create_dir_all(shots_dir_in(&d)).unwrap();
+        let path = shots_dir_in(&d).join("Jogo__1__com.raw");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&100_000u32.to_le_bytes());
+        bytes.extend_from_slice(&100_000u32.to_le_bytes());
+        bytes.extend_from_slice(&[0, 0, 0, 0]);
+        fs::write(&path, &bytes).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        assert_eq!(read_raw(&path), None);
+        // Nome de jogo com diretório não sai da pasta de capturas.
+        let shot = RawShot { game: "../fora".into(), kind: Kind::WithEffects, width: 1, height: 1, order: Order::Rgba, pixels: vec![0; 4] };
+        assert!(write_raw_in(&d, &shot, 1).is_err());
     }
 
     #[test]

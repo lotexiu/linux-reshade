@@ -239,3 +239,36 @@ fn a_non_regular_state_file_is_refused_without_blocking() {
     // impede o open de bloquear antes dela).
     assert!(Reader::open_at(std::path::Path::new("/dev/null")).is_err());
 }
+
+#[test]
+fn marker_symlinks_do_not_truncate_the_target_and_control_reads_are_bounded() {
+    let dir = std::env::temp_dir().join(format!("lr-markers-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let victim = dir.join("victim");
+    fs::write(&victim, [7u8; 17]).unwrap();
+    std::os::unix::fs::symlink(&victim, dir.join("overlay-Jogo")).unwrap();
+    assert!(set_overlay_in(&dir, "Jogo", "Efeito", "uniform").is_err());
+    std::os::unix::fs::symlink(&victim, dir.join("depth-pick-layer-1")).unwrap();
+    assert!(set_depth_pick_in(&dir, "layer-1", DepthPick::Candidate(1)).is_err());
+    assert_eq!(depth_pick_in(&dir, "layer-1"), DepthPick::Auto, "symlink não é lido");
+    assert_eq!(fs::read(&victim).unwrap(), [7u8; 17], "a vítima não foi truncada");
+
+    // Arquivo de controle enorme (ou infinito) não entra na leitura dentro do jogo.
+    fs::remove_file(dir.join("depth-pick-layer-1")).unwrap();
+    fs::write(dir.join("depth-pick-layer-1"), format!("candidate=1\n{}", "x".repeat(100_000))).unwrap();
+    fs::set_permissions(dir.join("depth-pick-layer-1"), fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(depth_pick_in(&dir, "layer-1"), DepthPick::Auto, "acima do limite: ignorado");
+    assert_eq!(read_control_file(std::path::Path::new("/dev/zero"), 1024), None, "fonte infinita recusada sem travar");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn depth_policy_values_cannot_inject_other_keys() {
+    let dir = std::env::temp_dir().join(format!("lr-policy-inject-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    assert!(set_depth_policy_in(&dir, "layer-1", "split", Some("on\ncopy=off")).is_err());
+    assert!(set_depth_policy_in(&dir, "layer-1", "split", Some("talvez")).is_err());
+    assert!(depth_policy_in(&dir, "layer-1").is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
