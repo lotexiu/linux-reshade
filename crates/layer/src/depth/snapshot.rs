@@ -151,45 +151,56 @@ pub(super) unsafe fn record_copy(data: &DeviceData, cmd: vk::CommandBuffer, src:
     let all = aspect(format);
     let depth_only = vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::DEPTH, mip_level: 0, base_array_layer: 0, layer_count: 1 };
     let range = vk::ImageSubresourceRange { aspect_mask: all, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1 };
-    let barrier = |image: vk::Image, old: vk::ImageLayout, new: vk::ImageLayout| {
+    let barrier = |image: vk::Image, old: vk::ImageLayout, new: vk::ImageLayout, src_access: vk::AccessFlags, dst_access: vk::AccessFlags| {
         vk::ImageMemoryBarrier::default()
             .image(image)
             .old_layout(old)
             .new_layout(new)
-            .src_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
-            .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
+            .src_access_mask(src_access)
+            .dst_access_mask(dst_access)
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .subresource_range(range)
     };
     let f = data.device.fp_v1_0();
     unsafe {
-        let all_stages = vk::PipelineStageFlags::ALL_COMMANDS;
+        // Quem escreveu a fonte foi o jogo (ALL) e quem lê/escreve aqui é a transferência; na volta,
+        // a transferência entrega para o próximo uso desconhecido do jogo e para a leitura dos efeitos.
+        let (all, transfer) = (vk::PipelineStageFlags::ALL_COMMANDS, vk::PipelineStageFlags::TRANSFER);
+        let memory = vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE;
         (f.cmd_pipeline_barrier)(
             cmd,
-            all_stages,
-            all_stages,
+            all,
+            transfer,
             vk::DependencyFlags::empty(),
             0,
             std::ptr::null(),
             0,
             std::ptr::null(),
             2,
-            [barrier(src, src_layout, vk::ImageLayout::TRANSFER_SRC_OPTIMAL), barrier(dst, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL)].as_ptr(),
+            [
+                barrier(src, src_layout, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, memory, vk::AccessFlags::TRANSFER_READ),
+                barrier(dst, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::AccessFlags::empty(), vk::AccessFlags::TRANSFER_WRITE),
+            ]
+            .as_ptr(),
         );
         let region = vk::ImageCopy { src_subresource: depth_only, src_offset: vk::Offset3D::default(), dst_subresource: depth_only, dst_offset: vk::Offset3D::default(), extent: vk::Extent3D { width, height, depth: 1 } };
         (f.cmd_copy_image)(cmd, src, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, dst, vk::ImageLayout::TRANSFER_DST_OPTIMAL, 1, &region);
         (f.cmd_pipeline_barrier)(
             cmd,
-            all_stages,
-            all_stages,
+            transfer,
+            all,
             vk::DependencyFlags::empty(),
             0,
             std::ptr::null(),
             0,
             std::ptr::null(),
             2,
-            [barrier(src, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, src_layout), barrier(dst, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL)].as_ptr(),
+            [
+                barrier(src, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, src_layout, vk::AccessFlags::TRANSFER_READ, memory),
+                barrier(dst, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL, vk::AccessFlags::TRANSFER_WRITE, memory),
+            ]
+            .as_ptr(),
         );
     }
 }
