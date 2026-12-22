@@ -11,7 +11,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::os::fd::AsRawFd;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use vk_layer::guard::MutexRecover as _;
 
@@ -75,12 +75,57 @@ fn sink() -> &'static Option<Mutex<Sink>> {
     })
 }
 
+/// Linhas descartadas porque outra thread estava escrevendo: o log é diagnóstico, nunca pode
+/// travar um present esperando o mutex (a escrita em si é curta, mas a rotação abre arquivo).
+static DROPPED: AtomicU64 = AtomicU64::new(0);
+
+fn try_write(sink: &Mutex<Sink>, line: &str) {
+    // Sem cascata de poison: um pânico formatando uma linha não cala o log pelo resto da sessão.
+    let mut sink = match sink.try_lock() {
+        Ok(sink) => sink,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            DROPPED.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+    };
+    let dropped = DROPPED.swap(0, Ordering::Relaxed);
+    if dropped > 0 {
+        sink.write_line(&format!("[linux_reshade pid={} {}] log: {dropped} linha(s) descartada(s) com o mutex ocupado\n", std::process::id(), ipc::clock()));
+    }
+    sink.write_line(line);
+}
+
 pub fn write(args: fmt::Arguments<'_>) {
     if let Some(sink) = sink() {
-        // Sem cascata de poison: um pânico formatando uma linha não cala o log pelo resto da sessão.
-        let mut sink = sink.lock_recover();
-        sink.write_line(&format!("[linux_reshade pid={} {}] {args}\n", std::process::id(), ipc::clock()));
+        // Formata fora do mutex: dentro dele só a escrita curta.
+        let line = format!("[linux_reshade pid={} {}] {args}\n", std::process::id(), ipc::clock());
+        try_write(sink, &line);
     }
+}
+
+/// Cabeçalho de sessão, uma vez por processo: o que um relatório de bug precisa saber antes da
+/// primeira linha de evento (versão/commit da layer, executável, ambiente gráfico e de
+/// Proton/Steam quando presente). GPU/driver entram no `vkCreateDevice`, onde são detectáveis
+/// sem custo; aqui nada é consultado na GPU.
+fn session_header() -> String {
+    let exe = std::env::current_exe().map_or_else(|_| "?".into(), |p| p.display().to_string());
+    let commit = option_env!("LINUX_RESHADE_BUILD_COMMIT").unwrap_or("sem commit de build");
+    let mut env: Vec<String> = ["DISPLAY", "WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "SteamAppId", "SteamGameId", "STEAM_COMPAT_DATA_PATH", "PROTON_VERSION", "WINEPREFIX", "DXVK_HUD"]
+        .iter()
+        .filter_map(|name| std::env::var_os(name).map(|v| format!("{name}={}", v.to_string_lossy())))
+        .collect();
+    let mut own: Vec<String> = std::env::vars_os()
+        .filter(|(name, _)| name.to_string_lossy().starts_with("LINUX_RESHADE_"))
+        .map(|(name, value)| format!("{}={}", name.to_string_lossy(), value.to_string_lossy()))
+        .collect();
+    own.sort();
+    env.extend(own);
+    format!(
+        "sessão: layer {} ({commit}); executável {exe}; ambiente [{}]",
+        env!("CARGO_PKG_VERSION"),
+        if env.is_empty() { "sem variáveis relevantes".into() } else { env.join(" ") }
+    )
 }
 
 /// O fd do arquivo de log, guardado à parte para o caminho de falha (ver `crash`): escrever nele
@@ -95,6 +140,8 @@ static CRASH_FD: AtomicI32 = AtomicI32::new(-1);
 pub fn prime_crash_fd() {
     if let Some(file) = sink() {
         CRASH_FD.store(file.lock_recover().file.as_raw_fd(), Ordering::Relaxed);
+        static HEADER: std::sync::Once = std::sync::Once::new();
+        HEADER.call_once(|| write(format_args!("{}", session_header())));
     }
 }
 
@@ -208,6 +255,28 @@ mod tests {
         drop(file);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "SINAL 11\nsegunda linha\n");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_busy_log_mutex_drops_the_line_instead_of_blocking() {
+        let path = dir("try-lock").join("layer.log");
+        let sink = Mutex::new(Sink::open(path.clone(), 1 << 20).unwrap());
+        let held = sink.lock().unwrap();
+        try_write(&sink, "descartada\n");
+        drop(held);
+        try_write(&sink, "escrita\n");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.lines().any(|l| l == "descartada"), "linha com mutex ocupado é descartada, não espera: {text}");
+        assert!(text.contains("1 linha(s) descartada(s)"), "o descarte é contado na próxima escrita: {text}");
+        assert!(text.contains("escrita"));
+    }
+
+    #[test]
+    fn the_session_header_names_the_layer_and_the_executable() {
+        let header = session_header();
+        assert!(header.starts_with("sessão: layer "), "{header}");
+        assert!(header.contains("executável "), "{header}");
+        assert!(header.contains("ambiente ["), "{header}");
     }
 
     #[test]
