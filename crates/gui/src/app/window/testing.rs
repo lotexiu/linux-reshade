@@ -243,7 +243,8 @@ impl Ui {
         check(self.macros.text().is_empty(), "o editor não limpou depois de apagar as definições");
 
         // 3d. o interruptor de modo seguro: o widget segue o modelo, ciclar grava e volta ao que estava
-        if let Some(view) = self.home.borrow().snapshot().proton.clone() {
+        let proton_view = self.home.borrow().snapshot().proton.clone();
+        if let Some(view) = proton_view {
             let expected = match view.setting {
                 preset::game::SafeMode::Auto => 0,
                 preset::game::SafeMode::On => 1,
