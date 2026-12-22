@@ -84,14 +84,15 @@ pub(super) unsafe fn ensure(data: &DeviceData, format: vk::Format, width: u32, h
                 // Uma cadeia aposentada ainda tem view da foto: ela vaza em vez de ser destruída
                 // daqui a alguns quadros debaixo da view.
                 crate::effect::note_leak(&format!("foto de profundidade {:#x} ainda referenciada por cadeia aposentada", old.image.as_raw()));
+                // `Snapshot` não tem `Drop` (são handles): esquecer é só não destruir os objetos
+                // Vulkan dela, que é exatamente o vazamento deliberado acima.
+                #[allow(clippy::forget_non_drop)]
                 std::mem::forget(old);
             } else {
                 data.depth.retired.lock_recover().push((old, RETIRED_FRAMES));
             }
         }
-        let Some(snapshot) = (unsafe { create(data, format, width, height, msaa) }) else {
-            return None;
-        };
+        let snapshot = unsafe { create(data, format, width, height, msaa) }?;
         let image = snapshot.image;
         let mut slot = data.depth.snapshot.lock_recover();
         if slot.is_none() {

@@ -203,46 +203,6 @@ pub mod cache {
         }
     }
 
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use std::os::unix::fs::MetadataExt;
-
-        fn dir(name: &str) -> PathBuf {
-            let d = std::env::temp_dir().join(format!("lr-pipeline-cache-{}-{name}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&d);
-            std::fs::create_dir_all(&d).unwrap();
-            d
-        }
-
-        #[test]
-        fn oversized_or_non_regular_cache_is_ignored() {
-            let d = dir("big");
-            let path = d.join("cache.bin");
-            let file = std::fs::File::create(&path).unwrap();
-            file.set_len(MAX_CACHE_BYTES + 1).unwrap();
-            drop(file);
-            assert!(read_limited(&path).is_empty(), "acima do teto: cache vazio, sem ler tudo");
-            let link = d.join("link.bin");
-            std::os::unix::fs::symlink("/dev/zero", &link).unwrap();
-            assert!(read_limited(&link).is_empty(), "symlink para fonte infinita não é seguido");
-        }
-
-        #[test]
-        fn write_replaces_a_planted_symlink_without_touching_the_target() {
-            let d = dir("write");
-            let victim = d.join("victim");
-            std::fs::write(&victim, [7u8; 17]).unwrap();
-            let path = d.join("cache.bin");
-            std::os::unix::fs::symlink(&victim, &path).unwrap();
-            write(&path, b"cache-novo");
-            assert_eq!(std::fs::read(&victim).unwrap(), [7u8; 17], "a vítima não foi escrita");
-            assert_eq!(read_limited(&path), b"cache-novo");
-            assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
-            write(&path, b"outro");
-            assert_eq!(read_limited(&path), b"outro", "regravar por cima funciona");
-        }
-    }
 
     /// Grava os dados do cache no arquivo, se há caminho e algo mudou. Não cria cache nenhum:
     /// salvar um dispositivo que nunca criou pipeline não pode inventar um `VkPipelineCache`
@@ -295,6 +255,47 @@ pub mod cache {
             unsafe { save_and_destroy(device, entry) };
         }
     }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::os::unix::fs::MetadataExt;
+
+        fn dir(name: &str) -> PathBuf {
+            let d = std::env::temp_dir().join(format!("lr-pipeline-cache-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        }
+
+        #[test]
+        fn oversized_or_non_regular_cache_is_ignored() {
+            let d = dir("big");
+            let path = d.join("cache.bin");
+            let file = std::fs::File::create(&path).unwrap();
+            file.set_len(MAX_CACHE_BYTES + 1).unwrap();
+            drop(file);
+            assert!(read_limited(&path).is_empty(), "acima do teto: cache vazio, sem ler tudo");
+            let link = d.join("link.bin");
+            std::os::unix::fs::symlink("/dev/zero", &link).unwrap();
+            assert!(read_limited(&link).is_empty(), "symlink para fonte infinita não é seguido");
+        }
+
+        #[test]
+        fn write_replaces_a_planted_symlink_without_touching_the_target() {
+            let d = dir("write");
+            let victim = d.join("victim");
+            std::fs::write(&victim, [7u8; 17]).unwrap();
+            let path = d.join("cache.bin");
+            std::os::unix::fs::symlink(&victim, &path).unwrap();
+            write(&path, b"cache-novo");
+            assert_eq!(std::fs::read(&victim).unwrap(), [7u8; 17], "a vítima não foi escrita");
+            assert_eq!(read_limited(&path), b"cache-novo");
+            assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+            write(&path, b"outro");
+            assert_eq!(read_limited(&path), b"outro", "regravar por cima funciona");
+        }
+    }
+
 }
 /// Para onde um passe escreve.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
