@@ -69,22 +69,24 @@ fn intercept_instance(name: &[u8]) -> vk::PFN_vkVoidFunction {
 pub unsafe extern "system" fn vkNegotiateLoaderLayerInterfaceVersion(
     interface: *mut NegotiateLayerInterface,
 ) -> vk::Result {
-    crate::crash::install();
-    crate::log::log!("negociação com o loader");
-    if interface.is_null() {
-        return vk::Result::ERROR_INITIALIZATION_FAILED;
-    }
-    let interface = unsafe { &mut *interface };
-    if interface.s_type != NEGOTIATE_INTERFACE_STRUCT
-        || interface.loader_layer_interface_version < LOADER_LAYER_INTERFACE_VERSION
-    {
-        return vk::Result::ERROR_INITIALIZATION_FAILED;
-    }
-    interface.loader_layer_interface_version = LOADER_LAYER_INTERFACE_VERSION;
-    interface.pfn_get_instance_proc_addr = Some(get_instance_proc_addr);
-    interface.pfn_get_device_proc_addr = Some(get_device_proc_addr);
-    interface.pfn_get_physical_device_proc_addr = None;
-    vk::Result::SUCCESS
+    guarded(|| {
+        crate::crash::install();
+        crate::log::log!("negociação com o loader");
+        if interface.is_null() {
+            return vk::Result::ERROR_INITIALIZATION_FAILED;
+        }
+        let interface = unsafe { &mut *interface };
+        if interface.s_type != NEGOTIATE_INTERFACE_STRUCT
+            || interface.loader_layer_interface_version < LOADER_LAYER_INTERFACE_VERSION
+        {
+            return vk::Result::ERROR_INITIALIZATION_FAILED;
+        }
+        interface.loader_layer_interface_version = LOADER_LAYER_INTERFACE_VERSION;
+        interface.pfn_get_instance_proc_addr = Some(get_instance_proc_addr);
+        interface.pfn_get_device_proc_addr = Some(get_device_proc_addr);
+        interface.pfn_get_physical_device_proc_addr = None;
+        vk::Result::SUCCESS
+    }).unwrap_or(vk::Result::ERROR_INITIALIZATION_FAILED)
 }
 
 /// Também exportada pelo nome, porque alguns loaders a procuram na biblioteca.
