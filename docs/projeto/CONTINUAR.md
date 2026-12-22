@@ -63,8 +63,9 @@ mensagens.
 ## Próximo passo
 
 A fila viva é o `ROADMAP.md` da raiz. Em resumo (2026-12-22): decisão de nome/licença/versão do dono
-(destrava release), CI de distros e AppImage de conteúdo fixo, mitigação/bisseção do Xid no Proton
-Experimental ao trocar definições ao vivo (GE-Proton não trava; causa desconhecida), decisão de depth por
+(destrava release), CI de distros e AppImage de conteúdo fixo, reteste/bisseção do Xid relatado no Proton
+Experimental ao trocar definições ao vivo (mitigação feita: detecção + aviso + modo seguro;
+GE-Proton não travava; causa desconhecida, pode nem ocorrer mais), decisão de depth por
 evidência com abstenção, performance medida antes de otimizar (ping-pong é o candidato grande) e
 doctor/importar preset guiado. OpenGL (via Zink) e plugins fora do processo só com demanda medida.
 

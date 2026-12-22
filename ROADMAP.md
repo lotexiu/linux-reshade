@@ -21,7 +21,7 @@ Ordem combinada em 08/11/2026:
 - Lembrar a profundidade escolhida por jogo por assinatura (hoje a escolha manual vale por sessão/marcador); combinar imagem + ponto de captura.
 - Lista de passes sem corte (campo estruturado no status em vez do texto de 700 caracteres).
 - `lrctl doctor` completo e "Exportar diagnóstico" (distribuição, driver, Vulkan, layer, spirv-opt, portal, Xid recentes, log da layer).
-- Aviso no painel para o Proton Experimental (troca de definições ao vivo pode derrubar a GPU) e detecção de Xid.
+- ~~Aviso no painel para o Proton Experimental~~ **feito**: detecção por `/proc` com confiança declarada, aviso não-bloqueante, modo seguro por jogo (automático no Experimental detectado, manual manda) adiando troca que recriaria a cadeia para a próxima abertura, e `lrctl proton`. Causa do Xid relatado continua desconhecida: reteste (registrando build do Experimental e commit da layer) e bisseção pendentes. Detecção de Xid nova continua fora.
 - Presets prontos por faixa (Leve, Médio, Pesado); importar/exportar presets do ReShade.
 
 ## Preservar FPS (ideias, da que mais ajuda à que menos)

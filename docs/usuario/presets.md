@@ -66,7 +66,40 @@ PreprocessorDefinitions=
 - Técnica desconhecida no preset: aviso e o preset segue (como no ReShade), sem falhar.
 
 `game.ini` (nosso, o ReShade não tem equivalente porque cada jogo tem seu `ReShade.ini`):
-`preset=Noturno.ini`, atalhos de preset, macros do jogo, e, se preciso, o id que o identifica.
+`preset=Noturno.ini`, a escolha de profundidade (`depth=pass:2`) e o interruptor de modo
+seguro (`safe_mode=on|off`; sem a chave, automático).
+
+## Proton Experimental e o modo seguro
+
+Há relato (novembro de 2026) de falha de GPU (Xid 69) segundos depois de trocar
+definições/macros ao vivo num jogo no Proton Experimental — a troca recria a cadeia de
+efeitos. No GE-Proton não acontecia. A causa é desconhecida e a direção não está provada:
+pode ter sido uma mudança do próprio linux-reshade ou uma atualização do Experimental
+(que se atualiza sozinho ao abrir o jogo, então nunca é uma versão fixa), e pode nem
+ocorrer mais. O reteste registrando a build exata e o commit da layer, e a bisseção,
+estão pendentes. Para ajustar ao vivo, a recomendação documentada é GE-Proton.
+
+Enquanto isso, existe uma mitigação — hipótese, não correção provada:
+
+- A layer detecta em qual Proton o próprio processo está (lendo `/proc/self`: ambiente,
+  cmdline e bibliotecas carregadas) e publica a classificação com confiança e evidência;
+  o painel mostra "detectado como ..." no cabeçalho do jogo e `lrctl proton` lista todos
+  os jogos abertos. Sem sinal suficiente, o resultado é "desconhecido", nunca um chute:
+  cópia renomeada da ferramenta, por exemplo, não é reconhecida.
+- Detectado como Proton Experimental (confiança média para cima), o **modo seguro** liga
+  sozinho para aquele jogo: troca de definição/macro, técnica ligada/desligada, ordem,
+  troca de preset, bundle recompilado e perder o preset — tudo o que recriaria a cadeia —
+  é gravado no preset, marcado como pendente no painel, e só vale na próxima abertura do
+  jogo. Ajuste que não recria a cadeia (só valores de uniform, mesma lista de etapas)
+  continua valendo ao vivo. Com uma troca estrutural pendente, edições seguintes no mesmo
+  preset (inclusive uniforms) esperam junto, porque o plano é atômico.
+- O interruptor manual por jogo manda sobre a detecção, nos dois sentidos: no painel
+  (Automático/Ligado/Desligado) ou `lrctl proton on|off|auto --game <id>`. É a saída
+  quando a detecção não sabe ou erra. Desligar com pendente aplica na hora.
+- Fora do modo seguro: ligar/desligar os efeitos, `lrctl use` (troca explícita de efeito
+  único), escolha de profundidade, resize do jogo e a primeira publicação de cada
+  abertura. O modo seguro não promete resolver a falha relatada; ele só evita o gesto
+  que a precedia, até o reteste dizer se ela ainda existe.
 
 ## Identificar o jogo
 

@@ -109,11 +109,17 @@ Uso do dia a dia: `lrctl on|off|toggle|status`, `lrctl layers` (jogos com a laye
 - **Atalho global depende do portal** XDG GlobalShortcuts (GNOME/KDE recentes). Sem ele
   (wlroots/Sway, COSMIC, X11), o daemon espaça as tentativas (5 s até 300 s) e o resto
   funciona: ligue pelo painel, `lrctl toggle` ou um bind do compositor.
-- **Proton Experimental:** trocar definições/macros ao vivo (o que recria a cadeia) já
-  derrubou a GPU (Xid 69) nesse Proton; no GE-Proton não acontece e a causa segue em
-  investigação. Para ajustar ao vivo, prefira GE-Proton; no Experimental, troque com o
-  jogo fechado. (Estado registrado pelo autor em novembro de 2026; pode ter mudado —
-  ver `docs/arquitetura/depth.md`.)
+- **Proton Experimental:** há relato de falha de GPU (Xid 69) segundos depois de trocar
+  definições/macros ao vivo (o que recria a cadeia) nesse Proton; no GE-Proton não
+  acontecia. A causa é desconhecida e a direção não está provada — pode ter sido uma
+  mudança do próprio linux-reshade ou uma atualização do Experimental (que se atualiza
+  sozinho ao abrir o jogo), e pode nem ocorrer mais; o reteste com registro de build e
+  commit está pendente. Como mitigação (hipótese, não correção), o painel detecta o
+  Proton do jogo aberto e, detectado como Experimental, o **modo seguro** adia trocas que
+  recriariam a cadeia para a próxima abertura (ajuste só de uniform continua ao vivo);
+  dá para ligar/desligar na mão por jogo, no painel ou com `lrctl proton`. Para ajustar
+  ao vivo, a recomendação documentada continua sendo GE-Proton. (Relato de novembro de
+  2026; ver `docs/arquitetura/depth.md` e `docs/usuario/presets.md`.)
 - **Anti-cheat:** nenhuma garantia. A layer roda dentro do processo do jogo, não lê input
   e o depth é opt-in, mas isso não é uma whitelist. Leia
   [`docs/usuario/anti-cheat.md`](docs/usuario/anti-cheat.md) e, na dúvida, só offline.
@@ -205,5 +211,5 @@ VKD3D-Proton (D3D12) traduzem D3D para Vulkan, uma layer Vulkan vê jogos Vulkan
 
 - Nome definitivo do projeto, licença do código próprio e versão da primeira release
   (o `reshadefx` que o `fx2spv` usa é BSD-3; os efeitos de terceiros têm licenças próprias).
-- Causa do Xid no Proton Experimental ao trocar definições ao vivo (acima).
+- Causa do Xid relatado no Proton Experimental ao trocar definições ao vivo (acima): reteste e bisseção pendentes; o modo seguro é mitigação por hipótese, não correção provada.
 - Driver além do NVIDIA do autor (Mesa/AMD/Intel) em jogo real: não verificado.
