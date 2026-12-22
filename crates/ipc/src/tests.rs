@@ -56,6 +56,36 @@ fn the_signature_and_the_full_choice_record_round_trip_and_migrate_the_old_candi
 }
 
 #[test]
+fn the_depth_diagnostic_is_json_and_human_and_survives_the_file() {
+    use super::*;
+    let dir = std::env::temp_dir().join(format!("lr-diag-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let sig = DepthSignature { width: 1920, height: 1080, format: 129, samples: 1, usage: 32, mip_levels: 1, array_layers: 1, occurrence: 1 };
+    let diagnostic = DepthDiagnostic {
+        game: "Jogo \"x\"".into(),
+        frame: 42,
+        capture: "clear:2".into(),
+        since_frame: 10,
+        state: "automatic".into(),
+        margin_draws: 7,
+        snapshot_age: Some(1),
+        pre_transform: 1,
+        submits: 100,
+        candidates: vec![DepthStatus { width: 1920, height: 1080, format: 129, signature: Some(sig), chosen: true, ..Default::default() }],
+        clears: vec![DepthClearStatus { draws_before: 40, splittable: true, kind: "attachments".into(), depth: true, counted: true, ..Default::default() }],
+        passes: vec![DepthPassStatus { draws: 40, load: "clear".into(), store: "store".into(), ..Default::default() }],
+        transfers: vec!["blit flip_y=true".into()],
+    };
+    let json = diagnostic.to_json();
+    assert!(json.contains("\"version\":1") && json.contains("sig1:1920x1080:f129:s1:u32:m1:l1#1") && json.contains("\"snapshot_age\":1"), "{json}");
+    assert!(diagnostic.to_human().contains("margin_draws=7"));
+    write_depth_diagnostic_in(&dir, "layer-1", &diagnostic).unwrap();
+    assert_eq!(read_depth_diagnostic_in(&dir, "layer-1").as_deref(), Some(json.as_str()));
+    assert_eq!(read_depth_diagnostic_in(&dir, "../x"), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_depth_request_file_carries_signature_and_capture_together() {
     use super::*;
     let dir = std::env::temp_dir().join(format!("lr-request-{}", std::process::id()));

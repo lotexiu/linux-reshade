@@ -441,3 +441,183 @@ pub fn set_depth_policy(layer_id: &str, key: &str, value: Option<&str>) -> io::R
 pub fn depth_pick(layer_id: &str) -> DepthPick {
     depth_pick_in(&state_dir(), layer_id)
 }
+
+/// O diagnóstico de depth completo e versionado, para copiar e mandar junto de um relato: a layer
+/// o escreve em `depth-diag-<id da layer>.json` (arquivo separado porque o status tem teto de
+/// 8192 bytes) e o `lrctl depth diag` / botão do painel o leem. Sem arquivo (layer antiga), o
+/// diagnóstico é montado do status estruturado, com o que ele tiver.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DepthDiagnostic {
+    pub game: String,
+    pub frame: u64,
+    pub capture: String,
+    pub since_frame: u64,
+    pub state: String,
+    pub margin_draws: i64,
+    pub snapshot_age: Option<u32>,
+    pub pre_transform: u32,
+    pub submits: u64,
+    pub candidates: Vec<crate::DepthStatus>,
+    pub clears: Vec<crate::DepthClearStatus>,
+    pub passes: Vec<crate::DepthPassStatus>,
+    /// Transferências do quadro como linhas já formatadas (`blit src->dst offset... flip_y tela`).
+    pub transfers: Vec<String>,
+}
+
+fn json_escape(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+impl DepthDiagnostic {
+    pub fn to_json(&self) -> String {
+        let mut out = format!(
+            "{{\"version\":1,\"game\":\"{}\",\"frame\":{},\"capture\":\"{}\",\"since_frame\":{},\"state\":\"{}\",\"margin_draws\":{},\"snapshot_age\":{},\"pre_transform\":{},\"submits\":{},\"candidates\":[",
+            json_escape(&self.game),
+            self.frame,
+            json_escape(&self.capture),
+            self.since_frame,
+            json_escape(&self.state),
+            self.margin_draws,
+            self.snapshot_age.map_or_else(|| "null".to_string(), |v| v.to_string()),
+            self.pre_transform,
+            self.submits,
+        );
+        for (i, c) in self.candidates.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"signature\":{},\"width\":{},\"height\":{},\"format\":{},\"samples\":{},\"draws\":{},\"vertices\":{},\"passes\":{},\"load\":\"{}\",\"store\":\"{}\",\"reversed\":{},\"chosen\":{},\"automatic\":{},\"unusable\":{},\"sampled\":{},\"layout\":{},\"greater\":{},\"less\":{},\"first_clear_milli\":{},\"area\":[{},{}],\"area_offset\":[{},{}],\"viewport_milli\":[{},{},{},{}],\"viewport_source\":\"{}\",\"viewport_changes\":{},\"colors\":\"{}\",\"clears\":{},\"scene_clears\":{},\"partial_clears\":{},\"stencil_only_clears\":{}}}",
+                c.signature.map_or_else(|| "null".to_string(), |s| format!("\"{}\"", s.text())),
+                c.width, c.height, c.format, c.samples, c.draws, c.vertices, c.passes,
+                json_escape(&c.load), json_escape(&c.store),
+                c.reversed.map_or_else(|| "null".to_string(), |v| v.to_string()),
+                c.chosen, c.automatic,
+                c.unusable.as_ref().map_or_else(|| "null".to_string(), |u| format!("\"{}\"", json_escape(u))),
+                c.sampled, c.layout, c.greater, c.less,
+                c.first_clear_milli.map_or_else(|| "null".to_string(), |v| v.to_string()),
+                c.area.0, c.area.1, c.area_offset.0, c.area_offset.1,
+                c.viewport_milli[0], c.viewport_milli[1], c.viewport_milli[2], c.viewport_milli[3],
+                json_escape(&c.viewport_source), c.viewport_changes, json_escape(&c.colors),
+                c.clears, c.scene_clears, c.partial_clears, c.stencil_only_clears,
+            ));
+        }
+        out.push_str("],\"clears\":[");
+        for (i, c) in self.clears.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"draws_before\":{},\"splittable\":{},\"kind\":\"{}\",\"depth\":{},\"stencil\":{},\"partial\":{},\"counted\":{}}}",
+                c.draws_before, c.splittable, json_escape(&c.kind), c.depth, c.stencil, c.partial, c.counted
+            ));
+        }
+        out.push_str("],\"passes\":[");
+        for (i, p) in self.passes.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"draws\":{},\"indirect\":{},\"load\":\"{}\",\"store\":\"{}\",\"area\":[{},{}],\"area_offset\":[{},{}]}}",
+                p.draws, p.indirect, json_escape(&p.load), json_escape(&p.store), p.area.0, p.area.1, p.area_offset.0, p.area_offset.1
+            ));
+        }
+        out.push_str("],\"transfers\":[");
+        for (i, t) in self.transfers.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!("\"{}\"", json_escape(t)));
+        }
+        out.push_str("]}\n");
+        out
+    }
+
+    /// A versão legível do mesmo diagnóstico (para colar num relato).
+    pub fn to_human(&self) -> String {
+        let mut out = format!(
+            "depth diagnostic v1: game={} frame={} capture={} since_frame={} state={} margin_draws={} snapshot_age={} pre_transform={} submits={}\n",
+            self.game,
+            self.frame,
+            self.capture,
+            self.since_frame,
+            self.state,
+            self.margin_draws,
+            self.snapshot_age.map_or_else(|| "none".to_string(), |v| v.to_string()),
+            self.pre_transform,
+            self.submits,
+        );
+        for (i, c) in self.candidates.iter().enumerate() {
+            out.push_str(&format!(
+                "candidate {}: {} {}x{} format={} samples={} draws={} vertices={} passes={} {}->{} reversed={:?} chosen={} automatic={} sampled={} layout={} greater={} less={} first_clear_milli={:?} area={}x{}+{},{} viewport_milli={:?}/{}x{} colors={} clears={}/{}/{}/{} unusable={:?}\n",
+                i + 1,
+                c.signature.map_or_else(|| "-".to_string(), |s| s.text()),
+                c.width, c.height, c.format, c.samples, c.draws, c.vertices, c.passes, c.load, c.store, c.reversed,
+                c.chosen, c.automatic, c.sampled, c.layout, c.greater, c.less, c.first_clear_milli,
+                c.area.0, c.area.1, c.area_offset.0, c.area_offset.1, c.viewport_milli, c.viewport_source, c.viewport_changes,
+                c.colors, c.clears, c.scene_clears, c.partial_clears, c.stencil_only_clears, c.unusable,
+            ));
+        }
+        for (i, c) in self.clears.iter().enumerate() {
+            out.push_str(&format!("clear {}: {} draws_before={} splittable={} depth={} stencil={} partial={} counted={}\n", i + 1, c.kind, c.draws_before, c.splittable, c.depth, c.stencil, c.partial, c.counted));
+        }
+        for (i, p) in self.passes.iter().enumerate() {
+            out.push_str(&format!("pass {}: draws={} indirect={} {}->{} area={}x{}+{},{}\n", i + 1, p.draws, p.indirect, p.load, p.store, p.area.0, p.area.1, p.area_offset.0, p.area_offset.1));
+        }
+        for t in &self.transfers {
+            out.push_str(&format!("transfer: {t}\n"));
+        }
+        out
+    }
+
+    /// Monta do status estruturado (layer sem arquivo de diagnóstico).
+    pub fn from_status(game: &str, status: &crate::LayerStatus) -> Self {
+        let diag = status.depth_diag.clone().unwrap_or_default();
+        Self {
+            game: game.to_string(),
+            frame: diag.frame,
+            capture: diag.capture,
+            since_frame: diag.since_frame,
+            state: diag.state,
+            margin_draws: diag.margin_draws,
+            snapshot_age: diag.snapshot_age,
+            pre_transform: diag.pre_transform,
+            submits: diag.submits,
+            candidates: status.depth.clone(),
+            clears: status.depth_clears.clone(),
+            passes: status.depth_pass_list.clone(),
+            transfers: Vec::new(),
+        }
+    }
+}
+
+fn depth_diag_file(dir: &std::path::Path, layer_id: &str) -> Option<PathBuf> {
+    (!layer_id.is_empty() && !layer_id.contains(['/', '\\', '\0'])).then(|| dir.join(format!("depth-diag-{layer_id}.json")))
+}
+
+/// A layer grava o diagnóstico completo (JSON) ao lado do status.
+pub fn write_depth_diagnostic_in(dir: &std::path::Path, layer_id: &str, diagnostic: &DepthDiagnostic) -> io::Result<()> {
+    let Some(path) = depth_diag_file(dir, layer_id) else { return Ok(()) };
+    ensure_private_dir(dir)?;
+    write_private_file(&path, diagnostic.to_json().as_bytes())
+}
+
+/// O JSON do diagnóstico que a layer gravou, se houver.
+pub fn read_depth_diagnostic_in(dir: &std::path::Path, layer_id: &str) -> Option<String> {
+    let path = depth_diag_file(dir, layer_id)?;
+    read_control_file(&path, 256 * 1024).filter(|t| t.starts_with('{'))
+}
+
+pub fn read_depth_diagnostic(layer_id: &str) -> Option<String> {
+    read_depth_diagnostic_in(&state_dir(), layer_id)
+}

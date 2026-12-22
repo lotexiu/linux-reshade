@@ -17,6 +17,12 @@ struct State {
     techniques: Vec<TechniqueStatus>,
     depth: Vec<ipc::DepthStatus>,
     depth_passes: String,
+    depth_diag: Option<ipc::DepthDiag>,
+    depth_clears: Vec<ipc::DepthClearStatus>,
+    depth_pass_list: Vec<ipc::DepthPassStatus>,
+    /// O último diagnóstico gravado em arquivo e o quadro dele (grava no máximo a cada 30 quadros).
+    diag_written: String,
+    diag_frame: u64,
     writer: Option<StatusWriter>,
     /// O desempenho medido (só com a medição ligada).
     perf: Option<ipc::PerfStats>,
@@ -24,7 +30,7 @@ struct State {
     writer_failed: bool,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { app: String::new(), swapchains: Vec::new(), techniques: Vec::new(), depth: Vec::new(), depth_passes: String::new(), perf: None, writer: None, writer_failed: false });
+static STATE: Mutex<State> = Mutex::new(State { app: String::new(), swapchains: Vec::new(), techniques: Vec::new(), depth: Vec::new(), depth_passes: String::new(), depth_diag: None, depth_clears: Vec::new(), depth_pass_list: Vec::new(), diag_written: String::new(), diag_frame: 0, perf: None, writer: None, writer_failed: false });
 static INSTANCES: AtomicUsize = AtomicUsize::new(0);
 
 /// Registra uma instância Vulkan criada. `app` é o nome que o jogo deu (ou vazio).
@@ -100,7 +106,7 @@ fn publish(state: &mut State) {
         }
     }
     if let Some(writer) = &state.writer {
-        let status = LayerStatus { perf: state.perf.clone(), depth: state.depth.clone(), depth_passes: state.depth_passes.clone(), techniques: state.techniques.clone(), exe: exe_name(), app: state.app.clone(), proton: Some(proton()), swapchains: state.swapchains.iter().map(|(_, s)| s.clone()).collect() };
+        let status = LayerStatus { perf: state.perf.clone(), depth: state.depth.clone(), depth_passes: state.depth_passes.clone(), depth_diag: state.depth_diag.clone(), depth_clears: state.depth_clears.clone(), depth_pass_list: state.depth_pass_list.clone(), techniques: state.techniques.clone(), exe: exe_name(), app: state.app.clone(), proton: Some(proton()), swapchains: state.swapchains.iter().map(|(_, s)| s.clone()).collect() };
         if let Err(e) = writer.publish(&status) {
             log!("não consegui publicar o status: {e}");
         }
@@ -116,13 +122,28 @@ pub fn set_techniques(techniques: Vec<TechniqueStatus>) {
     }
 }
 
-/// Conta ao app de controle as candidatas a profundidade da cena do último quadro.
-pub fn set_depth(depth: Vec<ipc::DepthStatus>, passes: String) {
+/// Conta ao app de controle as candidatas a profundidade da cena do último quadro, o estado da
+/// regra e o diagnóstico completo (arquivo separado, gravado no máximo a cada 30 quadros ou
+/// quando a decisão muda).
+pub fn set_depth(depth: Vec<ipc::DepthStatus>, passes: String, diag: ipc::DepthDiag, clears: Vec<ipc::DepthClearStatus>, pass_list: Vec<ipc::DepthPassStatus>, diagnostic: ipc::DepthDiagnostic) {
     let mut state = STATE.lock_recover();
-    if state.depth != depth || state.depth_passes != passes {
+    let changed = state.depth != depth || state.depth_passes != passes || state.depth_diag.as_ref() != Some(&diag) || state.depth_clears != clears || state.depth_pass_list != pass_list;
+    if changed {
         state.depth = depth;
         state.depth_passes = passes;
+        state.depth_diag = Some(diag.clone());
+        state.depth_clears = clears;
+        state.depth_pass_list = pass_list;
         publish(&mut state);
+    }
+    let json = diagnostic.to_json();
+    if (json != state.diag_written && diag.frame.saturating_sub(state.diag_frame) >= 30) || state.diag_written.is_empty() {
+        if let Some(id) = state.writer.as_ref().map(|w| w.id()) {
+            if ipc::write_depth_diagnostic_in(&ipc::state_dir(), &id, &diagnostic).is_ok() {
+                state.diag_written = json;
+                state.diag_frame = diag.frame;
+            }
+        }
     }
 }
 

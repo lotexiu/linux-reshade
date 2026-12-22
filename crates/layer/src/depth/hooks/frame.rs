@@ -482,7 +482,81 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             *last = decision;
         }
     }
-    crate::status::set_depth(candidates.iter().map(to_status).collect(), passes_summary);
+    {
+        let rule = data.depth.rule_state.lock_recover().clone();
+        let age = data.depth.snapshot_age.load(Ordering::Relaxed);
+        let diag = ipc::DepthDiag {
+            frame: frame_now,
+            capture: rule.capture.clone(),
+            since_frame: rule.since_frame,
+            state: rule.state.to_string(),
+            margin_draws: rule.margin_draws,
+            snapshot_age: (age != u32::MAX).then_some(age),
+            pre_transform: data.depth.pre_transform.load(Ordering::Relaxed),
+            submits: data.depth.submits.load(Ordering::Relaxed),
+            sticky_frames: rule.sticky_frames,
+            auto_clear: rule.auto_clear,
+            auto_pass: rule.auto_pass,
+        };
+        let clears: Vec<ipc::DepthClearStatus> = match &active {
+            Some(c) => stats
+                .clears
+                .iter()
+                .filter(|e| e.image == c.image)
+                .map(|e| ipc::DepthClearStatus {
+                    draws_before: e.draws_before,
+                    splittable: e.splittable,
+                    kind: match e.kind {
+                        crate::depth::observe::ClearKind::LoadClear => "load_clear",
+                        crate::depth::observe::ClearKind::Restart => "restart",
+                        crate::depth::observe::ClearKind::Attachments => "attachments",
+                        crate::depth::observe::ClearKind::DepthStencilImage => "depth_stencil_image",
+                    }
+                    .into(),
+                    depth: e.depth,
+                    stencil: e.stencil,
+                    partial: e.partial,
+                    counted: e.counted,
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let pass_list: Vec<ipc::DepthPassStatus> = match &active {
+            Some(c) => stats
+                .passes_of(c.image)
+                .iter()
+                .map(|p| ipc::DepthPassStatus {
+                    draws: p.draws,
+                    indirect: p.indirect,
+                    load: format!("{:?}", p.load).to_lowercase(),
+                    store: format!("{:?}", p.store).to_lowercase(),
+                    area: p.area,
+                    area_offset: p.area_offset,
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let diagnostic = ipc::DepthDiagnostic {
+            game: crate::status::game_id(),
+            frame: diag.frame,
+            capture: diag.capture.clone(),
+            since_frame: diag.since_frame,
+            state: diag.state.clone(),
+            margin_draws: diag.margin_draws,
+            snapshot_age: diag.snapshot_age,
+            pre_transform: diag.pre_transform,
+            submits: diag.submits,
+            candidates: candidates.iter().map(to_status).collect(),
+            clears: clears.clone(),
+            passes: pass_list.clone(),
+            transfers: stats
+                .transfers
+                .iter()
+                .map(|t| format!("{} src={:#x} dst={:#x} src_offset={:?} dst_offset={:?} extent={:?} regions={} flip_y={} src_depth={} dst_depth={} dst_screen={}", t.kind, t.src, t.dst, t.src_offset, t.dst_offset, t.extent, t.regions, t.flip_y, t.src_is_depth, t.dst_is_depth, t.dst_to_screen))
+                .collect(),
+        };
+        crate::status::set_depth(candidates.iter().map(to_status).collect(), passes_summary, diag, clears, pass_list, diagnostic);
+    }
 }
 
 /// Libera o que a observação criou (a imagem da foto). Chamado ao destruir o dispositivo.
@@ -519,5 +593,28 @@ pub(super) fn to_status(c: &crate::depth::observe::Candidate) -> ipc::DepthStatu
         unusable: c.unusable.map(String::from),
         sampled: c.sampled,
         layout: c.layout,
+        signature: Some(c.signature),
+        greater: c.greater,
+        less: c.less,
+        first_clear_milli: c.first_clear.map(|v| (v * 1000.0) as i32),
+        area: c.area,
+        area_offset: c.area_offset,
+        viewport_milli: [(c.viewport.x * 1000.0) as i32, (c.viewport.y * 1000.0) as i32, (c.viewport.width * 1000.0) as i32, (c.viewport.height * 1000.0) as i32],
+        viewport_source: match c.viewport.source {
+            crate::depth::observe::ViewportSource::Dynamic => "dynamic",
+            crate::depth::observe::ViewportSource::Pipeline => "pipeline",
+            crate::depth::observe::ViewportSource::Unknown => "unknown",
+        }
+        .into(),
+        viewport_changes: c.viewport.changes,
+        colors: c.colors[..c.color_count as usize]
+            .iter()
+            .map(|a| format!("{}:{:?}:{:?}:{}:{}", a.format, a.load, a.store, u8::from(a.to_screen), u8::from(a.resolve)))
+            .collect::<Vec<_>>()
+            .join(";"),
+        clears: c.clears,
+        scene_clears: c.scene_clears,
+        partial_clears: c.partial_clears,
+        stencil_only_clears: c.stencil_only_clears,
     }
 }

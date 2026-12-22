@@ -19,6 +19,7 @@ pub fn note(uses_depth: bool, layer: Option<&LiveLayer>) -> Option<DepthNote> {
         return uses_depth.then(|| DepthNote { text: tr("This preset has depth effects: they apply from the next time the game opens.").into(), attention: false });
     };
     let chosen = layer.status.depth.iter().find(|d| d.chosen);
+    let rule = rule_line(layer).map(|r| format!(" {r}")).unwrap_or_default();
     match (chosen, uses_depth) {
         (Some(d), true) if d.sampled && d.layout != 0 => {
             let orientation = match d.reversed {
@@ -26,12 +27,12 @@ pub fn note(uses_depth: bool, layer: Option<&LiveLayer>) -> Option<DepthNote> {
                 Some(false) => tr("normal"),
                 None => tr("unknown orientation"),
             };
-            say(fmt("Depth in use: {}x{} {}, {}.", &[&d.width, &d.height, &depth_format_name(d.format), &orientation]), false)
+            say(format!("{}{rule}", fmt("Depth in use: {}x{} {}, {}.", &[&d.width, &d.height, &depth_format_name(d.format), &orientation])), false)
         }
         // A imagem original não pode ser amostrada (ou o layout ainda não se sabe), mas os efeitos já estão rodando: a layer entrega uma cópia da
         // profundidade (modo cópia), que não depende disso. Avisar para reabrir o jogo seria falso.
         (Some(d), true) if layer.status.techniques.iter().any(|t| t.state == ipc::TechniqueState::Applied) => {
-            say(fmt("Depth in use: {}x{} {}, {}.", &[&d.width, &d.height, &depth_format_name(d.format), &match d.reversed { Some(true) => tr("reversed"), Some(false) => tr("normal"), None => tr("unknown orientation") }]), false)
+            say(format!("{}{rule}", fmt("Depth in use: {}x{} {}, {}.", &[&d.width, &d.height, &depth_format_name(d.format), &match d.reversed { Some(true) => tr("reversed"), Some(false) => tr("normal"), None => tr("unknown orientation") }])), false)
         }
         (Some(_), true) => say(tr("The game needs to be reopened for the effects to use depth (open it with the daemon running, or use LINUX_RESHADE_DEPTH=1).").into(), true),
         (None, true) => say(tr("Depth of the game not found yet: open a 3D scene and wait a moment.").into(), true),
@@ -43,8 +44,10 @@ pub fn note(uses_depth: bool, layer: Option<&LiveLayer>) -> Option<DepthNote> {
 /// Uma candidata de profundidade que a pessoa pode escolher.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DepthChoice {
-    /// A posição na lista da layer (de 1), o que `ipc::DepthPick::Candidate` espera.
+    /// A posição na lista da layer (de 1).
     pub number: u32,
+    /// A assinatura da candidata (o pedido novo é por ela, não pelo número).
+    pub signature: Option<ipc::DepthSignature>,
     pub label: String,
     /// A layer escolheu esta sozinha.
     pub automatic: bool,
@@ -64,6 +67,11 @@ pub struct DepthClear {
 /// As limpezas do último quadro, lidas do resumo que a layer publica (`desenhos antes de cada uma: 0 276!`; o `!` marca a que não dá para
 /// partir). Vazio se o resumo ainda não as traz.
 pub fn clears(layer: &LiveLayer) -> Vec<DepthClear> {
+    // Estruturado primeiro (só as que a regra conta, na ordem dos ordinais); o texto de 700
+    // caracteres é só para layer antiga.
+    if !layer.status.depth_clears.is_empty() {
+        return layer.status.depth_clears.iter().filter(|c| c.counted).map(|c| DepthClear { draws_before: c.draws_before, splittable: c.splittable }).collect();
+    }
     parse_clears(&layer.status.depth_passes)
 }
 
@@ -91,7 +99,40 @@ pub struct DepthPass {
 /// Os passes do último quadro, lidos do fim do resumo da layer (`1:311d/0i Clear->Store 2:233d/0i Load->Store`). O resumo é cortado em 700
 /// caracteres: um jogo com muitos passes fica com a lista incompleta, e quem usa deve tratar isso (a quantidade certa vem da candidata).
 pub fn passes(layer: &LiveLayer) -> Vec<DepthPass> {
+    if !layer.status.depth_pass_list.is_empty() {
+        return layer
+            .status
+            .depth_pass_list
+            .iter()
+            .map(|p| DepthPass { draws: p.draws, load: capitalize(&p.load), store: capitalize(&p.store) })
+            .collect();
+    }
     parse_passes(&layer.status.depth_passes)
+}
+
+fn capitalize(text: &str) -> String {
+    // `dont_care` estruturado vira o `DontCare` que a página já mostrava.
+    match text {
+        "load" => "Load".into(),
+        "clear" => "Clear".into(),
+        "dont_care" => "DontCare".into(),
+        "store" => "Store".into(),
+        "none" => "None".into(),
+        other => other.to_string(),
+    }
+}
+
+/// A linha de estado da regra (margem, ponto em uso, idade da foto), do estruturado.
+pub fn rule_line(layer: &LiveLayer) -> Option<String> {
+    let diag = layer.status.depth_diag.as_ref()?;
+    let state = match diag.state.as_str() {
+        "manual" => tr("manual choice"),
+        "sticky" => tr("holding the current image (challenger has not won long enough)"),
+        "automatic" => tr("automatic"),
+        _ => tr("no depth chosen"),
+    };
+    let age = diag.snapshot_age.map_or_else(|| tr("no snapshot yet").to_string(), |a| fmt("snapshot age {} frame(s)", &[&a]));
+    Some(fmt("Rule: {}; capture {}; margin {} draws; {}.", &[&state, &diag.capture, &diag.margin_draws, &age]))
 }
 
 pub fn parse_passes(summary: &str) -> Vec<DepthPass> {
@@ -127,6 +168,7 @@ pub fn choices(layer: &LiveLayer) -> Vec<DepthChoice> {
             let sample = if d.sampled { "" } else { tr(" (the game needs to be reopened)") };
             DepthChoice {
                 number: i as u32 + 1,
+                signature: d.signature,
                 label: format!("{}{orientation}{sample}", fmt("{}x{} {} · {} draws, {} passes", &[&d.width, &d.height, &depth_format_name(d.format), &d.draws, &d.passes])),
                 automatic: d.automatic,
                 blocking: d.unusable.as_deref().is_some_and(|u| u.starts_with("MSAA without SAMPLED")),
@@ -142,7 +184,7 @@ mod tests {
 
     #[test]
     fn the_reopen_warning_is_not_shown_while_the_effects_already_run() {
-        let depth = DepthStatus { width: 1920, height: 1080, format: 129, samples: 1, draws: 400, vertices: 1, passes: 2, load: "load".into(), store: "store".into(), reversed: Some(false), last_pass: 2, chosen: true, automatic: true, unusable: None, sampled: false, layout: 0 };
+        let depth = DepthStatus { width: 1920, height: 1080, format: 129, samples: 1, draws: 400, vertices: 1, passes: 2, load: "load".into(), store: "store".into(), reversed: Some(false), last_pass: 2, chosen: true, automatic: true, unusable: None, sampled: false, layout: 0, ..Default::default() };
         let mut status = LayerStatus { depth: vec![depth], exe: "Jogo".into(), ..LayerStatus::default() };
         let waiting = LiveLayer { id: "l".into(), status: status.clone() };
         assert!(note(true, Some(&waiting)).is_some_and(|n| n.attention), "sem efeito rodando e sem amostragem: reabrir");
@@ -173,11 +215,11 @@ mod tests {
     use ipc::{DepthStatus, LayerStatus};
 
     fn layer(depth: Vec<DepthStatus>) -> LiveLayer {
-        LiveLayer { id: "l".into(), status: LayerStatus { perf: None, depth, depth_passes: String::new(), techniques: Vec::new(), exe: "Jogo".into(), proton: None, app: String::new(), swapchains: Vec::new() } }
+        LiveLayer { id: "l".into(), status: LayerStatus { perf: None, depth, depth_passes: String::new(), depth_diag: None, depth_clears: Vec::new(), depth_pass_list: Vec::new(), techniques: Vec::new(), exe: "Jogo".into(), proton: None, app: String::new(), swapchains: Vec::new() } }
     }
 
     fn candidate(sampled: bool, layout: i32) -> DepthStatus {
-        DepthStatus { width: 1920, height: 1080, format: 130, samples: 1, draws: 10, vertices: 0, passes: 3, load: "clear".into(), store: "store".into(), reversed: Some(true), last_pass: 3, chosen: true, automatic: true, unusable: None, sampled, layout }
+        DepthStatus { width: 1920, height: 1080, format: 130, samples: 1, draws: 10, vertices: 0, passes: 3, load: "clear".into(), store: "store".into(), reversed: Some(true), last_pass: 3, chosen: true, automatic: true, unusable: None, sampled, layout, ..Default::default() }
     }
 
     #[test]

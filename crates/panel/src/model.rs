@@ -223,7 +223,7 @@ mod tests {
         vec![LiveLayer {
             id: "layer-1".into(),
             status: LayerStatus { perf: None,
-                depth: Vec::new(), depth_passes: String::new(),
+                depth: Vec::new(), depth_passes: String::new(), depth_diag: None, depth_clears: Vec::new(), depth_pass_list: Vec::new(),
                 techniques: Vec::new(),
                 exe: String::new(), proton: None,
                 app: "vkcube".into(),

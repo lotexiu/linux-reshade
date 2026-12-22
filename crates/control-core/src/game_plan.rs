@@ -77,10 +77,20 @@ pub fn uniform_block(bundle: &Bundle, preset: &Preset, file: &str, warnings: &mu
 /// As definições que a layer deduz do jogo para os efeitos que usam profundidade (precedência: acima das globais, abaixo
 /// do preset e do efeito). Hoje: `RESHADE_DEPTH_INPUT_IS_REVERSED`, pela profundidade que o jogo usa (invertida ou não).
 pub fn auto_depth_macros(reversed: Option<bool>) -> Macros {
-    match reversed {
-        Some(r) => vec![("RESHADE_DEPTH_INPUT_IS_REVERSED".to_string(), if r { "1" } else { "0" }.to_string())],
-        None => Macros::new(),
+    auto_depth_macros_oriented(reversed, None)
+}
+
+/// Idem, com o upside-down lembrado da escolha completa do jogo (`game.ini`): quando a pessoa o
+/// fixou, ele entra como definição automática (o preset/efeito ainda manda por cima).
+pub fn auto_depth_macros_oriented(reversed: Option<bool>, upside_down: Option<bool>) -> Macros {
+    let mut macros = Macros::new();
+    if let Some(r) = reversed {
+        macros.push(("RESHADE_DEPTH_INPUT_IS_REVERSED".to_string(), if r { "1" } else { "0" }.to_string()));
     }
+    if let Some(u) = upside_down {
+        macros.push(("RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN".to_string(), if u { "1" } else { "0" }.to_string()));
+    }
+    macros
 }
 
 /// As definições de um efeito: as globais (`config.ini`), as do preset e as do próprio efeito, nessa ordem de

@@ -33,6 +33,8 @@ usage: lrctl <command> [options]
   depth pick pass <N>             use the depth right after the Nth pass that draws it (from 1), by copy
   depth pick clear <N>            use the depth right before its Nth clear in the frame (like ReShade), by copy
   depth pick auto                 go back to the automatic choice
+  depth diag [--json]             print the structured depth diagnostic of the open game (candidates with
+                                  signatures, capture point, margin, snapshot age), to paste into a report
   depth policy [key=on|off|default ...]
                                   split (split the pass at a clear), copy (the depth copy; off = the game's image) and
                                   snapshot (any copy) and resignal (the effects' submit re-signals the game's semaphores instead of the present
@@ -119,6 +121,8 @@ pub enum Command {
     DepthPick { pick: DepthPick, layer: Option<String> },
     /// `lrctl depth policy [chave=on|off|default ...]`: ajustes da profundidade que valem na hora no jogo aberto.
     DepthPolicy { changes: Vec<(String, Option<String>)>, layer: Option<String> },
+    /// `lrctl depth diag [--json]`: o diagnóstico estruturado de depth do jogo aberto.
+    DepthDiag { json: bool, layer: Option<String> },
     /// Edita um preset: o que vale para `game`, ou o arquivo `file`.
     Preset { action: PresetAction, game: Option<String>, file: Option<PathBuf> },
     /// Mostra a detecção de Proton dos jogos abertos e o modo seguro; com `mode` e `game`, grava o interruptor.
@@ -237,6 +241,13 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                     }));
                 }
                 return Ok(Command::DepthPolicy { changes, layer });
+            }
+            if tail.first().map(String::as_str) == Some("diag") {
+                return match tail[1..].iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                    [] => Ok(Command::DepthDiag { json: false, layer }),
+                    ["--json"] => Ok(Command::DepthDiag { json: true, layer }),
+                    _ => Err(tr("usage: lrctl depth diag [--json]  (--layer <game> optional)").into()),
+                };
             }
             let pick = match tail.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
                 ["pick", "candidate", n] => DepthPick::Candidate(number(n)?),
@@ -363,6 +374,8 @@ mod tests {
         assert_eq!(parse(&args(&["depth", "pick", "candidate", "2"])), Ok(Command::DepthPick { pick: DepthPick::Candidate(2), layer: None }));
         assert_eq!(parse(&args(&["depth", "pick", "pass", "7", "--layer", "Haste"])), Ok(Command::DepthPick { pick: DepthPick::Pass(7), layer: Some("Haste".into()) }));
         assert_eq!(parse(&args(&["depth", "pick", "auto"])), Ok(Command::DepthPick { pick: DepthPick::Auto, layer: None }));
+        assert_eq!(parse(&args(&["depth", "diag"])), Ok(Command::DepthDiag { json: false, layer: None }));
+        assert_eq!(parse(&args(&["depth", "diag", "--json"])), Ok(Command::DepthDiag { json: true, layer: None }));
         assert!(parse(&args(&["depth", "pick", "pass", "0"])).is_err());
         assert!(parse(&args(&["depth", "pick", "pass", "x"])).is_err());
         assert!(parse(&args(&["depth", "pick"])).is_err());

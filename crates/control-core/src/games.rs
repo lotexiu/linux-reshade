@@ -42,6 +42,8 @@ struct Published {
     effects: Vec<(String, Defines)>,
     /// A profundidade invertida que valia quando o plano foi montado; mudou, remonta (a macro dos efeitos de profundidade muda).
     reversed: Option<bool>,
+    /// O upside-down lembrado que valia quando o plano foi montado.
+    upside_down: Option<bool>,
     /// A mudança de inversão vista e há quantos ticks seguidos: só vale depois de `REVERSED_TICKS` (a candidata escolhida pode
     /// piscar entre imagens de sentidos diferentes, e cada remontagem do plano refazia a cadeia do jogo).
     pending: (Option<bool>, u32),
@@ -208,15 +210,39 @@ impl Games {
     /// (se a pessoa ainda não pediu outra coisa nesta sessão).
     fn apply_depth_choice(&mut self, layer: &LiveLayer) {
         let Some(dir) = &self.depth_dir else { return };
-        if !self.depth_applied.insert(layer.id.clone()) {
+        let game = layer.status.game_id();
+        let Some(mut record) = preset::game::depth_choice(&self.presets_dir, game).and_then(|t| ipc::DepthChoiceRecord::parse(&t)) else {
+            self.depth_applied.insert(layer.id.clone());
+            return;
+        };
+        // Migração do `candidate:N` antigo: resolve para a assinatura assim que a layer publica
+        // candidatas e regrava o `game.ini` completo, sem perder ponto de captura nem orientação.
+        let mut migrated = false;
+        if record.legacy_candidate.is_some() {
+            let signatures: Vec<ipc::DepthSignature> = layer.status.depth.iter().filter_map(|d| d.signature).collect();
+            if record.migrate_legacy(&signatures) {
+                migrated = true;
+                let _ = preset::game::set_depth_choice(&self.presets_dir, game, record.text().as_deref());
+            }
+        }
+        if self.depth_applied.contains(&layer.id) {
             return;
         }
-        if ipc::depth_pick_in(dir, &layer.id) != ipc::DepthPick::Auto {
+        // Só marca aplicado quando não há migração pendente: sem candidatas ainda, tenta de novo
+        // na próxima olhada (o pedido antigo já vale enquanto isso).
+        if record.legacy_candidate.is_none() {
+            self.depth_applied.insert(layer.id.clone());
+        }
+        // Pedido já existente é da pessoa nesta sessão — salvo o nosso, que acabou de migrar.
+        if !migrated && !ipc::depth_request_in(dir, &layer.id).is_auto() {
             return;
         }
-        if let Some(pick) = preset::game::depth_choice(&self.presets_dir, layer.status.game_id()).and_then(|t| ipc::DepthPick::parse(&t)) {
-            let _ = ipc::set_depth_pick_in(dir, &layer.id, pick);
-        }
+        let _ = ipc::set_depth_request_in(dir, &layer.id, record.into());
+    }
+
+    /// A escolha completa lembrada do jogo (assinatura/ponto/orientação), se houver.
+    fn depth_record(&self, game: &str) -> ipc::DepthChoiceRecord {
+        preset::game::depth_choice(&self.presets_dir, game).and_then(|t| ipc::DepthChoiceRecord::parse(&t)).unwrap_or_default()
     }
 
     fn tick_layer(&mut self, compiler: &Compiler, state: &ipc::Writer, layer: &LiveLayer, assessment: &crate::proton::Assessment, failures: &mut Failures, report: &mut Report) {
@@ -232,7 +258,7 @@ impl Games {
                 {
                     self.published.insert(
                         layer.id.clone(),
-                        Published { game: game.clone(), file: PathBuf::new(), modified: None, steps: steps_of(&plan), deferred: None, effects: Vec::new(), reversed: None, pending: (None, 0) },
+                        Published { game: game.clone(), file: PathBuf::new(), modified: None, steps: steps_of(&plan), deferred: None, effects: Vec::new(), reversed: None, upside_down: None, pending: (None, 0) },
                     );
                 }
                 self.defer(layer, &game, "sem-preset".into(), report);
@@ -249,7 +275,9 @@ impl Games {
         let resolutions = resolutions(layer);
         let Some(&(width, height)) = resolutions.first() else { return }; // ainda sem swapchain: a próxima olhada
         let stamp = modified(&found.path);
-        let seen = layer.status.depth.iter().find(|d| d.chosen).and_then(|d| d.reversed);
+        let record = self.depth_record(&game);
+        let seen = record.reversed.or_else(|| layer.status.depth.iter().find(|d| d.chosen).and_then(|d| d.reversed));
+        let upside_down = record.upside_down;
         let reversed = match self.published.get_mut(&layer.id) {
             Some(p) if p.reversed.is_some() && seen != p.reversed => {
                 if seen.is_none() {
@@ -266,11 +294,11 @@ impl Games {
             None => seen,
         };
         // A chave do estado atual do preset: se é exatamente o que já foi adiado, não remontar.
-        let key = format!("{}|{:?}|{:?}", found.path.display(), stamp, reversed);
+        let key = format!("{}|{:?}|{:?}|{:?}", found.path.display(), stamp, reversed, upside_down);
         let already_deferred = safe && self.published.get(&layer.id).is_some_and(|p| p.deferred.as_deref() == Some(key.as_str()));
         // Desligar o modo seguro com pendente aplica na hora: força remontar e publicar.
         let apply_deferred = !safe && self.published.get(&layer.id).is_some_and(|p| p.deferred.is_some());
-        let changed = apply_deferred || self.published.get(&layer.id).is_none_or(|p| p.file != found.path || p.modified != stamp || p.reversed != reversed);
+        let changed = apply_deferred || self.published.get(&layer.id).is_none_or(|p| p.file != found.path || p.modified != stamp || p.reversed != reversed || p.upside_down != upside_down);
 
         let mut republish = false;
         let mut plan = None;
@@ -284,7 +312,7 @@ impl Games {
             };
             let _busy = ipc::busy_guard(); // a layer mostra o ícone de "processando" enquanto os efeitos compilam
             let preset = Preset::parse(&text);
-            let mut built = game_plan::build(compiler, &preset, &self.global_macros, &game_plan::auto_depth_macros(reversed), width, height);
+            let mut built = game_plan::build(compiler, &preset, &self.global_macros, &game_plan::auto_depth_macros_oriented(reversed, upside_down), width, height);
             // O contador de desempenho entra por último (sobre o resultado dos outros efeitos), a menos que o preset já o tenha.
             if let Some(overlay) = &self.overlay
                 && !game_plan::enabled_order(&preset).iter().any(|id| id.file.as_deref() == Some("FPSCounter.fx"))
@@ -316,6 +344,7 @@ impl Games {
                     deferred: None,
                     effects: Vec::new(),
                     reversed,
+                    upside_down,
                     pending: (None, 0),
                 });
                 entry.effects = effects;
@@ -324,7 +353,7 @@ impl Games {
                 let effects = built.variants.clone();
                 self.published.insert(
                     layer.id.clone(),
-                    Published { game: game.clone(), file: found.path.clone(), modified: stamp, steps: new_steps, deferred: None, effects, reversed, pending: (None, 0) },
+                    Published { game: game.clone(), file: found.path.clone(), modified: stamp, steps: new_steps, deferred: None, effects, reversed, upside_down, pending: (None, 0) },
                 );
                 self.set_pending(&game, None);
                 plan = Some(built.plan);
@@ -401,6 +430,7 @@ impl Games {
             deferred: None,
             effects: Vec::new(),
             reversed: None,
+            upside_down: None,
             pending: (None, 0),
         });
         if entry.deferred.as_deref() != Some(key.as_str()) {
@@ -423,7 +453,7 @@ mod tests {
         LiveLayer {
             id: format!("layer-{app}"),
             status: LayerStatus { perf: None,
-                depth: Vec::new(), depth_passes: String::new(),
+                depth: Vec::new(), depth_passes: String::new(), depth_diag: None, depth_clears: Vec::new(), depth_pass_list: Vec::new(),
                 techniques: Vec::new(),
                 exe: String::new(), proton: None,
                 app: app.into(),
@@ -655,6 +685,19 @@ mod tests {
         ipc::set_depth_pick_in(&dir, "layer-Jogo", ipc::DepthPick::Candidate(1)).unwrap();
         games.apply_depth_choice(&live[0]);
         assert_eq!(ipc::depth_pick_in(&dir, "layer-Jogo"), ipc::DepthPick::Candidate(1));
+        // `candidate:N` antigo migra para assinatura quando a layer publica candidatas, e o
+        // game.ini é regravado completo sem perder a escolha.
+        fs::create_dir_all(e.presets.join("Velho")).unwrap();
+        fs::write(e.presets.join("Velho/game.ini"), "depth=candidate:1\n").unwrap();
+        let mut migrating = Games::new(e.presets.clone()).with_depth_dir(dir.clone());
+        let mut velho = layer("Velho", &[(8, 4)]);
+        migrating.apply_depth_choice(&velho);
+        assert_eq!(ipc::depth_pick_in(&dir, "layer-Velho"), ipc::DepthPick::Candidate(1), "sem candidatas, o número antigo vale");
+        let sig = ipc::DepthSignature { width: 1920, height: 1080, format: 129, samples: 1, usage: 32, mip_levels: 1, array_layers: 1, occurrence: 1 };
+        velho.status.depth = vec![ipc::DepthStatus { width: 1920, height: 1080, format: 129, signature: Some(sig), ..Default::default() }];
+        migrating.apply_depth_choice(&velho);
+        assert_eq!(ipc::depth_pick_in(&dir, "layer-Velho"), ipc::DepthPick::Signature(sig));
+        assert_eq!(preset::game::depth_choice(&e.presets, "Velho").as_deref(), Some("v1;sig=sig1:1920x1080:f129:s1:u32:m1:l1#1"));
         // Sem escolha gravada, nada é pedido.
         let mut other = Games::new(e.presets.clone()).with_depth_dir(dir.clone());
         other.apply_depth_choice(&layer("Outro", &[(8, 4)]));

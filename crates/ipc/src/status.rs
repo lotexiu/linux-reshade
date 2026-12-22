@@ -60,7 +60,7 @@ pub struct SwapchainStatus {
 }
 
 /// Uma candidata a "profundidade da cena" que a layer observou no jogo.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DepthStatus {
     pub width: u32,
     pub height: u32,
@@ -87,6 +87,68 @@ pub struct DepthStatus {
     pub sampled: bool,
     /// Layout em que ela ficou depois do último envio à fila (`VkImageLayout` como número; 0 = não sei).
     pub layout: i32,
+    /// Assinatura versionada (status v2 da candidata; `None` numa layer antiga).
+    pub signature: Option<crate::DepthSignature>,
+    /// Sinais coletados: votos de comparação, primeiro valor de limpeza (×1000), área/offset e
+    /// viewport do último passe (×1000, origem `dynamic`/`pipeline`/`unknown`), anexos de cor
+    /// dele (`formato:load:store:tela:resolve;...`) e contagens de limpezas do quadro.
+    pub greater: u32,
+    pub less: u32,
+    pub first_clear_milli: Option<i32>,
+    pub area: (u32, u32),
+    pub area_offset: (i32, i32),
+    pub viewport_milli: [i32; 4],
+    pub viewport_source: String,
+    pub viewport_changes: u32,
+    pub colors: String,
+    pub clears: u32,
+    pub scene_clears: u32,
+    pub partial_clears: u32,
+    pub stencil_only_clears: u32,
+}
+
+/// O estado da regra de depth (telemetria estruturada v1): ponto em uso e desde quando, margem,
+/// idade da foto e contadores. O diagnóstico completo vai num arquivo separado
+/// (`depth-diag-<id>.json`), porque o status tem teto de 8192 bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DepthDiag {
+    pub frame: u64,
+    pub capture: String,
+    pub since_frame: u64,
+    /// `automatic`, `sticky`, `manual` ou `none`.
+    pub state: String,
+    pub margin_draws: i64,
+    /// Idade da foto em quadros; `None` sem foto.
+    pub snapshot_age: Option<u32>,
+    pub pre_transform: u32,
+    pub submits: u64,
+    pub sticky_frames: u32,
+    pub auto_clear: u32,
+    pub auto_pass: Option<u32>,
+}
+
+/// Uma limpeza do quadro, estruturada (o painel não parseia mais o texto de 700 caracteres).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DepthClearStatus {
+    pub draws_before: u32,
+    pub splittable: bool,
+    /// `load_clear`, `restart`, `attachments` ou `depth_stencil_image`.
+    pub kind: String,
+    pub depth: bool,
+    pub stencil: bool,
+    pub partial: bool,
+    pub counted: bool,
+}
+
+/// Um passe da candidata escolhida, estruturado.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DepthPassStatus {
+    pub draws: u32,
+    pub indirect: u32,
+    pub load: String,
+    pub store: String,
+    pub area: (u32, u32),
+    pub area_offset: (i32, i32),
 }
 
 /// O que aconteceu com uma técnica da cadeia no jogo.
@@ -132,6 +194,11 @@ pub struct LayerStatus {
     /// Resumo (uma linha) dos passes que usaram a profundidade escolhida no último quadro, para entender o que o jogo
     /// desenha nela.
     pub depth_passes: String,
+    /// Estado da regra de depth (telemetria v1); `None` numa layer antiga.
+    pub depth_diag: Option<DepthDiag>,
+    /// Limpezas e passes estruturados do último quadro (tetos próprios; o texto acima é legado).
+    pub depth_clears: Vec<DepthClearStatus>,
+    pub depth_pass_list: Vec<DepthPassStatus>,
     /// A cadeia que a layer construiu, em ordem (vazia: nada construído). A do swapchain mais recente.
     pub techniques: Vec<TechniqueStatus>,
     /// Nome do executável sem a extensão (`RocketLeague` para `RocketLeague.exe`); vazio se a layer não soube.
@@ -165,6 +232,7 @@ impl LayerStatus {
 
     /// Texto do status, com no máximo `MAX_STATUS_BYTES`. Se não couber, descarta os swapchains mais antigos.
     pub fn encode(&self) -> String {
+        let mut dropped_passes_text = false;
         let mut swapchains: Vec<&SwapchainStatus> =
             self.swapchains.iter().rev().take(MAX_SWAPCHAINS).collect::<Vec<_>>().into_iter().rev().collect();
         loop {
@@ -172,7 +240,7 @@ impl LayerStatus {
             if let Some(d) = &self.proton {
                 text.push_str(&format!("proton={}\t{}\t{}\t{}\n", d.kind.code(), d.confidence.code(), one_line(&d.detail, 80), one_line(&d.evidence.join("; "), 300)));
             }
-            if !self.depth_passes.is_empty() {
+            if !self.depth_passes.is_empty() && !dropped_passes_text {
                 text.push_str(&format!("depthpasses={}\n", one_line(&self.depth_passes, 700)));
             }
             for d in self.depth.iter().take(MAX_DEPTH) {
@@ -182,7 +250,7 @@ impl LayerStatus {
                     None => "?",
                 };
                 text.push_str(&format!(
-                    "depth={}\t{}x{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    "depth={}\t{}x{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}x{}\t{},{}\t{},{},{},{}\t{}\t{}\t{}\t{},{},{},{}\n",
                     if d.chosen { "*" } else { "-" },
                     d.width,
                     d.height,
@@ -199,7 +267,48 @@ impl LayerStatus {
                     if d.sampled { "sampled" } else { "-" },
                     d.layout,
                     if d.automatic { "auto" } else { "-" },
+                    d.signature.map_or_else(|| "-".to_string(), |s| s.text()),
+                    d.greater,
+                    d.less,
+                    d.first_clear_milli.map_or_else(|| "-".to_string(), |v| v.to_string()),
+                    d.area.0,
+                    d.area.1,
+                    d.area_offset.0,
+                    d.area_offset.1,
+                    d.viewport_milli[0],
+                    d.viewport_milli[1],
+                    d.viewport_milli[2],
+                    d.viewport_milli[3],
+                    one_line(&d.viewport_source, 12),
+                    d.viewport_changes,
+                    one_line(&d.colors, 120),
+                    d.clears,
+                    d.scene_clears,
+                    d.partial_clears,
+                    d.stencil_only_clears,
                 ));
+            }
+            if let Some(g) = &self.depth_diag {
+                text.push_str(&format!(
+                    "depthdiag=v1\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    g.frame,
+                    one_line(&g.capture, 24),
+                    g.since_frame,
+                    one_line(&g.state, 16),
+                    g.margin_draws,
+                    g.snapshot_age.map_or_else(|| "-".to_string(), |v| v.to_string()),
+                    g.pre_transform,
+                    g.submits,
+                    g.sticky_frames,
+                    g.auto_clear,
+                    g.auto_pass.map_or_else(|| "-".to_string(), |v| v.to_string()),
+                ));
+            }
+            for c in self.depth_clears.iter().take(32) {
+                text.push_str(&format!("depthclear={}\t{}\t{}\t{}{}{}\n", c.draws_before, if c.splittable { "split" } else { "nosplit" }, one_line(&c.kind, 24), if c.depth { "d" } else { "-" }, if c.stencil { "s" } else { "-" }, if c.partial { "p" } else { "-" }));
+            }
+            for p in self.depth_pass_list.iter().take(32) {
+                text.push_str(&format!("depthpass={}\t{}\t{}\t{}\t{}x{}\t{},{}\n", p.draws, p.indirect, one_line(&p.load, 12), one_line(&p.store, 12), p.area.0, p.area.1, p.area_offset.0, p.area_offset.1));
             }
             if let Some(p) = &self.perf {
                 text.push_str(&format!("perf={}\t{}\t{}\t{}\t{}\t{}\t{}\n", p.fps_centi, p.frame_us, p.layer_us, p.effects_us, p.depth_us, p.hooks_us, p.gpu_us));
@@ -225,6 +334,11 @@ impl LayerStatus {
             }
             if text.len() <= MAX_STATUS_BYTES {
                 return text;
+            }
+            // O texto legado de passes é o primeiro a sair: o estruturado já carrega o mesmo.
+            if !self.depth_passes.is_empty() && !dropped_passes_text {
+                dropped_passes_text = true;
+                continue;
             }
             if swapchains.is_empty() {
                 // Sem swapchains para descartar, corta na fronteira de caractere: o parser
@@ -258,6 +372,47 @@ impl LayerStatus {
                     }
                 }
                 "depthpasses" => status.depth_passes = value.to_string(),
+                "depthdiag" => {
+                    let f: Vec<&str> = value.split('\t').collect();
+                    if f.len() >= 11 && f[0] == "v1" {
+                        status.depth_diag = Some(DepthDiag {
+                            frame: f[1].parse().unwrap_or(0),
+                            capture: f[2].to_string(),
+                            since_frame: f[3].parse().unwrap_or(0),
+                            state: f[4].to_string(),
+                            margin_draws: f[5].parse().unwrap_or(0),
+                            snapshot_age: f[6].parse().ok(),
+                            pre_transform: f[7].parse().unwrap_or(0),
+                            submits: f[8].parse().unwrap_or(0),
+                            sticky_frames: f[9].parse().unwrap_or(0),
+                            auto_clear: f[10].parse().unwrap_or(0),
+                            auto_pass: f.get(11).and_then(|v| v.parse().ok()),
+                        });
+                    }
+                }
+                "depthclear" => {
+                    let f: Vec<&str> = value.split('\t').collect();
+                    if f.len() >= 4 {
+                        let flags = f[3];
+                        status.depth_clears.push(DepthClearStatus {
+                            draws_before: f[0].parse().unwrap_or(0),
+                            splittable: f[1] == "split",
+                            kind: f[2].to_string(),
+                            depth: flags.contains('d'),
+                            stencil: flags.contains('s'),
+                            partial: flags.contains('p'),
+                            counted: true,
+                        });
+                    }
+                }
+                "depthpass" => {
+                    let f: Vec<&str> = value.split('\t').collect();
+                    if f.len() >= 6 {
+                        let area = f[4].split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((0, 0));
+                        let offset = f[5].split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).unwrap_or((0, 0));
+                        status.depth_pass_list.push(DepthPassStatus { draws: f[0].parse().unwrap_or(0), indirect: f[1].parse().unwrap_or(0), load: f[2].to_string(), store: f[3].to_string(), area, area_offset: offset });
+                    }
+                }
                 "perf" => {
                     let f: Vec<u32> = value.split('\t').filter_map(|v| v.parse().ok()).collect();
                     if f.len() == 7 {
@@ -326,6 +481,26 @@ fn parse_depth(value: &str) -> Option<DepthStatus> {
         sampled: f.get(12).is_some_and(|v| *v == "sampled"),
         layout: f.get(13).and_then(|v| v.parse().ok()).unwrap_or(0),
         automatic: f.get(14).is_some_and(|v| *v == "auto"),
+        signature: f.get(15).and_then(|v| crate::DepthSignature::parse(v)),
+        greater: f.get(16).and_then(|v| v.parse().ok()).unwrap_or(0),
+        less: f.get(17).and_then(|v| v.parse().ok()).unwrap_or(0),
+        first_clear_milli: f.get(18).and_then(|v| v.parse().ok()),
+        area: f.get(19).and_then(|v| v.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((0, 0)),
+        area_offset: f.get(20).and_then(|v| v.split_once(',')).and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).unwrap_or((0, 0)),
+        viewport_milli: f.get(21).map_or([0; 4], |v| {
+            let mut out = [0; 4];
+            for (slot, part) in out.iter_mut().zip(v.split(',')) {
+                *slot = part.parse().unwrap_or(0);
+            }
+            out
+        }),
+        viewport_source: f.get(22).map_or_else(|| "unknown".to_string(), |v| v.to_string()),
+        viewport_changes: f.get(23).and_then(|v| v.parse().ok()).unwrap_or(0),
+        colors: f.get(24).map_or_else(String::new, |v| v.to_string()),
+        clears: f.get(25).and_then(|v| v.split(',').next()).and_then(|v| v.parse().ok()).unwrap_or(0),
+        scene_clears: f.get(25).and_then(|v| v.split(',').nth(1)).and_then(|v| v.parse().ok()).unwrap_or(0),
+        partial_clears: f.get(25).and_then(|v| v.split(',').nth(2)).and_then(|v| v.parse().ok()).unwrap_or(0),
+        stencil_only_clears: f.get(25).and_then(|v| v.split(',').nth(3)).and_then(|v| v.parse().ok()).unwrap_or(0),
     })
 }
 
@@ -514,7 +689,7 @@ mod tests {
     #[test]
     fn text_roundtrips_every_state() {
         let status = LayerStatus { perf: None,
-            depth: Vec::new(), depth_passes: String::new(),
+            depth: Vec::new(), depth_passes: String::new(), depth_diag: None, depth_clears: Vec::new(), depth_pass_list: Vec::new(),
             techniques: Vec::new(),
             exe: String::new(), proton: None,
             app: "Idols of Ash".into(),
@@ -547,7 +722,7 @@ mod tests {
     #[test]
     fn the_chain_state_roundtrips_and_tolerates_odd_text() {
         let status = LayerStatus { perf: None,
-            depth: Vec::new(), depth_passes: String::new(),
+            depth: Vec::new(), depth_passes: String::new(), depth_diag: None, depth_clears: Vec::new(), depth_pass_list: Vec::new(),
             techniques: vec![
                 TechniqueStatus { name: "Sepia".into(), state: TechniqueState::Applied },
                 TechniqueStatus { name: "CAS".into(), state: TechniqueState::Skipped("passe 0: escrita sRGB\tcom tab\ne linha".into()) },
@@ -566,13 +741,39 @@ mod tests {
     fn depth_candidates_roundtrip() {
         let status = LayerStatus { perf: None,
             depth: vec![
-                DepthStatus { width: 1920, height: 1080, format: 126, samples: 1, draws: 300, vertices: 500_000, passes: 2, load: "clear".into(), store: "store".into(), reversed: Some(true), last_pass: 3, chosen: true, automatic: true, unusable: None, sampled: true, layout: 1000 },
-                DepthStatus { width: 2048, height: 2048, format: 126, samples: 4, draws: 10, vertices: 900, passes: 1, load: "load".into(), store: "dont_care".into(), reversed: None, last_pass: 0, chosen: false, automatic: false, unusable: Some("MSAA (precisa de resolve)".into()), sampled: false, layout: 0 },
+                DepthStatus { width: 1920, height: 1080, format: 126, samples: 1, draws: 300, vertices: 500_000, passes: 2, load: "clear".into(), store: "store".into(), reversed: Some(true), last_pass: 3, chosen: true, automatic: true, unusable: None, sampled: true, layout: 1000, ..Default::default() },
+                DepthStatus { width: 2048, height: 2048, format: 126, samples: 4, draws: 10, vertices: 900, passes: 1, load: "load".into(), store: "dont_care".into(), reversed: None, last_pass: 0, chosen: false, automatic: false, unusable: Some("MSAA (precisa de resolve)".into()), sampled: false, layout: 0, ..Default::default() },
             ],
             ..LayerStatus::default()
         };
         assert_eq!(LayerStatus::parse(&status.encode()).depth, status.depth);
         assert!(LayerStatus::parse("depth=*\t1x1\n").depth.is_empty(), "linha curta é ignorada");
+    }
+
+    #[test]
+    fn the_structured_depth_telemetry_roundtrips_within_the_byte_budget() {
+        let sig = crate::DepthSignature { width: 1920, height: 1080, format: 129, samples: 4, usage: 32, mip_levels: 1, array_layers: 1, occurrence: 1 };
+        let status = LayerStatus {
+            depth: vec![DepthStatus { width: 1920, height: 1080, format: 129, samples: 4, draws: 300, vertices: 500_000, passes: 2, load: "clear".into(), store: "store".into(), reversed: Some(true), last_pass: 3, chosen: true, automatic: true, sampled: true, layout: 1000, signature: Some(sig), greater: 280, less: 5, first_clear_milli: Some(0), area: (1920, 1080), area_offset: (0, 0), viewport_milli: [0, 1_080_000, 1_920_000, -1_080_000], viewport_source: "dynamic".into(), viewport_changes: 2, colors: "44:Clear:Store:1:0".into(), clears: 3, scene_clears: 2, partial_clears: 1, stencil_only_clears: 0, ..Default::default() }],
+            depth_passes: "x".repeat(700),
+            depth_diag: Some(DepthDiag { frame: 1234, capture: "clear:2".into(), since_frame: 1000, state: "sticky".into(), margin_draws: 42, snapshot_age: Some(1), pre_transform: 1, submits: 9999, sticky_frames: 10, auto_clear: 2, auto_pass: None }),
+            depth_clears: vec![DepthClearStatus { draws_before: 333, splittable: true, kind: "attachments".into(), depth: true, stencil: false, partial: false, counted: true }],
+            depth_pass_list: vec![DepthPassStatus { draws: 311, indirect: 0, load: "clear".into(), store: "store".into(), area: (1920, 1080), area_offset: (0, 0) }],
+            app: "Jogo".into(),
+            ..LayerStatus::default()
+        };
+        let text = status.encode();
+        assert!(text.len() <= MAX_STATUS_BYTES, "{} bytes", text.len());
+        let back = LayerStatus::parse(&text);
+        assert_eq!(back.depth, status.depth);
+        assert_eq!(back.depth_diag, status.depth_diag);
+        assert_eq!(back.depth_clears, status.depth_clears);
+        assert_eq!(back.depth_pass_list, status.depth_pass_list);
+        // Layer antiga (sem os campos novos): parse tolerante, assinatura ausente.
+        let old = LayerStatus::parse("app=Jogo\ndepth=*\t1920x1080\t129\t1\t10\t100\t1\tclear\tstore\tyes\t0\t\tsampled\t1000\tauto\n");
+        assert_eq!(old.depth.len(), 1);
+        assert_eq!(old.depth[0].signature, None);
+        assert_eq!(old.depth_diag, None);
     }
 
     #[test]
@@ -586,7 +787,7 @@ mod tests {
     #[test]
     fn encoding_keeps_the_most_recent_swapchains_within_the_size_limit() {
         let many: Vec<_> = (0..40).map(|i| swapchain(1000 + i, 1000, EffectState::Failed("x".repeat(500)))).collect();
-        let text = LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "A".repeat(500), swapchains: many }.encode();
+        let text = LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), depth_diag: None, depth_clears: Vec::new(), depth_pass_list: Vec::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "A".repeat(500), swapchains: many }.encode();
         assert!(text.len() <= MAX_STATUS_BYTES, "{} bytes", text.len());
         let back = LayerStatus::parse(&text);
         assert!(back.app.len() <= 120, "o nome do jogo é cortado");
@@ -597,7 +798,7 @@ mod tests {
     #[test]
     fn control_characters_cannot_break_the_format() {
         let s = LayerStatus { perf: None,
-            depth: Vec::new(), depth_passes: String::new(),
+            depth: Vec::new(), depth_passes: String::new(), depth_diag: None, depth_clears: Vec::new(), depth_pass_list: Vec::new(),
             techniques: Vec::new(),
             exe: String::new(), proton: None,
             app: "Jogo\nswapchain=1x1 44 3 ready".into(),
@@ -614,13 +815,13 @@ mod tests {
         let writer = StatusWriter::create_in(&d).unwrap();
         assert!(live_layers_in(&d, Duration::ZERO).unwrap().is_empty(), "sem nada publicado ainda");
 
-        let status = LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "RocketLeague.exe".into(), swapchains: vec![swapchain(1920, 1080, EffectState::Ready)] };
+        let status = LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), depth_diag: None, depth_clears: Vec::new(), depth_pass_list: Vec::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "RocketLeague.exe".into(), swapchains: vec![swapchain(1920, 1080, EffectState::Ready)] };
         writer.publish(&status).unwrap();
         let live = live_layers_in(&d, Duration::ZERO).unwrap();
         assert_eq!(live.len(), 1);
         assert_eq!(live[0].status, status);
 
-        let newer = LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "RocketLeague.exe".into(), swapchains: vec![swapchain(1914, 1048, EffectState::Waiting)] };
+        let newer = LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), depth_diag: None, depth_clears: Vec::new(), depth_pass_list: Vec::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "RocketLeague.exe".into(), swapchains: vec![swapchain(1914, 1048, EffectState::Waiting)] };
         writer.publish(&newer).unwrap();
         assert_eq!(live_layers_in(&d, Duration::ZERO).unwrap()[0].status, newer, "a publicação nova substitui a antiga");
 
@@ -634,8 +835,8 @@ mod tests {
         let d = dir("two");
         let a = StatusWriter::create_in(&d).unwrap();
         let b = StatusWriter::create_in(&d).unwrap();
-        a.publish(&LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "A".into(), swapchains: vec![] }).unwrap();
-        b.publish(&LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "B".into(), swapchains: vec![] }).unwrap();
+        a.publish(&LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), depth_diag: None, depth_clears: Vec::new(), depth_pass_list: Vec::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "A".into(), swapchains: vec![] }).unwrap();
+        b.publish(&LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), depth_diag: None, depth_clears: Vec::new(), depth_pass_list: Vec::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "B".into(), swapchains: vec![] }).unwrap();
         let mut apps: Vec<_> = live_layers_in(&d, Duration::ZERO).unwrap().into_iter().map(|l| l.status.app).collect();
         apps.sort();
         assert_eq!(apps, ["A", "B"]);
@@ -645,7 +846,7 @@ mod tests {
     fn a_dead_layers_file_is_pruned_by_the_reader() {
         let d = dir("dead");
         let writer = StatusWriter::create_in(&d).unwrap();
-        writer.publish(&LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "Morto".into(), swapchains: vec![] }).unwrap();
+        writer.publish(&LayerStatus { perf: None, depth: Vec::new(), depth_passes: String::new(), depth_diag: None, depth_clears: Vec::new(), depth_pass_list: Vec::new(), techniques: Vec::new(), exe: String::new(), proton: None, app: "Morto".into(), swapchains: vec![] }).unwrap();
         writer.abandon(); // solta o flock sem apagar: é o que acontece quando o processo morre
         assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "o arquivo ficou para trás");
 

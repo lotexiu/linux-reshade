@@ -99,6 +99,8 @@ pub struct HomeSnapshot {
     pub depth_clears: Vec<crate::DepthClear>,
     pub depth_passes: Vec<crate::DepthPass>,
     pub depth_pick: ipc::DepthPick,
+    /// O diagnóstico de depth copiável (legível + JSON) do jogo aberto.
+    pub depth_diagnostic: String,
     /// Proton e modo seguro do jogo escolhido (`None`: preset global, sem jogo).
     pub proton: Option<crate::ProtonView>,
     /// A última mensagem para o usuário; some na próxima ação.

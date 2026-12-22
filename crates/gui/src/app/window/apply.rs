@@ -99,7 +99,7 @@ impl Ui {
             }
 
             self.depth_button.set_visible(!s.depth_choices.is_empty());
-            self.depth_view.set(&s.depth_choices, &s.depth_clears, &s.depth_passes, s.depth_pick, self.stack.visible_child_name().as_deref() == Some("depth"));
+            self.depth_view.set(&s.depth_choices, &s.depth_clears, &s.depth_passes, s.depth_pick, &s.depth_diagnostic, self.stack.visible_child_name().as_deref() == Some("depth"));
 
             // A página "Adicionar efeito" (só monta a lista enquanto está na tela).
             self.add_view.set(&s.effects, &s.folders, &s.infos, s.analysis, self.stack.visible_child_name().as_deref() == Some("add"));

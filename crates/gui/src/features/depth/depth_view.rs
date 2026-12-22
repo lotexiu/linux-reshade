@@ -21,6 +21,7 @@ pub struct DepthView {
     rows: Cell<usize>,
     /// O que muda a todo quadro (os números dos textos): atualizado no lugar, sem refazer a lista (refazer tira o clique do botão de opção).
     live: RefCell<Vec<Box<dyn Fn(&[DepthChoice], &[DepthClear], &[DepthPass])>>>,
+    diagnostic: RefCell<String>,
 }
 
 impl DepthView {
@@ -53,7 +54,20 @@ impl DepthView {
         root.append(&top);
         root.append(&intro);
         root.append(&scroller);
-        Rc::new(Self { root, list, on_change: RefCell::new(None), building: Cell::new(false), signature: RefCell::new(String::new()), rows: Cell::new(0), live: RefCell::new(Vec::new()) })
+        let view = Rc::new(Self { root, list, on_change: RefCell::new(None), building: Cell::new(false), signature: RefCell::new(String::new()), rows: Cell::new(0), live: RefCell::new(Vec::new()), diagnostic: RefCell::new(String::new()) });
+        // Copiar o diagnóstico estruturado (legível + JSON) para mandar junto de um relato.
+        let copy = gtk::Button::with_label(tr("Copy depth diagnostic"));
+        copy.set_tooltip_text(Some(tr("Copies the structured depth diagnostic (candidates, capture point, margin, snapshot age) to paste into a report.")));
+        copy.connect_clicked({
+            let weak = Rc::downgrade(&view);
+            move |button| {
+                if let Some(me) = weak.upgrade() {
+                    button.clipboard().set_text(&me.diagnostic.borrow());
+                }
+            }
+        });
+        view.root.append(&copy);
+        view
     }
 
     pub fn connect_changed(&self, f: impl Fn(DepthPick) + 'static) {
@@ -66,7 +80,8 @@ impl DepthView {
     }
 
     /// Mostra as candidatas e o pedido atual. Só refaz a lista se algo mudou e a página está na tela.
-    pub fn set(self: &Rc<Self>, choices: &[DepthChoice], clears: &[DepthClear], passes: &[DepthPass], pick: DepthPick, shown: bool) {
+    pub fn set(self: &Rc<Self>, choices: &[DepthChoice], clears: &[DepthClear], passes: &[DepthPass], pick: DepthPick, diagnostic: &str, shown: bool) {
+        *self.diagnostic.borrow_mut() = diagnostic.to_string();
         if !shown {
             return;
         }
@@ -116,7 +131,8 @@ impl DepthView {
             if let Some(why) = &c.unusable {
                 details = Some(fmt(if c.blocking { "Unusable: {}" } else { "May not give the expected result: {}" }, &[why]));
             }
-            let row = option(&c.label, details.as_deref(), pick == DepthPick::Candidate(c.number), Some(&first.1), None, DepthPick::Candidate(c.number), &weak);
+            let wanted = c.signature.map_or(DepthPick::Candidate(c.number), DepthPick::Signature);
+            let row = option(&c.label, details.as_deref(), pick == wanted || pick == DepthPick::Candidate(c.number), Some(&first.1), None, wanted, &weak);
             if let Some(why) = &c.unusable {
                 if c.blocking {
                     row.1.set_sensitive(false);

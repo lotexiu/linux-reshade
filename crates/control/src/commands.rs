@@ -310,6 +310,7 @@ pub fn run(command: Command, state: &ipc::Writer) -> ExitCode {
         }
         Command::Config { init, dir } => config_command(init, dir),
         Command::DepthPick { pick, layer } => depth_pick(pick, layer),
+        Command::DepthDiag { json, layer } => depth_diag(json, layer),
         Command::DepthPolicy { changes, layer } => depth_policy(changes, layer),
         Command::Preset { action, game, file } => crate::preset_cmd::run(action, game, file),
         Command::Proton { game, mode } => proton(game, mode),
@@ -538,6 +539,36 @@ fn depth_pick(pick: DepthPick, layer: Option<String>) -> ExitCode {
                 DepthPick::Clear(n) => fmt("depth before clear {}", &[&n]),
             }),
             Err(e) => return fail(format!("{}: {e}", l.id)),
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// `lrctl depth diag [--json]`: o diagnóstico estruturado (arquivo da layer; sem ele, montado do status).
+fn depth_diag(json: bool, layer: Option<String>) -> ExitCode {
+    let layers = match ipc::live_layers() {
+        Ok(l) => l,
+        Err(e) => return fail(fmt("could not list the layers: {}", &[&e])),
+    };
+    let targets: Vec<LiveLayer> = match layer {
+        Some(query) => match layers::find(&layers, &query) {
+            Ok(l) => vec![l.clone()],
+            Err(e) => return fail(e),
+        },
+        None => layers,
+    };
+    if targets.is_empty() {
+        return fail(tr("no game with the layer active"));
+    }
+    for l in targets {
+        let diagnostic = ipc::DepthDiagnostic::from_status(l.status.game_id(), &l.status);
+        if json {
+            print!("{}", ipc::read_depth_diagnostic(&l.id).unwrap_or_else(|| diagnostic.to_json()));
+        } else {
+            print!("{}", diagnostic.to_human());
+            if let Some(file) = ipc::read_depth_diagnostic(&l.id) {
+                print!("{file}");
+            }
         }
     }
     ExitCode::SUCCESS

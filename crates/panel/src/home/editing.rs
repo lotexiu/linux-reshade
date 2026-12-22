@@ -110,7 +110,9 @@ impl Home {
         });
     }
 
-    /// Escolhe a profundidade do jogo aberto (a layer lê o pedido em poucos quadros). Vale até o jogo fechar.
+    /// Escolhe a profundidade do jogo aberto (a layer lê o pedido em poucos quadros). A escolha
+    /// completa (assinatura + ponto de captura + orientação) fica no `game.ini` do jogo: trocar a
+    /// candidata preserva o ponto, e trocar o ponto preserva a candidata.
     pub fn set_depth_pick(&mut self, pick: ipc::DepthPick) {
         let Some(id) = self.game.clone() else { return };
         let Some(layer) = self.snapshot.layers.iter().find(|l| l.status.game_id() == id) else {
@@ -118,11 +120,36 @@ impl Home {
             return;
         };
         let layer_id = layer.id.clone();
-        match ipc::set_depth_pick(&layer_id, pick) {
+        let mut record = self
+            .presets_dir
+            .as_deref()
+            .and_then(|dir| game::depth_choice(dir, &id))
+            .and_then(|t| ipc::DepthChoiceRecord::parse(&t))
+            .unwrap_or_default();
+        match pick {
+            ipc::DepthPick::Auto => record = ipc::DepthChoiceRecord::default(),
+            ipc::DepthPick::Signature(sig) => {
+                record.signature = Some(sig);
+                record.legacy_candidate = None;
+                record.reversed = layer.status.depth.iter().find(|d| d.signature == Some(sig)).and_then(|d| d.reversed).or(record.reversed);
+            }
+            ipc::DepthPick::Candidate(n) => {
+                // Número só de layer antiga sem assinatura: resolve se der, senão guarda o número.
+                match layer.status.depth.get(n as usize - 1).and_then(|d| d.signature) {
+                    Some(sig) => {
+                        record.signature = Some(sig);
+                        record.legacy_candidate = None;
+                    }
+                    None => record.legacy_candidate = Some(n),
+                }
+            }
+            ipc::DepthPick::Pass(n) => record.capture = ipc::DepthCapture::Pass(n),
+            ipc::DepthPick::Clear(n) => record.capture = ipc::DepthCapture::Clear(n),
+        }
+        match ipc::set_depth_request(&layer_id, record.into()) {
             Ok(()) => {
-                // Lembra para as próximas vezes que o jogo abrir (o `game.ini` do jogo).
                 if let Some(dir) = &self.presets_dir
-                    && let Err(e) = game::set_depth_choice(dir, &id, pick.text().as_deref())
+                    && let Err(e) = game::set_depth_choice(dir, &id, record.text().as_deref())
                 {
                     self.done(Some(fmt("the choice applies now, but it could not be saved to game.ini: {}", &[&e])));
                 }
