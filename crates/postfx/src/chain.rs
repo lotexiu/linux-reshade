@@ -231,6 +231,12 @@ impl Chain {
         self.effects.iter().map(|e| e.command_buffer(index)).collect()
     }
 
+    /// Como [`Chain::command_buffers`], reaproveitando `out` (o caminho do present, sem alocar por quadro).
+    pub fn command_buffers_into(&self, index: usize, out: &mut Vec<vk::CommandBuffer>) {
+        out.clear();
+        out.extend(self.effects.iter().map(|e| e.command_buffer(index)));
+    }
+
     /// O trabalho gravado por quadro da cadeia inteira (soma das etapas).
     pub fn frame_counts(&self) -> FrameCounts {
         let mut total = FrameCounts::default();

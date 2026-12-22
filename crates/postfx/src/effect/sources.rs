@@ -178,29 +178,42 @@ impl Sources {
     }
 
     /// Calcula os valores do frame e devolve `(deslocamento, bytes)` para escrever no buffer de uniforms.
+    /// As escritas deste frame numa lista nova (só testes; o caminho do quadro é o `_into`).
+    #[cfg(test)]
     pub fn evaluate(&mut self, frame: &FrameInfo) -> Vec<(usize, Vec<u8>)> {
+        let mut writes = Vec::new();
+        self.evaluate_into(frame, &mut writes);
+        writes
+    }
+
+    /// As escritas deste frame, reaproveitando os buffers de `writes` (sem alocar por quadro depois
+    /// do primeiro): a lista e os bytes de cada fonte ficam guardados por quem chama.
+    pub fn evaluate_into(&mut self, frame: &FrameInfo, writes: &mut Vec<(usize, Vec<u8>)>) {
         // Deixa o gerador diferente a cada frame mesmo se o chamador não pedir nenhum `random`.
         self.rng ^= u64::from(frame.frame_count).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-        let mut writes = Vec::with_capacity(self.list.len());
+        while writes.len() < self.list.len() {
+            writes.push((0, Vec::new()));
+        }
+        writes.truncate(self.list.len());
         let mut pingpong_index = 0;
         for i in 0..self.list.len() {
             let src = self.list[i];
-            let values: Vec<f32> = match src.kind {
-                Kind::Timer => vec![frame.time_ms],
-                Kind::FrameTime => vec![frame.frame_time_ms],
-                Kind::FrameCount => vec![frame.frame_count as f32],
-                Kind::Date => frame.date.to_vec(),
-                Kind::FpsAvg => vec![frame.fps_avg],
-                Kind::FpsMin => vec![frame.fps_min],
-                Kind::FpsMax => vec![frame.fps_max],
-                Kind::FpsLow1 => vec![frame.fps_low1],
-                Kind::Busy => vec![frame.busy],
-                Kind::OverlayActive => vec![self.active as f32],
-                Kind::OverlayOpen => vec![f32::from(self.active != 0)],
+            let (values, count): ([f32; 4], usize) = match src.kind {
+                Kind::Timer => ([frame.time_ms, 0.0, 0.0, 0.0], 1),
+                Kind::FrameTime => ([frame.frame_time_ms, 0.0, 0.0, 0.0], 1),
+                Kind::FrameCount => ([frame.frame_count as f32, 0.0, 0.0, 0.0], 1),
+                Kind::Date => (frame.date, 4),
+                Kind::FpsAvg => ([frame.fps_avg, 0.0, 0.0, 0.0], 1),
+                Kind::FpsMin => ([frame.fps_min, 0.0, 0.0, 0.0], 1),
+                Kind::FpsMax => ([frame.fps_max, 0.0, 0.0, 0.0], 1),
+                Kind::FpsLow1 => ([frame.fps_low1, 0.0, 0.0, 0.0], 1),
+                Kind::Busy => ([frame.busy, 0.0, 0.0, 0.0], 1),
+                Kind::OverlayActive => ([self.active as f32, 0.0, 0.0, 0.0], 1),
+                Kind::OverlayOpen => ([f32::from(self.active != 0), 0.0, 0.0, 0.0], 1),
                 Kind::Random { min, max } => {
                     let r = self.next_unit();
                     // int: inclusivo nos dois extremos, como o `rand() % (max-min+1)` do ReShade.
-                    vec![if src.base == ScalarBase::Float { min + r * (max - min) } else { min + (r * (max - min + 1.0)).floor() }]
+                    ([if src.base == ScalarBase::Float { min + r * (max - min) } else { min + (r * (max - min + 1.0)).floor() }, 0.0, 0.0, 0.0], 1)
                 }
                 Kind::PingPong { min, max, step_min, step_max } => {
                     let inc_per_second = if step_max == 0.0 { step_min } else { step_min + self.next_unit() * (step_max - step_min) };
@@ -215,11 +228,13 @@ impl Sources {
                         state[0] = min;
                         state[1] = 1.0;
                     }
-                    vec![state[0], state[1]]
+                    ([state[0], state[1], 0.0, 0.0], 2)
                 }
             };
-            let mut bytes = Vec::with_capacity(values.len() * 4);
-            for v in values.iter().take(src.rows.max(1)) {
+            let (offset, bytes) = &mut writes[i];
+            *offset = src.offset;
+            bytes.clear();
+            for v in values.iter().take(count.min(src.rows.max(1))) {
                 match src.base {
                     ScalarBase::Int => bytes.extend_from_slice(&(*v as i32).to_le_bytes()),
                     ScalarBase::Uint => bytes.extend_from_slice(&(*v as u32).to_le_bytes()),
@@ -227,9 +242,7 @@ impl Sources {
                     _ => bytes.extend_from_slice(&v.to_le_bytes()),
                 }
             }
-            writes.push((src.offset, bytes));
         }
-        writes
     }
 }
 

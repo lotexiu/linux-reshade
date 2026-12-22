@@ -193,6 +193,8 @@ pub struct Effect {
     command_buffers: Vec<vk::CommandBuffer>,
     /// Uniforms alimentados pelo runtime (`source = "timer"` etc.).
     sources: Sources,
+    /// Buffers reaproveitados das escritas das fontes (sem alocar por quadro).
+    sources_scratch: Vec<(usize, Vec<u8>)>,
 }
 
 /// A textura vem de um arquivo de imagem (`source = "..."`)?
@@ -363,9 +365,12 @@ impl Effect {
         if self.sources.is_empty() {
             return;
         }
-        for (offset, bytes) in self.sources.evaluate(frame) {
-            unsafe { self.write_uniforms(index, offset, &bytes) };
+        let mut writes = std::mem::take(&mut self.sources_scratch);
+        self.sources.evaluate_into(frame, &mut writes);
+        for (offset, bytes) in &writes {
+            unsafe { self.write_uniforms(index, *offset, bytes) };
         }
+        self.sources_scratch = writes;
     }
 
     /// O controle que a pessoa está editando agora (`overlay_active` dos efeitos que o usam).

@@ -314,10 +314,15 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
         }
 
         let waits = std::slice::from_raw_parts(info.p_wait_semaphores, info.wait_semaphore_count as usize);
+        // As listas do envio são reaproveitadas entre presents (sem alocar por quadro).
+        let mut scratch = std::mem::take(&mut built.scratch);
         // ALL_COMMANDS: nada do efeito pode começar antes de o jogo terminar de desenhar o frame.
-        let stages = vec![vk::PipelineStageFlags::ALL_COMMANDS; waits.len()];
-        let effects = built.chain.command_buffers(index);
-        let mut command_buffers = Vec::with_capacity(effects.len() * 2 + 3);
+        scratch.stages.clear();
+        scratch.stages.resize(waits.len(), vk::PipelineStageFlags::ALL_COMMANDS);
+        built.chain.command_buffers_into(index, &mut scratch.effects);
+        let effects = &scratch.effects;
+        let command_buffers = &mut scratch.command_buffers;
+        command_buffers.clear();
         let mut timed = false;
         if measure && let Some(timer) = &built.gpu && timer.stamps.get(index).is_some_and(|c| c.len() == effects.len() + 2) {
             // Carimbos: antes da cópia de profundidade, depois dela (o intervalo dela é o primeiro) e
@@ -333,19 +338,27 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
             timed = true;
         } else {
             command_buffers.extend(depth_copy);
-            command_buffers.extend(effects);
+            command_buffers.extend(effects.iter().copied());
         }
         // Modo "ressinalizar": o envio dos efeitos espera os semáforos do jogo e os sinaliza DE NOVO, e o present segue esperando os mesmos
         // semáforos que o jogo entregou (a lista de espera do present não é trocada). O DXVK novo (3.x) usa `VK_EXT_swapchain_maintenance1`
         // (fence de apresentação) e `present_id2`, que contam com o que o present espera de fato. Padrão: trocar pelo nosso semáforo.
         let resignal = allow_resignal && data.depth.resignal_on() && !waits.is_empty();
-        let signal: Vec<vk::Semaphore> = if resignal { waits.to_vec() } else { vec![built.semaphores[index]] };
+        scratch.signal.clear();
+        if resignal {
+            scratch.signal.extend_from_slice(waits);
+        } else {
+            scratch.signal.push(built.semaphores[index]);
+        }
         let submit = vk::SubmitInfo::default()
             .wait_semaphores(waits)
-            .wait_dst_stage_mask(&stages)
-            .command_buffers(&command_buffers)
-            .signal_semaphores(&signal);
-        match crate::queue_lock::with(queue.as_raw(), || data.device.queue_submit(queue, &[submit], fence)) {
+            .wait_dst_stage_mask(&scratch.stages)
+            .command_buffers(&scratch.command_buffers)
+            .signal_semaphores(&scratch.signal);
+        let submitted = crate::queue_lock::with(queue.as_raw(), || data.device.queue_submit(queue, &[submit], fence));
+        let signal0 = scratch.signal.first().copied();
+        built.scratch = scratch;
+        match submitted {
             Ok(()) => {
                 // Depois do submit os semáforos do jogo já foram consumidos/ressinalizados:
                 // nada aqui pode panicar, senão o present original esperaria semáforo gasto.
@@ -356,7 +369,7 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
                     data.depth.resignal_applied.store(true, std::sync::atomic::Ordering::Relaxed);
                     None
                 } else {
-                    Some(signal[0])
+                    signal0
                 }
             }
             Err(e) => {

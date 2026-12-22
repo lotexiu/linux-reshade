@@ -96,6 +96,17 @@ struct Built {
     fences: Vec<vk::Fence>,
     /// Os carimbos de tempo da GPU (só com a medição de desempenho ligada); criados na primeira medição.
     gpu: Option<GpuTimer>,
+    /// Listas reaproveitadas do envio de cada present (sem alocar por quadro).
+    scratch: PresentScratch,
+}
+
+/// As listas do envio dos efeitos, guardadas entre presents.
+#[derive(Default)]
+struct PresentScratch {
+    stages: Vec<vk::PipelineStageFlags>,
+    effects: Vec<vk::CommandBuffer>,
+    command_buffers: Vec<vk::CommandBuffer>,
+    signal: Vec<vk::Semaphore>,
 }
 
 /// Mede quanto a GPU gasta em cada efeito da cadeia: um carimbo de tempo entre um efeito e o seguinte (cada carimbo é um command

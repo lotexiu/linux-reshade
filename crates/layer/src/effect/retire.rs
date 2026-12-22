@@ -295,7 +295,7 @@ mod tests {
             let fence = device.create_fence(&vk::FenceCreateInfo::default(), None).expect("fence");
             assert!(!may_destroy(device.wait_for_fences(&[fence], true, 50_000_000)), "fence sem sinalizar não autoriza destruir");
             let owner = 0xFE11_CE00;
-            let built = Built { chain: Chain::default(), signature: Vec::new(), origin: Vec::new(), depth_key: Some((0xDEAD, 0)), skipped: Vec::new(), params: Vec::new(), semaphores: Vec::new(), fences: vec![fence], gpu: None };
+            let built = Built { chain: Chain::default(), signature: Vec::new(), origin: Vec::new(), depth_key: Some((0xDEAD, 0)), skipped: Vec::new(), params: Vec::new(), semaphores: Vec::new(), fences: vec![fence], gpu: None, scratch: Default::default() };
             retire_built(&device, owner, built, "teste");
             assert_eq!(retired_chains_touching(device.handle().as_raw(), Some(owner), None), 1);
             assert_eq!(retired_chains_touching(device.handle().as_raw(), None, Some(0xDEAD)), 1);
