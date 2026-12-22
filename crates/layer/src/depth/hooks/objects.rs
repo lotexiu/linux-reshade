@@ -16,62 +16,85 @@ pub(super) unsafe extern "system" fn create_image(
             }
             return vk::Result::ERROR_DEVICE_LOST;
         };
-        let c = &*p_create_info;
-        let is_depth = c.image_type == vk::ImageType::TYPE_2D && is_depth_format(c.format) && c.usage.contains(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT);
-        // Armado: acrescenta `SAMPLED` (sem MSAA, e só se o formato aceita) para os efeitos amostrarem a imagem original.
-        let mut patched = *c;
-        // Transitória não pode ser amostrada nem copiada (o uso dela é só anexo), e protegida
-        // não pode ser lida fora do contexto protegido: nessas, nem tenta patchear.
-        let patchable = !c.usage.contains(vk::ImageUsageFlags::TRANSIENT_ATTACHMENT) && !c.flags.contains(vk::ImageCreateFlags::PROTECTED);
-        if is_depth && data.depth.armed && patchable && (c.samples == vk::SampleCountFlags::TYPE_1 || msaa_sampleable(&data, c)) {
-            // `SAMPLED` para os efeitos lerem a original; `TRANSFER_SRC` para a foto de um passe (cópia). Só o que o formato aceita.
-            for (flag, feature) in [(vk::ImageUsageFlags::SAMPLED, vk::FormatFeatureFlags::SAMPLED_IMAGE), (vk::ImageUsageFlags::TRANSFER_SRC, vk::FormatFeatureFlags::TRANSFER_SRC)] {
-                if !c.usage.contains(flag) && format_supports(&data, c.format, c.tiling, feature) {
-                    patched.usage |= flag;
+        // Classe create de objeto: preparar/anotar é guardado; pânico vira pedido original
+        // (sem uso extra) ou sucesso sem anotação, nunca erro por defeito nosso.
+        let prepared = if data.is_dead() || data.depth.is_dead() {
+            None
+        } else {
+            match guarded(|| {
+                let c = &*p_create_info;
+                let is_depth = c.image_type == vk::ImageType::TYPE_2D && is_depth_format(c.format) && c.usage.contains(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT);
+                // Armado: acrescenta `SAMPLED` (sem MSAA, e só se o formato aceita) para os efeitos amostrarem a imagem original.
+                let mut patched = *c;
+                // Transitória não pode ser amostrada nem copiada (o uso dela é só anexo), e
+                // protegida não pode ser lida fora do contexto protegido: nem tenta patchear.
+                let patchable = !c.usage.contains(vk::ImageUsageFlags::TRANSIENT_ATTACHMENT) && !c.flags.contains(vk::ImageCreateFlags::PROTECTED);
+                if is_depth && data.depth.armed && patchable && (c.samples == vk::SampleCountFlags::TYPE_1 || msaa_sampleable(&data, c)) {
+                    // `SAMPLED` para os efeitos lerem a original; `TRANSFER_SRC` para a foto de um passe (cópia). Só o que o formato aceita.
+                    for (flag, feature) in [(vk::ImageUsageFlags::SAMPLED, vk::FormatFeatureFlags::SAMPLED_IMAGE), (vk::ImageUsageFlags::TRANSFER_SRC, vk::FormatFeatureFlags::TRANSFER_SRC)] {
+                        if !c.usage.contains(flag) && format_supports(&data, c.format, c.tiling, feature) {
+                            patched.usage |= flag;
+                        }
+                    }
+                }
+                (patched, is_depth)
+            }) {
+                Ok(prepared) => Some(prepared),
+                Err(()) => {
+                    data.depth.mark_dead("vkCreateImage");
+                    None
                 }
             }
-        }
+        };
+        let c = &*p_create_info;
         // Combinação que a checagem de formato não pega (esparsa, limites do driver): se a
         // criação patcheada falhar, volta ao pedido original e a imagem fica sem `SAMPLED`
         // (a candidata aparece recusada com motivo, o jogo não falha por causa da layer).
         let mut patched_result = vk::Result::SUCCESS;
-        let (result, fell_back) = crate::swapchain::create_with_fallback(patched.usage != c.usage, |use_patched| {
-            let attempt = if use_patched { &patched } else { c };
-            let result = (data.device.fp_v1_0().create_image)(device, attempt, p_allocator, p_image);
-            if use_patched {
-                patched_result = result;
-            }
-            result
-        });
+        let (result, fell_back) = match &prepared {
+            Some((patched, _)) => crate::swapchain::create_with_fallback(patched.usage != c.usage, |use_patched| {
+                let attempt = if use_patched { patched } else { c };
+                let result = (data.device.fp_v1_0().create_image)(device, attempt, p_allocator, p_image);
+                if use_patched {
+                    patched_result = result;
+                }
+                result
+            }),
+            None => ((data.device.fp_v1_0().create_image)(device, p_create_info, p_allocator, p_image), false),
+        };
         if fell_back && result == vk::Result::SUCCESS {
             log!("imagem de profundidade {}x{} criada sem o uso extra: a criação patcheada falhou ({})", c.extent.width, c.extent.height, patched_result.as_raw());
         }
-        let forward = if fell_back { c } else { &patched };
-        if result == vk::Result::SUCCESS {
-            // Imagem nova (talvez num handle reusado): nenhuma resposta/registro da anterior vale.
-            data.depth.screen.forget_image((*p_image).as_raw());
-            if !is_depth {
-                data.depth.images.lock_recover().remove(&(*p_image).as_raw());
-                data.depth.image_layouts.lock_recover().remove(&(*p_image).as_raw());
-            }
-            // Anexo transitório não pode ser partido numa limpeza (o conteúdo morre no fim do passe): anota a imagem
-            // para reconhecer as views dela depois. Handle reusado troca de lado conforme o uso novo.
-            let mut transient = data.depth.transient_images.lock_recover();
-            if c.usage.contains(vk::ImageUsageFlags::TRANSIENT_ATTACHMENT) {
-                transient.insert((*p_image).as_raw());
-            } else {
-                transient.remove(&(*p_image).as_raw());
-            }
-        }
-        if result == vk::Result::SUCCESS && is_depth {
-            let info = ImageInfo {
-                width: c.extent.width,
-                height: c.extent.height,
-                format: c.format.as_raw(),
-                samples: c.samples.as_raw(),
-                sampled: (*forward).usage.contains(vk::ImageUsageFlags::SAMPLED),
-            };
-            data.depth.images.lock_recover().insert((*p_image).as_raw(), info);
+        if result == vk::Result::SUCCESS && let Some((patched, is_depth)) = &prepared {
+            let sampled = if fell_back { c.usage } else { patched.usage }.contains(vk::ImageUsageFlags::SAMPLED);
+            let is_depth = *is_depth;
+            observe(&data, "vkCreateImage (anotando)", || {
+                // Imagem nova (talvez num handle reusado): nenhuma resposta/registro da anterior vale.
+                data.depth.screen.forget_image((*p_image).as_raw());
+                if !is_depth {
+                    data.depth.images.lock_recover().remove(&(*p_image).as_raw());
+                    data.depth.image_layouts.lock_recover().remove(&(*p_image).as_raw());
+                }
+                // Anexo transitório não pode ser partido numa limpeza (o conteúdo morre no fim do passe): anota a imagem
+                // para reconhecer as views dela depois. Handle reusado troca de lado conforme o uso novo.
+                let mut transient = data.depth.transient_images.lock_recover();
+                if c.usage.contains(vk::ImageUsageFlags::TRANSIENT_ATTACHMENT) {
+                    transient.insert((*p_image).as_raw());
+                } else {
+                    transient.remove(&(*p_image).as_raw());
+                }
+                drop(transient);
+                if is_depth {
+                    let info = ImageInfo {
+                        width: c.extent.width,
+                        height: c.extent.height,
+                        format: c.format.as_raw(),
+                        samples: c.samples.as_raw(),
+                        sampled,
+                    };
+                    data.depth.images.lock_recover().insert((*p_image).as_raw(), info);
+                }
+            });
         }
         result
     }
@@ -104,22 +127,39 @@ pub(super) unsafe fn format_supports(data: &DeviceData, format: vk::Format, tili
 
 pub(super) unsafe extern "system" fn destroy_image(device: vk::Device, image: vk::Image, p_allocator: *const vk::AllocationCallbacks<'_>) {
     unsafe {
+        if image == vk::Image::null() {
+            return;
+        }
         let Some(data) = data_of(device.as_raw()) else {
             if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkDestroyImage>("vkDestroyImage") {
                 next(device, image, p_allocator);
             }
             return;
         };
-        let tracked = data.depth.forget_image(image.as_raw());
-        if tracked {
-            crate::depth::resolve::forget_image(&data, image.as_raw());
-            // Os efeitos construídos com esta imagem têm uma view dela: precisam sair antes de ela ser destruída.
-            if crate::effect::on_depth_image_destroyed(&data, image.as_raw()) == crate::effect::DestroyOutcome::Retired {
-                crate::effect::note_leak(&format!("imagem de profundidade {:#x} ainda referenciada por cadeia aposentada", image.as_raw()));
-                return;
+        // Classe destroy: limpeza guardada. Roda mesmo com a profundidade morta: uma cadeia já
+        // construída pode ter view desta imagem. O repasse só não acontece onde a limpeza
+        // decide vazar de propósito (cadeia aposentada ainda referencia a imagem) ou panica
+        // (estado desconhecido) — destruir debaixo da view seria uso após destruição.
+        let forward = guarded(|| {
+            let tracked = data.depth.forget_image(image.as_raw());
+            if tracked {
+                crate::depth::resolve::forget_image(&data, image.as_raw());
+                // Os efeitos construídos com esta imagem têm uma view dela: precisam sair antes de ela ser destruída.
+                if crate::effect::on_depth_image_destroyed(&data, image.as_raw()) == crate::effect::DestroyOutcome::Retired {
+                    crate::effect::note_leak(&format!("imagem de profundidade {:#x} ainda referenciada por cadeia aposentada", image.as_raw()));
+                    return false;
+                }
+            }
+            true
+        });
+        match forward {
+            Ok(true) => (data.device.fp_v1_0().destroy_image)(device, image, p_allocator),
+            Ok(false) => {}
+            Err(()) => {
+                data.mark_dead("vkDestroyImage");
+                crate::effect::note_leak(&format!("imagem {:#x}: pânico capturado na limpeza do vkDestroyImage", image.as_raw()));
             }
         }
-        (data.device.fp_v1_0().destroy_image)(device, image, p_allocator);
     }
 }
 
@@ -139,28 +179,30 @@ pub(super) unsafe extern "system" fn create_image_view(
         };
         let result = (data.device.fp_v1_0().create_image_view)(device, p_create_info, p_allocator, p_view);
         if result == vk::Result::SUCCESS {
-            let image = (*p_create_info).image.as_raw();
-            let view = (*p_view).as_raw();
-            {
-                // Idem para a view: só interessa se ela é de uma imagem transitória (handle reusado troca de lado).
-                let transient_image = data.depth.transient_images.lock_recover().contains(&image);
-                let mut transient_views = data.depth.transient_views.lock_recover();
-                if transient_image {
-                    transient_views.insert((*p_view).as_raw());
-                } else {
-                    transient_views.remove(&(*p_view).as_raw());
+            observe(&data, "vkCreateImageView", || {
+                let image = (*p_create_info).image.as_raw();
+                let view = (*p_view).as_raw();
+                {
+                    // Só interessa se a view é de uma imagem transitória (handle reusado troca de lado).
+                    let transient_image = data.depth.transient_images.lock_recover().contains(&image);
+                    let mut transient_views = data.depth.transient_views.lock_recover();
+                    if transient_image {
+                        transient_views.insert(view);
+                    } else {
+                        transient_views.remove(&view);
+                    }
                 }
-            }
-            if data.depth.images.lock_recover().contains_key(&image) {
-                data.depth.views.lock_recover().insert(view, image);
-            } else {
-                data.depth.views.lock_recover().remove(&view);
-            }
-            if data.depth.is_on() && crate::effect::is_swapchain_image(&data, image) {
-                data.depth.screen.add_view(view);
-            } else {
-                data.depth.screen.forget_view(view);
-            }
+                if data.depth.images.lock_recover().contains_key(&image) {
+                    data.depth.views.lock_recover().insert(view, image);
+                } else {
+                    data.depth.views.lock_recover().remove(&view);
+                }
+                if data.depth.is_on() && crate::effect::is_swapchain_image(&data, image) {
+                    data.depth.screen.add_view(view);
+                } else {
+                    data.depth.screen.forget_view(view);
+                }
+            });
         }
         result
     }
@@ -182,21 +224,23 @@ pub(super) unsafe extern "system" fn create_framebuffer(
         };
         let result = (data.device.fp_v1_0().create_framebuffer)(device, p_create_info, p_allocator, p_framebuffer);
         if result == vk::Result::SUCCESS {
-            let c = &*p_create_info;
-            // Framebuffer sem imagens (imageless) não tem views aqui: as views vêm em cada início de passe.
-            if !c.p_attachments.is_null() && c.attachment_count > 0 {
-                let views: Vec<u64> = std::slice::from_raw_parts(c.p_attachments, c.attachment_count as usize).iter().map(|v| v.as_raw()).collect();
-                data.depth.screen.forget_framebuffer((*p_framebuffer).as_raw());
-                data.depth.screen.add_framebuffer((*p_framebuffer).as_raw(), &views);
-                let depth_views = data.depth.views.lock_recover();
-                if views.iter().any(|v| depth_views.contains_key(v)) {
-                    drop(depth_views);
-                    data.depth.framebuffers.lock_recover().insert((*p_framebuffer).as_raw(), views);
-                } else {
-                    drop(depth_views);
-                    data.depth.framebuffers.lock_recover().remove(&(*p_framebuffer).as_raw());
+            observe(&data, "vkCreateFramebuffer", || {
+                let c = &*p_create_info;
+                // Framebuffer sem imagens (imageless) não tem views aqui: as views vêm em cada início de passe.
+                if !c.p_attachments.is_null() && c.attachment_count > 0 {
+                    let views: Vec<u64> = std::slice::from_raw_parts(c.p_attachments, c.attachment_count as usize).iter().map(|v| v.as_raw()).collect();
+                    data.depth.screen.forget_framebuffer((*p_framebuffer).as_raw());
+                    data.depth.screen.add_framebuffer((*p_framebuffer).as_raw(), &views);
+                    let depth_views = data.depth.views.lock_recover();
+                    if views.iter().any(|v| depth_views.contains_key(v)) {
+                        drop(depth_views);
+                        data.depth.framebuffers.lock_recover().insert((*p_framebuffer).as_raw(), views);
+                    } else {
+                        drop(depth_views);
+                        data.depth.framebuffers.lock_recover().remove(&(*p_framebuffer).as_raw());
+                    }
                 }
-            }
+            });
         }
         result
     }
@@ -217,21 +261,43 @@ pub(super) unsafe extern "system" fn create_render_pass(
             return vk::Result::ERROR_DEVICE_LOST;
         };
         // Teste: guardar a profundidade que o render pass descartaria (cópia dos anexos com o `storeOp` trocado).
-        let mut attachments_copy: Vec<vk::AttachmentDescription> = Vec::new();
-        let mut patched = *p_create_info;
-        if data.depth.force_store && !(*p_create_info).p_attachments.is_null() {
-            attachments_copy = std::slice::from_raw_parts((*p_create_info).p_attachments, (*p_create_info).attachment_count as usize).to_vec();
-            for a in attachments_copy.iter_mut().filter(|a| is_depth_format(a.format) && a.store_op == vk::AttachmentStoreOp::DONT_CARE) {
-                a.store_op = vk::AttachmentStoreOp::STORE;
+        let mut prepared = if data.is_dead() || data.depth.is_dead() {
+            None
+        } else {
+            match guarded(|| {
+                let mut attachments_copy: Vec<vk::AttachmentDescription> = Vec::new();
+                let patched = *p_create_info;
+                if data.depth.force_store && !(*p_create_info).p_attachments.is_null() {
+                    attachments_copy = std::slice::from_raw_parts((*p_create_info).p_attachments, (*p_create_info).attachment_count as usize).to_vec();
+                    for a in attachments_copy.iter_mut().filter(|a| is_depth_format(a.format) && a.store_op == vk::AttachmentStoreOp::DONT_CARE) {
+                        a.store_op = vk::AttachmentStoreOp::STORE;
+                    }
+                }
+                (attachments_copy, patched)
+            }) {
+                Ok(prepared) => Some(prepared),
+                Err(()) => {
+                    data.depth.mark_dead("vkCreateRenderPass");
+                    None
+                }
             }
+        };
+        if let Some((attachments_copy, patched)) = &mut prepared && !attachments_copy.is_empty() {
             patched.p_attachments = attachments_copy.as_ptr();
         }
-        let forward: *const vk::RenderPassCreateInfo<'_> = if attachments_copy.is_empty() { p_create_info } else { &patched };
-        let (result, fell_back) = crate::swapchain::create_with_fallback(!attachments_copy.is_empty(), |use_patched| {
+        let forward: *const vk::RenderPassCreateInfo<'_> = match &prepared {
+            Some((attachments_copy, patched)) if !attachments_copy.is_empty() => patched,
+            _ => p_create_info,
+        };
+        // Store forçado que falha volta ao pedido original (a profundidade pode ficar sem
+        // guardar, mas o jogo abre).
+        let patched = forward != p_create_info;
+        let (result, fell_back) = crate::swapchain::create_with_fallback(patched, |use_patched| {
             (data.device.fp_v1_0().create_render_pass)(device, if use_patched { forward } else { p_create_info }, p_allocator, p_render_pass)
         });
         let forward = if fell_back { p_create_info } else { forward };
         if result == vk::Result::SUCCESS {
+            observe(&data, "vkCreateRenderPass (anotando)", || {
             let c = &*forward;
             if !c.p_attachments.is_null() {
                 let loads = std::slice::from_raw_parts(c.p_attachments, c.attachment_count as usize).iter().map(|a| load_op(a.load_op)).collect();
@@ -254,6 +320,7 @@ pub(super) unsafe extern "system" fn create_render_pass(
                     }
                 }
             }
+            });
         }
         result
     }
@@ -274,21 +341,44 @@ pub(super) unsafe extern "system" fn create_render_pass2(
             return vk::Result::ERROR_DEVICE_LOST;
         };
         let Some(next) = data.depth.next.create_render_pass2 else { return vk::Result::ERROR_EXTENSION_NOT_PRESENT };
-        let mut attachments_copy: Vec<vk::AttachmentDescription2> = Vec::new();
-        let mut patched = *p_create_info;
-        if data.depth.force_store && !(*p_create_info).p_attachments.is_null() {
-            attachments_copy = std::slice::from_raw_parts((*p_create_info).p_attachments, (*p_create_info).attachment_count as usize).to_vec();
-            for a in attachments_copy.iter_mut().filter(|a| is_depth_format(a.format) && a.store_op == vk::AttachmentStoreOp::DONT_CARE) {
-                a.store_op = vk::AttachmentStoreOp::STORE;
+        // Teste: guardar a profundidade que o render pass descartaria (cópia dos anexos com o `storeOp` trocado).
+        let mut prepared = if data.is_dead() || data.depth.is_dead() {
+            None
+        } else {
+            match guarded(|| {
+                let mut attachments_copy: Vec<vk::AttachmentDescription2> = Vec::new();
+                let patched = *p_create_info;
+                if data.depth.force_store && !(*p_create_info).p_attachments.is_null() {
+                    attachments_copy = std::slice::from_raw_parts((*p_create_info).p_attachments, (*p_create_info).attachment_count as usize).to_vec();
+                    for a in attachments_copy.iter_mut().filter(|a| is_depth_format(a.format) && a.store_op == vk::AttachmentStoreOp::DONT_CARE) {
+                        a.store_op = vk::AttachmentStoreOp::STORE;
+                    }
+                }
+                (attachments_copy, patched)
+            }) {
+                Ok(prepared) => Some(prepared),
+                Err(()) => {
+                    data.depth.mark_dead("vkCreateRenderPass2");
+                    None
+                }
             }
+        };
+        if let Some((attachments_copy, patched)) = &mut prepared && !attachments_copy.is_empty() {
             patched.p_attachments = attachments_copy.as_ptr();
         }
-        let forward: *const vk::RenderPassCreateInfo2<'_> = if attachments_copy.is_empty() { p_create_info } else { &patched };
-        let (result, fell_back) = crate::swapchain::create_with_fallback(!attachments_copy.is_empty(), |use_patched| {
+        let forward: *const vk::RenderPassCreateInfo2<'_> = match &prepared {
+            Some((attachments_copy, patched)) if !attachments_copy.is_empty() => patched,
+            _ => p_create_info,
+        };
+        // Store forçado que falha volta ao pedido original (a profundidade pode ficar sem
+        // guardar, mas o jogo abre).
+        let patched = forward != p_create_info;
+        let (result, fell_back) = crate::swapchain::create_with_fallback(patched, |use_patched| {
             next(device, if use_patched { forward } else { p_create_info }, p_allocator, p_render_pass)
         });
         let forward = if fell_back { p_create_info } else { forward };
         if result == vk::Result::SUCCESS {
+            observe(&data, "vkCreateRenderPass (anotando)", || {
             let c = &*forward;
             if !c.p_attachments.is_null() {
                 let loads = std::slice::from_raw_parts(c.p_attachments, c.attachment_count as usize).iter().map(|a| load_op(a.load_op)).collect();
@@ -311,6 +401,7 @@ pub(super) unsafe extern "system" fn create_render_pass2(
                     }
                 }
             }
+            });
         }
         result
     }
@@ -335,6 +426,7 @@ pub(super) unsafe extern "system" fn create_graphics_pipelines(
         let result = (data.device.fp_v1_0().create_graphics_pipelines)(device, cache, count, p_create_infos, p_allocator, p_pipelines);
         // Com sucesso parcial os handles inválidos são nulos; só anota os que existem.
         if result == vk::Result::SUCCESS && !p_create_infos.is_null() {
+            observe(&data, "vkCreateGraphicsPipelines", || {
             let infos = std::slice::from_raw_parts(p_create_infos, count as usize);
             let pipelines = std::slice::from_raw_parts(p_pipelines, count as usize);
             let mut map = data.depth.pipelines.write_recover();
@@ -355,6 +447,7 @@ pub(super) unsafe extern "system" fn create_graphics_pipelines(
                     map.remove(&pipeline.as_raw());
                 }
             }
+            });
         }
         result
     }
