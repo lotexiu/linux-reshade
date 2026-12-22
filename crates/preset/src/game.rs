@@ -17,6 +17,7 @@ pub const GAME_FILE: &str = "game.ini";
 pub const GLOBAL_PRESET: &str = "preset.ini";
 const PRESET_KEY: &str = "preset";
 const DEPTH_KEY: &str = "depth";
+const SAFE_MODE_KEY: &str = "safe_mode";
 
 /// De onde veio o preset escolhido.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +105,66 @@ pub fn set_depth_choice(presets_dir: &Path, game: &str, choice: Option<&str>) ->
     ini.save(&file)
 }
 
+/// O modo seguro de um jogo (não recriar a cadeia de efeitos com o jogo aberto; ver
+/// `docs/usuario/presets.md`): o interruptor manual guardado em `game.ini` (`safe_mode=`).
+/// `Auto` (sem a chave) segue a detecção de Proton; `On`/`Off` são a pessoa mandando, e
+/// mandam sobre a detecção — é a saída quando a detecção não sabe (ferramenta renomeada,
+/// contêiner escondendo o processo) ou quando ela erra.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SafeMode {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl SafeMode {
+    /// Como se grava no `game.ini`; `Auto` não grava chave nenhuma.
+    pub fn text(self) -> Option<&'static str> {
+        match self {
+            SafeMode::Auto => None,
+            SafeMode::On => Some("on"),
+            SafeMode::Off => Some("off"),
+        }
+    }
+
+    /// Valor desconhecido vale `Auto`: um `game.ini` editado à mão com erro não pode ligar
+    /// nem desligar o modo seguro sem a pessoa saber.
+    pub fn parse(text: &str) -> Self {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "on" | "true" | "1" | "yes" => SafeMode::On,
+            "off" | "false" | "0" | "no" => SafeMode::Off,
+            _ => SafeMode::Auto,
+        }
+    }
+}
+
+/// O interruptor de modo seguro do jogo (`safe_mode=on|off` no `game.ini`); sem chave, `Auto`.
+pub fn safe_mode(presets_dir: &Path, game: &str) -> SafeMode {
+    let Some(dir) = game_dir(presets_dir, game) else { return SafeMode::Auto };
+    let Ok(ini) = Ini::load(&dir.join(GAME_FILE)) else { return SafeMode::Auto };
+    ini.get("", SAFE_MODE_KEY).map_or(SafeMode::Auto, SafeMode::parse)
+}
+
+/// Grava o interruptor de modo seguro do jogo, preservando o resto do `game.ini` (preset,
+/// profundidade). `Auto` apaga a chave; sem `game.ini` e sem chave para gravar, não cria nada.
+pub fn set_safe_mode(presets_dir: &Path, game: &str, mode: SafeMode) -> io::Result<()> {
+    let dir = game_dir(presets_dir, game).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, fmt("invalid game id: {}", &[&format!("{:?}", game)])))?;
+    let file = dir.join(GAME_FILE);
+    if mode == SafeMode::Auto && !file.exists() {
+        return Ok(());
+    }
+    let mut ini = Ini::load(&file).unwrap_or_default();
+    match mode.text() {
+        Some(text) => ini.set("", SAFE_MODE_KEY, text),
+        None => {
+            ini.remove("", SAFE_MODE_KEY);
+        }
+    }
+    std::fs::create_dir_all(&dir)?;
+    ini.save(&file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,6 +205,29 @@ mod tests {
         set_depth_choice(&d.0, "Novo", None).unwrap();
         assert!(!d.0.join("Novo").exists());
         assert!(set_depth_choice(&d.0, "../x", Some("pass:1")).is_err());
+    }
+
+    #[test]
+    fn the_safe_mode_switch_is_kept_in_game_ini_and_auto_is_the_absence_of_the_key() {
+        let d = Dir::new("safe-mode");
+        // game.ini antigo, sem a chave: automático, e voltar para automático não cria arquivo.
+        assert_eq!(safe_mode(&d.0, "Jogo"), SafeMode::Auto);
+        set_safe_mode(&d.0, "Jogo", SafeMode::Auto).unwrap();
+        assert!(!d.0.join("Jogo").exists());
+        d.write("Jogo/game.ini", "; meu jogo\npreset=Noturno.ini\ndepth=pass:2\n");
+        set_safe_mode(&d.0, "Jogo", SafeMode::On).unwrap();
+        assert_eq!(safe_mode(&d.0, "Jogo"), SafeMode::On);
+        let text = fs::read_to_string(d.0.join("Jogo/game.ini")).unwrap();
+        assert!(text.contains("preset=Noturno.ini") && text.contains("depth=pass:2") && text.contains("safe_mode=on"), "{text}");
+        set_safe_mode(&d.0, "Jogo", SafeMode::Off).unwrap();
+        assert_eq!(safe_mode(&d.0, "Jogo"), SafeMode::Off);
+        set_safe_mode(&d.0, "Jogo", SafeMode::Auto).unwrap();
+        assert_eq!(safe_mode(&d.0, "Jogo"), SafeMode::Auto);
+        assert!(!fs::read_to_string(d.0.join("Jogo/game.ini")).unwrap().contains("safe_mode"));
+        // Valor editado à mão com erro não liga nem desliga nada.
+        d.write("Jogo/game.ini", "safe_mode=talvez\n");
+        assert_eq!(safe_mode(&d.0, "Jogo"), SafeMode::Auto);
+        assert!(set_safe_mode(&d.0, "../x", SafeMode::On).is_err());
     }
 
     #[test]

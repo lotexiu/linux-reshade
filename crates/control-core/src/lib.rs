@@ -12,6 +12,7 @@
 //! - [`presets`]: editar presets (técnicas, ordem, valores; preset de cada jogo)
 //! - [`select`]: escolher o efeito que a layer executa
 //! - [`watch`]: o vigia, que mantém compilado o que os jogos abertos precisam
+//! - [`proton`]: o modo seguro do Proton Experimental (interruptor manual × detecção da layer)
 
 pub use i18n;
 pub mod action;
@@ -28,6 +29,7 @@ pub mod maintenance;
 pub mod params;
 pub mod patches;
 pub mod presets;
+pub mod proton;
 pub mod select;
 pub mod shots;
 pub mod tech_keys;

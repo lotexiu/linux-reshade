@@ -272,3 +272,19 @@ fn depth_policy_values_cannot_inject_other_keys() {
     assert!(depth_policy_in(&dir, "layer-1").is_empty());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_safe_pending_marker_names_the_layer_and_clears() {
+    use super::*;
+    let dir = std::env::temp_dir().join(format!("lr-safe-pending-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(safe_pending_in(&dir, "Jogo"), None);
+    set_safe_pending_in(&dir, "Jogo", Some("layer-123-4")).unwrap();
+    assert_eq!(safe_pending_in(&dir, "Jogo").as_deref(), Some("layer-123-4"));
+    set_safe_pending_in(&dir, "Jogo", None).unwrap();
+    assert_eq!(safe_pending_in(&dir, "Jogo"), None);
+    // Id de jogo que sairia da pasta de estado não cria arquivo nenhum.
+    set_safe_pending_in(&dir, "../x", Some("layer-1")).unwrap();
+    assert_eq!(safe_pending_in(&dir, "../x"), None);
+    let _ = fs::remove_dir_all(&dir);
+}

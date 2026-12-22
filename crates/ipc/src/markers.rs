@@ -116,3 +116,41 @@ pub fn set_stats_on_in(dir: &std::path::Path, on: bool) -> io::Result<()> {
 pub fn set_stats_on(on: bool) -> io::Result<()> {
     set_stats_on_in(&state_dir(), on)
 }
+
+/// O marcador "há mudança de preset/definições esperando a próxima abertura" (`safe-pending-<jogo>`,
+/// com o id da layer dentro): o vigia o cria quando o modo seguro adia uma troca que recriaria a
+/// cadeia com o jogo aberto, e o painel o lê para mostrar o pendente. O id dentro separa um
+/// pendente de verdade de um marcador velho de uma sessão que já fechou.
+fn safe_pending_file(dir: &std::path::Path, game: &str) -> Option<PathBuf> {
+    (!game.is_empty() && !game.starts_with('.') && !game.contains(['/', '\\', '\0'])).then(|| dir.join(format!("safe-pending-{game}")))
+}
+
+pub fn set_safe_pending_in(dir: &std::path::Path, game: &str, layer_id: Option<&str>) -> io::Result<()> {
+    let Some(file) = safe_pending_file(dir, game) else { return Ok(()) };
+    match layer_id {
+        Some(id) => {
+            ensure_private_dir(dir)?;
+            write_private_file(&file, format!("{id}\n").as_bytes())
+        }
+        None => match fs::remove_file(&file) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        },
+    }
+}
+
+pub fn set_safe_pending(game: &str, layer_id: Option<&str>) -> io::Result<()> {
+    set_safe_pending_in(&state_dir(), game, layer_id)
+}
+
+/// O id da layer para a qual há mudança pendente neste jogo, se houver marcador.
+pub fn safe_pending_in(dir: &std::path::Path, game: &str) -> Option<String> {
+    let file = safe_pending_file(dir, game)?;
+    let text = read_control_file(&file, 1024)?;
+    let id = text.lines().next()?.trim();
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+pub fn safe_pending(game: &str) -> Option<String> {
+    safe_pending_in(&state_dir(), game)
+}
