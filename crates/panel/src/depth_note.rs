@@ -19,7 +19,7 @@ pub fn note(uses_depth: bool, layer: Option<&LiveLayer>) -> Option<DepthNote> {
         return uses_depth.then(|| DepthNote { text: tr("This preset has depth effects: they apply from the next time the game opens.").into(), attention: false });
     };
     let chosen = layer.status.depth.iter().find(|d| d.chosen);
-    let rule = rule_line(layer).map(|r| format!(" {r}")).unwrap_or_default();
+    let rule = [rule_line(layer), shadow_line(layer)].into_iter().flatten().map(|r| format!(" {r}")).collect::<String>();
     match (chosen, uses_depth) {
         (Some(d), true) if d.sampled && d.layout != 0 => {
             let orientation = match d.reversed {
@@ -133,6 +133,34 @@ pub fn rule_line(layer: &LiveLayer) -> Option<String> {
     };
     let age = diag.snapshot_age.map_or_else(|| tr("no snapshot yet").to_string(), |a| fmt("snapshot age {} frame(s)", &[&a]));
     Some(fmt("Rule: {}; capture {}; margin {} draws; {}.", &[&state, &diag.capture, &diag.margin_draws, &age]))
+}
+
+/// A linha do decisor shadow (fase 5): o que ele decidiria/absteria, sem mandar em nada.
+/// Margem em log-odds com duas casas; abstendo diz o motivo em vez de fingir escolha.
+pub fn shadow_line(layer: &LiveLayer) -> Option<String> {
+    let shadow = layer.status.depth_diag.as_ref()?.shadow.as_ref()?;
+    let margin = |milli: i32| format!("{:.2}", milli as f32 / 1000.0);
+    let candidate = match (&shadow.candidate, shadow.candidate_state.as_str()) {
+        (Some(sig), "decided" | "holding" | "switching") => fmt("shadow: {} margin {}", &[&sig.text(), &margin(shadow.candidate_margin_milli)]),
+        (Some(sig), "adopting") => fmt("shadow: adopting {} margin {}", &[&sig.text(), &margin(shadow.candidate_margin_milli)]),
+        _ => fmt("shadow: abstaining ({}) margin {}", &[&shadow.candidate_reason, &margin(shadow.candidate_margin_milli)]),
+    };
+    let boolean = |value: Option<bool>, state: &str| match (value, state) {
+        (Some(true), "decided" | "holding" | "switching") => tr("yes").to_string(),
+        (Some(false), "decided" | "holding" | "switching") => tr("no").to_string(),
+        _ => tr("abstaining").to_string(),
+    };
+    Some(fmt(
+        "{}; segment {} ({}); reversed {}; upside-down {}; color path {}.",
+        &[
+            &candidate,
+            &shadow.segment,
+            &shadow.segment_state,
+            &boolean(shadow.reversed, &shadow.reversed_state),
+            &boolean(shadow.upside, &shadow.upside_state),
+            &shadow.color_path,
+        ],
+    ))
 }
 
 pub fn parse_passes(summary: &str) -> Vec<DepthPass> {
@@ -256,6 +284,34 @@ mod tests {
         let list = choices(&layer(vec![ratio, msaa]));
         assert_eq!((list[0].unusable.is_some(), list[0].blocking), (true, false), "proporção diferente: dá para escolher, com aviso");
         assert_eq!((list[1].unusable.is_some(), list[1].blocking), (true, true), "MSAA sem SAMPLED: não dá");
+    }
+
+    #[test]
+    fn the_shadow_line_shows_decision_margin_or_abstention() {
+        let sig = ipc::DepthSignature { width: 1920, height: 1080, format: 129, samples: 1, usage: 32, mip_levels: 1, array_layers: 1, occurrence: 1 };
+        let mut status = LayerStatus::default();
+        status.depth_diag = Some(ipc::DepthDiag {
+            shadow: Some(ipc::DepthShadow {
+                candidate: Some(sig),
+                candidate_state: "decided".into(),
+                candidate_margin_milli: 1500,
+                segment: "clear:2".into(),
+                segment_state: "decided".into(),
+                reversed: Some(true),
+                reversed_state: "decided".into(),
+                upside_state: "abstain".into(),
+                color_path: "fullscreen_opaque".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let line = shadow_line(&LiveLayer { id: "l".into(), status: status.clone() }).unwrap();
+        assert!(line.contains("shadow: sig1:1920x1080") && line.contains("margin 1.50") && line.contains("segment clear:2"), "{line}");
+        status.depth_diag.as_mut().unwrap().shadow.as_mut().unwrap().candidate_state = "abstain".into();
+        status.depth_diag.as_mut().unwrap().shadow.as_mut().unwrap().candidate_reason = "margin_below_adoption".into();
+        let line = shadow_line(&LiveLayer { id: "l".into(), status }).unwrap();
+        assert!(line.contains("shadow: abstaining (margin_below_adoption)"), "{line}");
+        assert_eq!(shadow_line(&layer(Vec::new())), None, "layer antiga sem shadow: nada");
     }
 
     #[test]

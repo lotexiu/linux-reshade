@@ -501,7 +501,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
     // Shadow mode (fase 5, passo 1): o decisor novo roda sobre a mesma telemetria e só
     // loga/publica a divergência contra a cascata. Nada aqui alimenta `chosen`,
     // `snapshot_clear/pass` ou macros — o comportamento observável é o da cascata.
-    let _shadow_output = {
+    let shadow_output = {
         use crate::depth::shadow::{Capture as ShadowCapture, Cascade, CascadeState, Input as ShadowInput};
         let inputs: Vec<crate::depth::shadow::CandidateInput> = candidates
             .iter()
@@ -609,6 +609,41 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             sticky_frames: rule.sticky_frames,
             auto_clear: rule.auto_clear,
             auto_pass: rule.auto_pass,
+            shadow: Some(ipc::DepthShadow {
+                candidate: shadow_output.candidate.value,
+                candidate_state: shadow_output.candidate.state.text().into(),
+                candidate_margin_milli: shadow_output.candidate.margin_milli,
+                candidate_reason: shadow_output.candidate.reason.into(),
+                segment: shadow_output.segment.value.map_or_else(|| "none".to_string(), |c| c.text()),
+                segment_state: shadow_output.segment.state.text().into(),
+                segment_margin_milli: shadow_output.segment.margin_milli,
+                segment_reason: shadow_output.segment.reason.into(),
+                reversed: shadow_output.reversed.value,
+                reversed_state: shadow_output.reversed.state.text().into(),
+                reversed_margin_milli: shadow_output.reversed.margin_milli,
+                reversed_reason: shadow_output.reversed.reason.into(),
+                upside: shadow_output.upside.value,
+                upside_state: shadow_output.upside.state.text().into(),
+                upside_margin_milli: shadow_output.upside.margin_milli,
+                upside_reason: shadow_output.upside.reason.into(),
+                color_path: shadow_output.path.text().into(),
+                counters: ipc::DepthShadowCounters {
+                    frames: shadow_output.counters.frames,
+                    informative: shadow_output.counters.informative,
+                    candidate_agree: shadow_output.counters.candidate_agree,
+                    candidate_diverge: shadow_output.counters.candidate_diverge,
+                    candidate_abstain: shadow_output.counters.candidate_abstain,
+                    segment_agree: shadow_output.counters.segment_agree,
+                    segment_diverge: shadow_output.counters.segment_diverge,
+                    segment_abstain: shadow_output.counters.segment_abstain,
+                    reversed_agree: shadow_output.counters.reversed_agree,
+                    reversed_diverge: shadow_output.counters.reversed_diverge,
+                    reversed_abstain: shadow_output.counters.reversed_abstain,
+                    upside_decided: shadow_output.counters.upside_decided,
+                    upside_abstain: shadow_output.counters.upside_abstain,
+                    manual_frames: shadow_output.counters.manual_frames,
+                },
+            }),
         };
         let clears: Vec<ipc::DepthClearStatus> = match &active {
             Some(c) => stats
@@ -665,6 +700,24 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
                 .transfers
                 .iter()
                 .map(|t| format!("{} src={:#x} dst={:#x} src_offset={:?} dst_offset={:?} extent={:?} regions={} flip_y={} src_depth={} dst_depth={} dst_screen={}", t.kind, t.src, t.dst, t.src_offset, t.dst_offset, t.extent, t.regions, t.flip_y, t.src_is_depth, t.dst_is_depth, t.dst_to_screen))
+                .collect(),
+            shadow: diag.shadow.clone(),
+            shadow_scores: shadow_output.scores[..shadow_output.score_count]
+                .iter()
+                .flatten()
+                .map(|s| {
+                    format!(
+                        "{} score_milli={} veto={} aspect_milli={} work_milli={} group_milli={} structure_milli={} stability_milli={}",
+                        s.signature.text(),
+                        s.score_milli,
+                        s.veto.unwrap_or("-"),
+                        s.aspect_milli,
+                        s.work_milli,
+                        s.group_milli,
+                        s.structure_milli,
+                        s.stability_milli
+                    )
+                })
                 .collect(),
         };
         crate::status::set_depth(candidates.iter().map(to_status).collect(), passes_summary, diag, clears, pass_list, diagnostic);

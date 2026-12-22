@@ -75,10 +75,14 @@ fn the_depth_diagnostic_is_json_and_human_and_survives_the_file() {
         clears: vec![DepthClearStatus { draws_before: 40, splittable: true, kind: "attachments".into(), depth: true, counted: true, ..Default::default() }],
         passes: vec![DepthPassStatus { draws: 40, load: "clear".into(), store: "store".into(), ..Default::default() }],
         transfers: vec!["blit flip_y=true".into()],
+        shadow: Some(DepthShadow { candidate: Some(sig), candidate_state: "abstain".into(), candidate_margin_milli: 300, candidate_reason: "margin_below_adoption".into(), segment: "none".into(), segment_state: "abstain".into(), segment_reason: "candidate_abstain".into(), reversed_state: "abstain".into(), reversed_reason: "candidate_abstain".into(), upside_state: "abstain".into(), upside_reason: "candidate_abstain".into(), color_path: "fullscreen_opaque".into(), ..Default::default() }),
+        shadow_scores: vec!["sig1:1920x1080:f129:s1:u32:m1:l1#1 score_milli=3200".into()],
     };
     let json = diagnostic.to_json();
     assert!(json.contains("\"version\":1") && json.contains("sig1:1920x1080:f129:s1:u32:m1:l1#1") && json.contains("\"snapshot_age\":1"), "{json}");
     assert!(diagnostic.to_human().contains("margin_draws=7"));
+    assert!(json.contains("\"shadow\":{") && json.contains("margin_below_adoption") && json.contains("candidate_scores"), "{json}");
+    assert!(diagnostic.to_human().contains("shadow: candidate=") && diagnostic.to_human().contains("shadow-score:"));
     write_depth_diagnostic_in(&dir, "layer-1", &diagnostic).unwrap();
     assert_eq!(read_depth_diagnostic_in(&dir, "layer-1").as_deref(), Some(json.as_str()));
     assert_eq!(read_depth_diagnostic_in(&dir, "../x"), None);

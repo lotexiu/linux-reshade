@@ -462,6 +462,12 @@ pub struct DepthDiagnostic {
     pub passes: Vec<crate::DepthPassStatus>,
     /// Transferências do quadro como linhas já formatadas (`blit src->dst offset... flip_y tela`).
     pub transfers: Vec<String>,
+    /// Decisor shadow (fase 5): o que ele decidiria/absteria e os contadores contra a
+    /// cascata. `None` numa layer antiga.
+    pub shadow: Option<crate::DepthShadow>,
+    /// Score do shadow por candidata, como linhas formatadas (componentes limitados),
+    /// para calibrar os pesos com jogos rotulados depois.
+    pub shadow_scores: Vec<String>,
 }
 
 fn json_escape(text: &str) -> String {
@@ -539,7 +545,34 @@ impl DepthDiagnostic {
             }
             out.push_str(&format!("\"{}\"", json_escape(t)));
         }
-        out.push_str("]}\n");
+        out.push_str("],\"shadow\":");
+        match &self.shadow {
+            None => out.push_str("null"),
+            Some(s) => {
+                let boolean = |b: Option<bool>| b.map_or_else(|| "null".to_string(), |v| v.to_string());
+                out.push_str(&format!(
+                    "{{\"candidate\":{},\"candidate_state\":\"{}\",\"candidate_margin_milli\":{},\"candidate_reason\":\"{}\",\"segment\":\"{}\",\"segment_state\":\"{}\",\"segment_margin_milli\":{},\"segment_reason\":\"{}\",\"reversed\":{},\"reversed_state\":\"{}\",\"reversed_margin_milli\":{},\"reversed_reason\":\"{}\",\"upside\":{},\"upside_state\":\"{}\",\"upside_margin_milli\":{},\"upside_reason\":\"{}\",\"color_path\":\"{}\",\"counters\":{{\"frames\":{},\"informative\":{},\"candidate_agree\":{},\"candidate_diverge\":{},\"candidate_abstain\":{},\"segment_agree\":{},\"segment_diverge\":{},\"segment_abstain\":{},\"reversed_agree\":{},\"reversed_diverge\":{},\"reversed_abstain\":{},\"upside_decided\":{},\"upside_abstain\":{},\"manual_frames\":{}}},\"candidate_scores\":[",
+                    s.candidate.map_or_else(|| "null".to_string(), |sig| format!("\"{}\"", sig.text())),
+                    json_escape(&s.candidate_state), s.candidate_margin_milli, json_escape(&s.candidate_reason),
+                    json_escape(&s.segment), json_escape(&s.segment_state), s.segment_margin_milli, json_escape(&s.segment_reason),
+                    boolean(s.reversed), json_escape(&s.reversed_state), s.reversed_margin_milli, json_escape(&s.reversed_reason),
+                    boolean(s.upside), json_escape(&s.upside_state), s.upside_margin_milli, json_escape(&s.upside_reason),
+                    json_escape(&s.color_path),
+                    s.counters.frames, s.counters.informative, s.counters.candidate_agree, s.counters.candidate_diverge,
+                    s.counters.candidate_abstain, s.counters.segment_agree, s.counters.segment_diverge, s.counters.segment_abstain,
+                    s.counters.reversed_agree, s.counters.reversed_diverge, s.counters.reversed_abstain,
+                    s.counters.upside_decided, s.counters.upside_abstain, s.counters.manual_frames,
+                ));
+                for (i, score) in self.shadow_scores.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&format!("\"{}\"", json_escape(score)));
+                }
+                out.push_str("]}");
+            }
+        }
+        out.push_str("}\n");
         out
     }
 
@@ -577,6 +610,24 @@ impl DepthDiagnostic {
         for t in &self.transfers {
             out.push_str(&format!("transfer: {t}\n"));
         }
+        if let Some(s) = &self.shadow {
+            out.push_str(&format!(
+                "shadow: candidate={} state={} margin_milli={} reason={} segment={} state={} margin_milli={} reason={} reversed={:?} state={} margin_milli={} reason={} upside={:?} state={} margin_milli={} reason={} color_path={} counters=frames:{},informative:{},candidate_agree:{},candidate_diverge:{},candidate_abstain:{},segment_agree:{},segment_diverge:{},segment_abstain:{},reversed_agree:{},reversed_diverge:{},reversed_abstain:{},upside_decided:{},upside_abstain:{},manual:{}\n",
+                s.candidate.map_or_else(|| "none".to_string(), |sig| sig.text()),
+                s.candidate_state, s.candidate_margin_milli, s.candidate_reason,
+                s.segment, s.segment_state, s.segment_margin_milli, s.segment_reason,
+                s.reversed, s.reversed_state, s.reversed_margin_milli, s.reversed_reason,
+                s.upside, s.upside_state, s.upside_margin_milli, s.upside_reason,
+                s.color_path,
+                s.counters.frames, s.counters.informative, s.counters.candidate_agree, s.counters.candidate_diverge,
+                s.counters.candidate_abstain, s.counters.segment_agree, s.counters.segment_diverge, s.counters.segment_abstain,
+                s.counters.reversed_agree, s.counters.reversed_diverge, s.counters.reversed_abstain,
+                s.counters.upside_decided, s.counters.upside_abstain, s.counters.manual_frames,
+            ));
+            for score in &self.shadow_scores {
+                out.push_str(&format!("shadow-score: {score}\n"));
+            }
+        }
         out
     }
 
@@ -597,6 +648,8 @@ impl DepthDiagnostic {
             clears: status.depth_clears.clone(),
             passes: status.depth_pass_list.clone(),
             transfers: Vec::new(),
+            shadow: diag.shadow,
+            shadow_scores: Vec::new(),
         }
     }
 }

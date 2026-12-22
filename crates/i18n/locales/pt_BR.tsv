@@ -683,3 +683,10 @@ usage: lrctl stats on|off|export [--csv|--json] [--seconds N]	uso: lrctl stats o
 no measurement to export: turn it on with 'lrctl stats on' and open a game with effects	sem medição para exportar: ligue com 'lrctl stats on' e abra um jogo com efeitos
 To compare before and after (same preset, same scene), export the series in a terminal: lrctl stats export --seconds 30 > series.csv (or --json).	Para comparar antes e depois (mesmo preset, mesma cena), exporte a série num terminal: lrctl stats export --seconds 30 > serie.csv (ou --json).
 Measured GPU cost per frame (turn measurement on in Settings > Performance)	Custo de GPU medido por quadro (ligue a medição em Configurações > Desempenho)
+shadow: {} margin {}	shadow: {} margem {}
+shadow: adopting {} margin {}	shadow: adotando {} margem {}
+shadow: abstaining ({}) margin {}	shadow: abstendo ({}) margem {}
+{}; segment {} ({}); reversed {}; upside-down {}; color path {}.	{}; segmento {} ({}); reversed {}; upside-down {}; caminho da cor {}.
+abstaining	abstendo
+yes	sim
+no	não

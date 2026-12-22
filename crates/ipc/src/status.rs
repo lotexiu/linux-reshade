@@ -125,6 +125,86 @@ pub struct DepthDiag {
     pub sticky_frames: u32,
     pub auto_clear: u32,
     pub auto_pass: Option<u32>,
+    /// Decisor novo em shadow mode (fase 5): o que ele decidiria/absteria, sem mandar em
+    /// nada. `None` numa layer antiga.
+    pub shadow: Option<DepthShadow>,
+}
+
+/// O estado do decisor shadow publicado: uma dimensão por decisão (candidata, segmento,
+/// reversed, upside-down), cada uma com estado (`abstain`/`adopting`/`decided`/`holding`/
+/// `switching`), margem em milésimos de log-odds e motivo. Contadores de concordância/
+/// divergência/abstenção contra a cascata, só de quadros informativos.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DepthShadow {
+    pub candidate: Option<crate::DepthSignature>,
+    pub candidate_state: String,
+    pub candidate_margin_milli: i32,
+    pub candidate_reason: String,
+    /// `live`, `clear:N`, `pass:N` ou `none`.
+    pub segment: String,
+    pub segment_state: String,
+    pub segment_margin_milli: i32,
+    pub segment_reason: String,
+    pub reversed: Option<bool>,
+    pub reversed_state: String,
+    pub reversed_margin_milli: i32,
+    pub reversed_reason: String,
+    pub upside: Option<bool>,
+    pub upside_state: String,
+    pub upside_margin_milli: i32,
+    pub upside_reason: String,
+    /// Caminho da cor até a tela (`direct`, `blit_flip`, `fullscreen_opaque`, ...).
+    pub color_path: String,
+    pub counters: DepthShadowCounters,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DepthShadowCounters {
+    pub frames: u64,
+    pub informative: u64,
+    pub candidate_agree: u64,
+    pub candidate_diverge: u64,
+    pub candidate_abstain: u64,
+    pub segment_agree: u64,
+    pub segment_diverge: u64,
+    pub segment_abstain: u64,
+    pub reversed_agree: u64,
+    pub reversed_diverge: u64,
+    pub reversed_abstain: u64,
+    pub upside_decided: u64,
+    pub upside_abstain: u64,
+    pub manual_frames: u64,
+}
+
+impl DepthShadowCounters {
+    fn csv(&self) -> String {
+        format!(
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            self.frames, self.informative, self.candidate_agree, self.candidate_diverge, self.candidate_abstain,
+            self.segment_agree, self.segment_diverge, self.segment_abstain, self.reversed_agree, self.reversed_diverge,
+            self.reversed_abstain, self.upside_decided, self.upside_abstain, self.manual_frames
+        )
+    }
+
+    fn parse(text: &str) -> Self {
+        let mut n = text.split(',').map(|v| v.parse().unwrap_or(0));
+        Self {
+            frames: n.next().unwrap_or(0),
+            informative: n.next().unwrap_or(0),
+            candidate_agree: n.next().unwrap_or(0),
+            candidate_diverge: n.next().unwrap_or(0),
+            candidate_abstain: n.next().unwrap_or(0),
+            segment_agree: n.next().unwrap_or(0),
+            segment_diverge: n.next().unwrap_or(0),
+            segment_abstain: n.next().unwrap_or(0),
+            reversed_agree: n.next().unwrap_or(0),
+            reversed_diverge: n.next().unwrap_or(0),
+            reversed_abstain: n.next().unwrap_or(0),
+            upside_decided: n.next().unwrap_or(0),
+            upside_abstain: n.next().unwrap_or(0),
+            manual_frames: n.next().unwrap_or(0),
+        }
+    }
 }
 
 /// Uma limpeza do quadro, estruturada (o painel não parseia mais o texto de 700 caracteres).
@@ -294,8 +374,32 @@ impl LayerStatus {
                 ));
             }
             if let Some(g) = &self.depth_diag {
+                let bool_text = |b: Option<bool>| match b { Some(true) => "yes", Some(false) => "no", None => "-" };
+                let shadow = g.shadow.as_ref().map_or_else(String::new, |s| {
+                    format!(
+                        "\tshadow1\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                        s.candidate.map_or_else(|| "-".to_string(), |sig| sig.text()),
+                        one_line(&s.candidate_state, 16),
+                        s.candidate_margin_milli,
+                        one_line(&s.candidate_reason, 40),
+                        one_line(&s.segment, 16),
+                        one_line(&s.segment_state, 16),
+                        s.segment_margin_milli,
+                        one_line(&s.segment_reason, 40),
+                        bool_text(s.reversed),
+                        one_line(&s.reversed_state, 16),
+                        s.reversed_margin_milli,
+                        one_line(&s.reversed_reason, 40),
+                        bool_text(s.upside),
+                        one_line(&s.upside_state, 16),
+                        s.upside_margin_milli,
+                        one_line(&s.upside_reason, 40),
+                        one_line(&s.color_path, 24),
+                        s.counters.csv(),
+                    )
+                });
                 text.push_str(&format!(
-                    "depthdiag=v1\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    "depthdiag=v1\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}{shadow}\n",
                     g.frame,
                     one_line(&g.capture, 24),
                     g.since_frame,
@@ -393,6 +497,7 @@ impl LayerStatus {
                             sticky_frames: f[9].parse().unwrap_or(0),
                             auto_clear: f[10].parse().unwrap_or(0),
                             auto_pass: f.get(11).and_then(|v| v.parse().ok()),
+                            shadow: parse_shadow(&f),
                         });
                     }
                 }
@@ -469,6 +574,38 @@ impl LayerStatus {
         }
         status
     }
+}
+
+/// Campos do shadow no fim da linha `depthdiag` (layer antiga não os tem: `None`).
+fn parse_shadow(f: &[&str]) -> Option<DepthShadow> {
+    if f.get(12) != Some(&"shadow1") || f.len() < 31 {
+        return None;
+    }
+    let boolean = |v: &str| match v {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    };
+    Some(DepthShadow {
+        candidate: crate::DepthSignature::parse(f[13]),
+        candidate_state: f[14].to_string(),
+        candidate_margin_milli: f[15].parse().unwrap_or(0),
+        candidate_reason: f[16].to_string(),
+        segment: f[17].to_string(),
+        segment_state: f[18].to_string(),
+        segment_margin_milli: f[19].parse().unwrap_or(0),
+        segment_reason: f[20].to_string(),
+        reversed: boolean(f[21]),
+        reversed_state: f[22].to_string(),
+        reversed_margin_milli: f[23].parse().unwrap_or(0),
+        reversed_reason: f[24].to_string(),
+        upside: boolean(f[25]),
+        upside_state: f[26].to_string(),
+        upside_margin_milli: f[27].parse().unwrap_or(0),
+        upside_reason: f[28].to_string(),
+        color_path: f[29].to_string(),
+        counters: DepthShadowCounters::parse(f[30]),
+    })
 }
 
 fn parse_depth(value: &str) -> Option<DepthStatus> {
@@ -773,7 +910,7 @@ mod tests {
         let status = LayerStatus {
             depth: vec![DepthStatus { width: 1920, height: 1080, format: 129, samples: 4, draws: 300, vertices: 500_000, passes: 2, load: "clear".into(), store: "store".into(), reversed: Some(true), last_pass: 3, chosen: true, automatic: true, sampled: true, layout: 1000, signature: Some(sig), greater: 280, less: 5, first_clear_milli: Some(0), area: (1920, 1080), area_offset: (0, 0), viewport_milli: [0, 1_080_000, 1_920_000, -1_080_000], viewport_source: "dynamic".into(), viewport_changes: 2, colors: "44:Clear:Store:1:0".into(), clears: 3, scene_clears: 2, partial_clears: 1, stencil_only_clears: 0, ..Default::default() }],
             depth_passes: "x".repeat(700),
-            depth_diag: Some(DepthDiag { frame: 1234, capture: "clear:2".into(), since_frame: 1000, state: "sticky".into(), margin_draws: 42, snapshot_age: Some(1), pre_transform: 1, submits: 9999, sticky_frames: 10, auto_clear: 2, auto_pass: None }),
+            depth_diag: Some(DepthDiag { frame: 1234, capture: "clear:2".into(), since_frame: 1000, state: "sticky".into(), margin_draws: 42, snapshot_age: Some(1), pre_transform: 1, submits: 9999, sticky_frames: 10, auto_clear: 2, auto_pass: None, shadow: Some(DepthShadow { candidate: Some(sig), candidate_state: "decided".into(), candidate_margin_milli: 1500, candidate_reason: "margin".into(), segment: "clear:2".into(), segment_state: "decided".into(), segment_margin_milli: 900, segment_reason: "margin".into(), reversed: Some(true), reversed_state: "decided".into(), reversed_margin_milli: 1200, reversed_reason: "margin".into(), upside: None, upside_state: "abstain".into(), upside_margin_milli: 800, upside_reason: "opaque_fullscreen_path".into(), color_path: "fullscreen_opaque".into(), counters: DepthShadowCounters { frames: 100, informative: 90, candidate_agree: 80, candidate_diverge: 5, candidate_abstain: 5, ..Default::default() } }) }),
             depth_clears: vec![DepthClearStatus { draws_before: 333, splittable: true, kind: "load_clear".into(), depth: true, stencil: false, partial: false, counted: false }],
             depth_pass_list: vec![DepthPassStatus { draws: 311, indirect: 0, load: "clear".into(), store: "store".into(), area: (1920, 1080), area_offset: (0, 0) }],
             app: "Jogo".into(),
