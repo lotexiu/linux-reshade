@@ -48,6 +48,10 @@ pub struct DeviceData {
     pub swapchains: Mutex<HashMap<u64, Arc<Mutex<SwapchainFx>>>>,
     /// Observação da profundidade do jogo (ligada só quando pedida).
     pub depth: crate::depth::Depth,
+    /// Um pânico foi capturado num gancho deste dispositivo: o estado da layer pode estar
+    /// inconsistente, então ela morre para este device — todo gancho só repassa a chamada
+    /// original, sem efeito e sem tocar no estado (exceto destruir/limpar). O jogo segue.
+    pub dead: AtomicBool,
 }
 
 // SAFETY: os handles do Vulkan são só inteiros/ponteiros opacos e as tabelas de funções são
@@ -101,5 +105,19 @@ pub fn next_function(name: &str) -> Option<usize> {
     match NEXT_FUNCTIONS.lock_recover().as_ref()?.get(name) {
         Some(Remembered::One(function)) => Some(*function),
         _ => None,
+    }
+}
+
+impl DeviceData {
+    pub fn is_dead(&self) -> bool {
+        self.dead.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Marca o dispositivo como morto para a layer (uma vez só no log) depois de um pânico
+    /// capturado em `hook`.
+    pub fn mark_dead(&self, hook: &str) {
+        if !self.dead.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            crate::log::log!("pânico capturado em {hook}: a layer desliga neste dispositivo e só repassa as chamadas do jogo");
+        }
     }
 }

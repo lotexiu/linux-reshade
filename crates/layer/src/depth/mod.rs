@@ -233,6 +233,10 @@ pub(crate) struct Snapshot {
 
 pub struct Depth {
     pub enabled: AtomicBool,
+    /// Um pânico foi capturado num gancho de profundidade: a observação morre neste device
+    /// (os efeitos sem profundidade seguem; os que pedem profundidade ficam sem ela, porque
+    /// `chosen`/`snapshot_raw` passam a devolver `None`).
+    pub dead: AtomicBool,
     /// Armado (`LINUX_RESHADE_DEPTH=1` ao abrir o jogo): a layer acrescenta `SAMPLED` ao uso das imagens de profundidade
     /// na criação, para os efeitos poderem amostrar a original. Precisa estar armado antes de o jogo criar as imagens.
     pub armed: bool,
@@ -401,6 +405,7 @@ impl Depth {
         };
         Self {
             enabled: AtomicBool::new(on),
+            dead: AtomicBool::new(false),
             armed,
             force_store,
             formats: Mutex::new(HashMap::new()),
@@ -465,7 +470,18 @@ impl Depth {
     }
 
     pub fn is_on(&self) -> bool {
-        self.enabled.load(Ordering::Relaxed)
+        self.enabled.load(Ordering::Relaxed) && !self.dead.load(Ordering::Relaxed)
+    }
+
+    pub fn is_dead(&self) -> bool {
+        self.dead.load(Ordering::Relaxed)
+    }
+
+    /// Marca a observação como morta (uma vez só no log) depois de um pânico capturado em `hook`.
+    pub fn mark_dead(&self, hook: &str) {
+        if !self.dead.swap(true, Ordering::Relaxed) {
+            crate::log::log!("pânico capturado em {hook}: a observação de profundidade desliga neste dispositivo");
+        }
     }
 
     /// Liga a observação (um efeito do plano precisa de profundidade). Barato e idempotente.
@@ -495,11 +511,17 @@ impl Depth {
 
     /// A imagem (bruta) da foto atual, se há.
     pub fn snapshot_raw(&self) -> Option<u64> {
+        if self.is_dead() {
+            return None;
+        }
         self.snapshot.lock_recover().as_ref().map(|s| ash::vk::Handle::as_raw(s.image))
     }
 
     /// A profundidade que os efeitos podem amostrar neste momento.
     pub fn chosen(&self) -> Option<Chosen> {
+        if self.is_dead() {
+            return None;
+        }
         *self.chosen.lock_recover()
     }
 

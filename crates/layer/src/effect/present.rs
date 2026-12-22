@@ -340,8 +340,10 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
             .signal_semaphores(&signal);
         match crate::queue_lock::with(queue.as_raw(), || data.device.queue_submit(queue, &[submit], fence)) {
             Ok(()) => {
-                if timed && let Some(timer) = built.gpu.as_mut() {
-                    timer.written[index] = true;
+                // Depois do submit os semáforos do jogo já foram consumidos/ressinalizados:
+                // nada aqui pode panicar, senão o present original esperaria semáforo gasto.
+                if timed && let Some(timer) = built.gpu.as_mut() && let Some(written) = timer.written.get_mut(index) {
+                    *written = true;
                 }
                 if resignal {
                     data.depth.resignal_applied.store(true, std::sync::atomic::Ordering::Relaxed);
