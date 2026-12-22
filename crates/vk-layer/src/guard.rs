@@ -23,6 +23,7 @@ use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 /// `AssertUnwindSafe` é a promessa do chamador: depois de um pânico, nada do que `work` tocou é
 /// usado como se estivesse íntegro — ou o dono é marcado como morto, ou o estado é da classe que
 /// tolera a interrupção (mapas e contadores de observação, por exemplo).
+#[allow(clippy::result_unit_err)] // o erro é só "panicou": quem chama degrada, não há detalhe a carregar
 pub fn guarded<T>(work: impl FnOnce() -> T) -> Result<T, ()> {
     catch_unwind(AssertUnwindSafe(work)).map_err(|_| ())
 }

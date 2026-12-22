@@ -119,7 +119,7 @@ impl<const WORDS: usize> Blob<WORDS> {
         let mut spins = 0u32;
         let token = loop {
             let s = self.seq.load(Ordering::Relaxed);
-            let claim = if s % 2 == 0 {
+            let claim = if s.is_multiple_of(2) {
                 Some(s.wrapping_add(1))
             } else if started.elapsed() > STUCK_WRITER {
                 Some(s.wrapping_add(2))
