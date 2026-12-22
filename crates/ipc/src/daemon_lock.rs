@@ -1,12 +1,12 @@
 //! A trava do daemon: um só daemon por usuário, e o carimbo do executável que o painel confere para trocar um daemon de versão antiga.
 
 use rustix::fs::{FlockOperation, flock};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 
 fn open() -> std::io::Result<File> {
     let dir = super::state_dir();
-    std::fs::create_dir_all(&dir)?;
-    OpenOptions::new().create(true).truncate(false).write(true).read(true).open(dir.join("daemon.lock"))
+    super::ensure_private_dir(&dir)?;
+    super::open_private_file(&dir.join("daemon.lock"))
 }
 
 /// Pega a trava do daemon. `None` se outro daemon já a tem. Quem pega deve guardar o `File` enquanto viver.
@@ -34,7 +34,16 @@ pub fn running_stamp() -> Option<String> {
     if !is_running() {
         return None;
     }
-    Some(std::fs::read_to_string(super::state_dir().join("daemon.lock")).unwrap_or_default().trim().to_string())
+    // Leitura limitada e sem seguir symlink: o carimbo tem dezenas de bytes.
+    let text = super::open_private_read(&super::state_dir().join("daemon.lock"))
+        .and_then(|file| {
+            use std::io::Read;
+            let mut text = String::new();
+            file.take(256).read_to_string(&mut text)?;
+            Ok(text)
+        })
+        .unwrap_or_default();
+    Some(text.trim().to_string())
 }
 
 /// O processo que segura a trava (lido de `/proc/locks`: vale também para daemons que não publicaram nada).
@@ -51,7 +60,8 @@ pub fn holder_pid() -> Option<u32> {
 
 /// Há um daemon rodando?
 pub fn is_running() -> bool {
-    let Ok(file) = open() else { return false };
+    // Só pergunta: não cria diretório nem arquivo como efeito colateral.
+    let Ok(file) = super::open_private_read(&super::state_dir().join("daemon.lock")) else { return false };
     // Se a trava compartilhada vem, ninguém a segura de forma exclusiva: não há daemon.
     flock(&file, FlockOperation::NonBlockingLockShared).is_err()
 }
