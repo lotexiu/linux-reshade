@@ -439,7 +439,7 @@ impl Effect {
                 set0: self.sets0.get(i).copied(),
                 profile: self.profile.as_ref().map(|p| p.pool),
             };
-            unsafe { record::record(&rec, cb, i)? };
+            self.counts = unsafe { record::record(&rec, cb, i)? };
         }
         Ok(())
     }
@@ -704,7 +704,7 @@ impl Effect {
                 &to_read,
             );
             for chain in &mipped {
-                record::generate_mips(device, cb, chain);
+                record::generate_mips(device, cb, chain, &mut record::FrameCounts::default()); // inicialização, não é por quadro
             }
             device.end_command_buffer(cb)?;
             Ok(cb)

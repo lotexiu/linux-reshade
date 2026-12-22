@@ -17,6 +17,7 @@ mod resources;
 mod sources;
 
 pub use convert::is_srgb;
+pub use record::FrameCounts;
 pub use sources::{FrameInfo, utc_date};
 
 use crate::backbuffer::BackbufferCopies;
@@ -152,6 +153,8 @@ pub struct Effect {
     /// postfx fora da layer vazava o cache até o `vkDestroyDevice`.
     pipeline_cache: Option<pipeline_cache::Guard>,
     profile: Option<PassProfile>,
+    /// Trabalho gravado por quadro (ver [`FrameCounts`]); igual para todas as imagens do alvo.
+    counts: FrameCounts,
     /// Que bundle e técnica este efeito executa (a cadeia reaproveita o efeito que já tem a mesma chave).
     key: (u64, usize),
     copy: BackbufferCopies,
@@ -307,6 +310,19 @@ impl Effect {
             }
         }
         rows
+    }
+
+    /// O trabalho que um quadro deste efeito grava (cópias, barreiras, desenhos): a contagem do
+    /// command buffer, para provar estreitamentos sem prometer tempo.
+    pub fn frame_counts(&self) -> FrameCounts {
+        self.counts
+    }
+
+    /// Imagens de tela cheia que o efeito mantém além das texturas dele (cópia do frame, cópia sRGB,
+    /// espelho sRGB, imagem de trabalho): o que não é usado não deve estar aqui.
+    pub fn allocated_frame_images(&self) -> u32 {
+        let present = |image: vk::Image| u32::from(image != vk::Image::null());
+        self.copy.images.len() as u32 + present(self.copy_srgb.image) + present(self.frame_srgb.image) + present(self.work.image)
     }
 
     /// O bundle (`Bundle::id`) e a técnica deste efeito.
