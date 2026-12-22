@@ -175,6 +175,11 @@ pub unsafe extern "system" fn create_device(
         let pipeline_cache = postfx::pipeline_cache::acquire(&device);
         let swapchain = ash::khr::swapchain::DeviceFn::load(|name| std::mem::transmute(next_gdpa(handle, name.as_ptr())));
         let memory = instance.instance.get_physical_device_memory_properties(physical_device);
+        // GPU/driver sem custo extra: uma consulta na criação do dispositivo, para o cabeçalho
+        // de sessão poder ser lido junto do hardware que rodou o jogo.
+        let props = instance.instance.get_physical_device_properties(physical_device);
+        let gpu_name: Vec<u8> = props.device_name.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+        let gpu = format!("GPU: {} (vendor {:#06x}, device {:#06x}, tipo {}); driver {:#010x}; Vulkan {}.{}.{}", String::from_utf8_lossy(&gpu_name), props.vendor_id, props.device_id, props.device_type.as_raw(), props.driver_version, vk::api_version_major(props.api_version), vk::api_version_minor(props.api_version), vk::api_version_patch(props.api_version));
         DEVICES.insert(
             dispatch_key(handle.as_raw()),
             DeviceData {
@@ -201,6 +206,7 @@ pub unsafe extern "system" fn create_device(
             let names: Vec<String> = (0..info.enabled_extension_count as usize).map(|i| std::ffi::CStr::from_ptr(*info.pp_enabled_extension_names.add(i)).to_string_lossy().into_owned()).collect();
             let queues: Vec<String> = (0..info.queue_create_info_count as usize).map(|i| { let q = &*info.p_queue_create_infos.add(i); format!("família {} x{}", q.queue_family_index, q.queue_count) }).collect();
             log!("vkCreateDevice ok: filas [{}]; extensões [{}]; estruturas encadeadas {:?}", queues.join(", "), names.join(" "), crate::log::chain_types(info.p_next));
+            log!("{gpu}");
         }
         });
         if registered.is_err() {
