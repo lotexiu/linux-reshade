@@ -411,11 +411,13 @@ impl Effect {
             for mut ub in self.uniform_buffers.drain(..) {
                 ub.destroy(device);
             }
-            for mut t in self.textures.drain(..) {
-                t.destroy(device);
-            }
+            // As views de armazenamento referenciam as texturas: saem antes delas (destruir a
+            // imagem ainda referenciada por uma view é ordem inválida, mesmo o driver tolerando).
             for v in self.storage_views.drain(..) {
                 device.destroy_image_view(v, None);
+            }
+            for mut t in self.textures.drain(..) {
+                t.destroy(device);
             }
             for v in self.target_views.drain(..) {
                 device.destroy_image_view(v, None);

@@ -107,15 +107,16 @@ impl UniformBuffer {
     /// A GPU não pode estar usando o buffer.
     pub unsafe fn destroy(&mut self, device: &ash::Device) {
         unsafe {
-            if self.memory != vk::DeviceMemory::null() {
-                if !self.ptr.is_null() {
-                    device.unmap_memory(self.memory);
-                    self.ptr = std::ptr::null_mut();
-                }
-                device.free_memory(std::mem::take(&mut self.memory), None);
+            if !self.ptr.is_null() && self.memory != vk::DeviceMemory::null() {
+                device.unmap_memory(self.memory);
+                self.ptr = std::ptr::null_mut();
             }
+            // O buffer sai antes da memória: liberar memória ainda ligada a um buffer é inválido.
             if self.buffer != vk::Buffer::null() {
                 device.destroy_buffer(std::mem::take(&mut self.buffer), None);
+            }
+            if self.memory != vk::DeviceMemory::null() {
+                device.free_memory(std::mem::take(&mut self.memory), None);
             }
         }
     }
