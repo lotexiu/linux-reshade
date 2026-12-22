@@ -8,6 +8,7 @@
 //! que lê profundidade): desligado, cada gancho é uma leitura atômica e a chamada segue para o próximo elo.
 //! A criação de imagens, views, framebuffers e render passes é sempre anotada: é rara e não dá para recuperar depois.
 
+mod characterization;
 mod hooks;
 pub mod observe;
 mod resolve;

@@ -62,8 +62,8 @@ pub unsafe fn build_missing(
         }
         match unsafe { Effect::new_shared(device, memory, step.bundle, step.technique, target, None, Some(shared)) } {
             Ok(effect) => built.push(Some(effect)),
-            Err(Error::Unsupported(why)) => {
-                skipped.push(Skipped { step: n, why });
+            Err(e) if e.is_unsupported() => {
+                skipped.push(Skipped { step: n, why: e.reason() });
                 built.push(None);
             }
             Err(e) => {
@@ -164,7 +164,7 @@ impl Chain {
                     chain.effects.push(effect);
                     chain.origin.push(n);
                 }
-                Err(Error::Unsupported(why)) => skipped.push(Skipped { step: n, why }),
+                Err(e) if e.is_unsupported() => skipped.push(Skipped { step: n, why: e.reason() }),
                 Err(e) => {
                     unsafe { chain.destroy(device) };
                     return Err(e);

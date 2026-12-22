@@ -67,7 +67,7 @@ fn every_compiled_bundle_either_runs_or_is_refused_explicitly() {
             };
             let mut created = Effect::new(&gpu.device, &gpu.memory, &bundle, technique, &target, gpu.queue);
             // Pede profundidade: dá uma imagem de profundidade como a de um jogo (cheia de 0,5).
-            let depth_image = if matches!(&created, Err(Error::Unsupported(why)) if why.contains("depth")) {
+            let depth_image = if matches!(&created, Err(Error::NeedsDepth { .. })) {
                 let depth = depth_image(&gpu, W, H, 0.5);
                 let input = DepthInput { image: depth.image, format: DEPTH_FORMAT, layout: vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL, extent: vk::Extent2D { width: W, height: H }, linear_filter: true };
                 created = Effect::new(&gpu.device, &gpu.memory, &bundle, technique, &Target { depth: Some(input), ..target }, gpu.queue);
@@ -97,7 +97,7 @@ fn every_compiled_bundle_either_runs_or_is_refused_explicitly() {
                     effect.destroy(&gpu.device);
                     ran.push(name);
                 }
-                Err(Error::Unsupported(why)) => refused.push(format!("{name}: {why}")),
+                Err(e) if e.is_unsupported() => refused.push(format!("{name}: {}", e.reason())),
                 Err(e) if survey.is_some() => failed.push(format!("{name}: {e}")),
                 Err(e) => panic!("{name}: falha inesperada ao criar o efeito: {e}"),
             }

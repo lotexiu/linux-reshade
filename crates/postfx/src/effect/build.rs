@@ -51,10 +51,10 @@ impl Effect {
                     Some("COLOR") => samples_color[k] = true,
                     Some("DEPTH") => {
                         let Some(depth) = &target.depth else {
-                            return Err(unsupported(format!("pass {k}: samples the depth and this game does not offer it (or it has not been found yet)")));
+                            return Err(crate::Error::NeedsDepth { pass: k, layout_unknown: false });
                         };
                         if depth.layout == vk::ImageLayout::UNDEFINED {
-                            return Err(unsupported(format!("pass {k}: samples the depth, but the image layout is unknown")));
+                            return Err(crate::Error::NeedsDepth { pass: k, layout_unknown: true });
                         }
                         samples_depth[k] = true;
                     }

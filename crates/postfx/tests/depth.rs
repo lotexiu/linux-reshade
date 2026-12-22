@@ -62,14 +62,14 @@ fn without_a_depth_image_an_effect_that_needs_depth_is_refused_with_the_reason()
     unsafe {
         let targets = gpu.targets(1, input);
         match Effect::new(&gpu.device, &gpu.memory, &bundle(), 0, &target(&targets.images, &gpu, None), gpu.queue) {
-            Err(Error::Unsupported(why)) => assert!(why.contains("depth"), "{why}"),
+            Err(Error::NeedsDepth { layout_unknown: false, .. }) => {}
             other => panic!("esperava Unsupported, veio {:?}", other.map(|_| ())),
         }
         // Layout desconhecido: também recusa (a barreira descartaria o conteúdo).
         let depth = depth_image(&gpu, 4, 2, 0.5);
         let unknown = DepthInput { image: depth.image, format: DEPTH_FORMAT, layout: vk::ImageLayout::UNDEFINED, extent: vk::Extent2D { width: 4, height: 2 }, linear_filter: true };
         match Effect::new(&gpu.device, &gpu.memory, &bundle(), 0, &target(&targets.images, &gpu, Some(unknown)), gpu.queue) {
-            Err(Error::Unsupported(why)) => assert!(why.contains("layout"), "{why}"),
+            Err(Error::NeedsDepth { layout_unknown: true, .. }) => {}
             other => panic!("esperava Unsupported, veio {:?}", other.map(|_| ())),
         }
         gpu.destroy_targets(targets);
