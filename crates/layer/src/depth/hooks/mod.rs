@@ -31,6 +31,19 @@ thread_local! {
     static LAST_DEVICE: std::cell::RefCell<Option<(usize, u64, Arc<DeviceData>)>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Roda a observação/anotação de um gancho de profundidade dentro do guard: pânico nela mata a
+/// observação neste device, e o repasse ao próximo elo (fora daqui) segue sem efeito. É a classe
+/// dos ganchos de gravação (desenhos, passes, limpezas, barreiras, cópias) e da anotação dos
+/// creates: o comando do jogo nunca é engolido nem repetido por defeito nosso.
+pub(super) fn observe(data: &DeviceData, hook: &str, work: impl FnOnce()) {
+    if data.is_dead() || data.depth.is_dead() {
+        return;
+    }
+    if guarded(work).is_err() {
+        data.depth.mark_dead(hook);
+    }
+}
+
 fn data_of(raw: u64) -> Option<DeviceRef> {
     // SAFETY: `raw` é um handle despachável entregue pelo loader.
     let key = unsafe { dispatch_key(raw) };
