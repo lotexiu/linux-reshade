@@ -328,7 +328,9 @@ pub unsafe fn create_pipeline(
             .render_pass(render_pass)
             .subpass(0);
         let result = device.create_graphics_pipelines(cache::get(device), &[info], None);
-        cache::touched();
+        if result.is_ok() {
+            cache::touched();
+        }
         device.destroy_shader_module(vert, None);
         device.destroy_shader_module(frag, None);
         result.map(|p| p[0]).map_err(|(_, e)| e)
@@ -346,7 +348,9 @@ pub unsafe fn create_compute_pipeline(device: &ash::Device, layout: vk::Pipeline
         let stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(module).name(&name);
         let info = vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout);
         let result = device.create_compute_pipelines(cache::get(device), &[info], None);
-        cache::touched();
+        if result.is_ok() {
+            cache::touched();
+        }
         device.destroy_shader_module(module, None);
         result.map(|p| p[0]).map_err(|(_, e)| e)
     }
