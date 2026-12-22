@@ -249,11 +249,12 @@ pub(crate) struct Mapping<T> {
     ptr: NonNull<T>,
 }
 
-// SAFETY: o conteúdo (`T`) só é acessado por operações atômicas.
+// SAFETY: os `T` usados são structs só de atômicos (logo `Sync`); exigir `T: Sync` impede mapear
+// um tipo qualquer e expor `&T` entre threads sem a justificativa valer.
 
-unsafe impl<T> Send for Mapping<T> {}
+unsafe impl<T: Sync> Send for Mapping<T> {}
 
-unsafe impl<T> Sync for Mapping<T> {}
+unsafe impl<T: Sync> Sync for Mapping<T> {}
 
 impl<T> Mapping<T> {
     pub(crate) fn new(file: &File, writable: bool) -> io::Result<Self> {
