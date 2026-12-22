@@ -101,13 +101,22 @@ pub unsafe extern "system" fn get_instance_proc_addr(
     if instance == vk::Instance::null() {
         return None; // comandos globais não interceptados não passam por aqui
     }
-    if let Some(f) = intercept_device(name) {
-        return Some(f);
-    }
     let data = INSTANCES.get(unsafe { dispatch_key(instance.as_raw()) })?;
     // Reconstrói a string com NUL: aqui só temos os bytes.
     let cname = CString::new(name).ok()?;
-    unsafe { (data.next_gipa)(instance, cname.as_ptr()) }
+    let next = unsafe { (data.next_gipa)(instance, cname.as_ptr()) };
+    if let Some(f) = intercept_device(name) {
+        return Some(f);
+    }
+    // Quem pede função de dispositivo pelo `vkGetInstanceProcAddr` (comum) também passa pelos
+    // ganchos de profundidade — sem isto, criar/destruir por esse caminho escapava dos mapas.
+    // Só para o que o próximo elo também oferece, como no `vkGetDeviceProcAddr`.
+    if next.is_some()
+        && let Some(hook) = crate::depth::intercept_name(name)
+    {
+        return Some(hook);
+    }
+    next
 }
 
 pub unsafe extern "system" fn get_device_proc_addr(
