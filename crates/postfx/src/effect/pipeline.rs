@@ -16,7 +16,7 @@ pub mod cache {
     use std::io::{Read, Write};
     use std::os::unix::fs::OpenOptionsExt;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Mutex, OnceLock};
 
     /// Teto de leitura do arquivo de cache: cache real tem poucos MiB; arquivo enorme/symlink para
@@ -27,8 +27,20 @@ pub mod cache {
     const O_NONBLOCK: i32 = 0o4000;
 
     static PATH: OnceLock<PathBuf> = OnceLock::new();
-    static CACHES: Mutex<Option<HashMap<u64, vk::PipelineCache>>> = Mutex::new(None);
-    static DIRTY: AtomicBool = AtomicBool::new(false);
+    static CACHES: Mutex<Option<HashMap<u64, Entry>>> = Mutex::new(None);
+    /// Geração da próxima entrada: uma guarda velha (de um cache já liberado à força) não pode
+    /// decrementar nem destruir a entrada nova de um dispositivo que reusou o mesmo handle.
+    static NEXT_GENERATION: Mutex<u64> = Mutex::new(1);
+
+    struct Entry {
+        cache: vk::PipelineCache,
+        /// Guardas vivas (`Effect`s e, na layer, o próprio dispositivo). Ao zerar, o cache é
+        /// gravado e destruído: ninguém precisa lembrar de chamar `release`.
+        refs: usize,
+        generation: u64,
+        /// Um pipeline novo entrou desde a última gravação em arquivo.
+        dirty: bool,
+    }
 
     /// Onde o cache fica no disco (a primeira chamada vale). Sem isto, `LINUX_RESHADE_PIPELINE_CACHE` decide; sem nenhum
     /// dos dois, não há cache em disco (o `VkPipelineCache` ainda existe, só na memória do processo).
@@ -40,27 +52,100 @@ pub mod cache {
         PATH.get().cloned().or_else(|| std::env::var_os("LINUX_RESHADE_PIPELINE_CACHE").map(PathBuf::from))
     }
 
-    /// O cache do dispositivo (criado, com os dados do arquivo, na primeira vez). `null` se a criação falhar: o driver
-    /// aceita isso e simplesmente não guarda nada.
-    pub fn get(device: &ash::Device) -> vk::PipelineCache {
-        let mut caches = CACHES.lock().unwrap_or_else(|e| e.into_inner());
+    fn lock_caches() -> std::sync::MutexGuard<'static, Option<HashMap<u64, Entry>>> {
+        CACHES.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Uma referência ao cache de pipelines de um dispositivo. Enquanto alguma guarda viver, o
+    /// `VkPipelineCache` existe; quando a última cai, ele é gravado em arquivo (se mudou) e
+    /// destruído — antes de o dispositivo poder ser destruído, sem o consumidor precisar chamar
+    /// nada. É o que faltava para quem usa o postfx fora da layer (testes, outro consumidor):
+    /// o cache vazava e a validação acusava `vkDestroyDevice` com filho vivo.
+    ///
+    /// A guarda guarda uma cópia da tabela de funções do dispositivo; soltá-la depois de
+    /// `vkDestroyDevice` é erro do consumidor, como usar qualquer outro objeto do dispositivo.
+    pub struct Guard {
+        device: ash::Device,
+        generation: u64,
+    }
+
+    impl Guard {
+        /// O `VkPipelineCache` (nulo se a criação falhou: o driver aceita e não guarda nada).
+        pub fn handle(&self) -> vk::PipelineCache {
+            let caches = lock_caches();
+            caches
+                .as_ref()
+                .and_then(|m| m.get(&self.device.handle().as_raw()))
+                .filter(|e| e.generation == self.generation)
+                .map_or(vk::PipelineCache::null(), |e| e.cache)
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let raw = self.device.handle().as_raw();
+            let last = {
+                let mut caches = lock_caches();
+                let Some(map) = caches.as_mut() else { return };
+                let Some(entry) = map.get_mut(&raw).filter(|e| e.generation == self.generation) else {
+                    return; // já liberado à força por `release`: esta guarda não manda mais em nada
+                };
+                entry.refs = entry.refs.saturating_sub(1);
+                if entry.refs > 0 {
+                    return;
+                }
+                map.remove(&raw)
+            };
+            if let Some(entry) = last {
+                // SAFETY: a guarda só cai com o dispositivo vivo (contrato acima) e nenhuma
+                // criação de pipeline pode estar em andamento sem uma guarda viva segurando o cache.
+                unsafe { save_and_destroy(&self.device, entry) };
+            }
+        }
+    }
+
+    /// Pega uma referência ao cache do dispositivo (criado, com os dados do arquivo, na primeira
+    /// guarda). Soltar a última guarda grava e destrói o cache.
+    ///
+    /// # Safety
+    /// `device` válido, e vivo enquanto a guarda viver.
+    pub unsafe fn acquire(device: &ash::Device) -> Guard {
+        let raw = device.handle().as_raw();
+        let mut caches = lock_caches();
         let map = caches.get_or_insert_with(HashMap::new);
-        if let Some(c) = map.get(&device.handle().as_raw()) {
-            return *c;
+        if let Some(entry) = map.get_mut(&raw) {
+            entry.refs += 1;
+            return Guard { device: device.clone(), generation: entry.generation };
         }
         let data = path().map(|p| read_limited(&p)).unwrap_or_default();
         let info = vk::PipelineCacheCreateInfo::default().initial_data(&data);
-        // SAFETY: `device` válido; `data` vive até o fim da chamada.
+        // SAFETY: `device` válido (contrato de `acquire`); `data` vive até o fim da chamada.
         let cache = unsafe { device.create_pipeline_cache(&info, None) }
             .or_else(|_| unsafe { device.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None) })
             .unwrap_or(vk::PipelineCache::null());
-        map.insert(device.handle().as_raw(), cache);
-        cache
+        let generation = {
+            let mut next = NEXT_GENERATION.lock().unwrap_or_else(|e| e.into_inner());
+            let generation = *next;
+            *next = next.wrapping_add(1).max(1);
+            generation
+        };
+        map.insert(raw, Entry { cache, refs: 1, generation, dirty: false });
+        Guard { device: device.clone(), generation }
     }
 
-    /// Avisa que um pipeline novo entrou no cache (o arquivo precisa ser regravado).
-    pub(crate) fn touched() {
-        DIRTY.store(true, Ordering::Relaxed);
+    /// O cache do dispositivo, se alguma guarda o mantém vivo; nulo caso contrário (criar
+    /// pipelines sem cache é válido; criar um cache sem dono é o vazamento que isto evita).
+    pub(crate) fn get(device: &ash::Device) -> vk::PipelineCache {
+        let caches = lock_caches();
+        caches.as_ref().and_then(|m| m.get(&device.handle().as_raw())).map_or(vk::PipelineCache::null(), |e| e.cache)
+    }
+
+    /// Avisa que um pipeline novo entrou no cache do dispositivo (o arquivo precisa ser regravado).
+    pub(crate) fn touched(device: &ash::Device) {
+        let mut caches = lock_caches();
+        if let Some(entry) = caches.as_mut().and_then(|m| m.get_mut(&device.handle().as_raw())) {
+            entry.dirty = true;
+        }
     }
 
     /// Lê o cache com limite; qualquer problema (grande demais, não regular, ilegível) vira cache
@@ -143,38 +228,58 @@ pub mod cache {
         }
     }
 
-    /// Grava o cache do dispositivo no arquivo, se algo mudou desde a última gravação.
-    pub fn save(device: &ash::Device) {
+    /// Grava os dados do cache no arquivo, se há caminho e algo mudou. Não cria cache nenhum:
+    /// salvar um dispositivo que nunca criou pipeline não pode inventar um `VkPipelineCache`
+    /// (nem regravar o arquivo com dados vazios por cima do cache de outra sessão).
+    fn save_entry(device: &ash::Device, entry: &mut Entry) {
         let Some(path) = path() else { return };
-        if !DIRTY.swap(false, Ordering::Relaxed) {
+        if !entry.dirty || entry.cache == vk::PipelineCache::null() {
             return;
         }
-        let cache = get(device);
-        if cache == vk::PipelineCache::null() {
-            return;
-        }
-        // SAFETY: `cache` é deste `device`.
-        if let Ok(data) = unsafe { device.get_pipeline_cache_data(cache) } {
+        entry.dirty = false;
+        // SAFETY: `entry.cache` é deste `device`.
+        if let Ok(data) = unsafe { device.get_pipeline_cache_data(entry.cache) }
+            && !data.is_empty()
+        {
             write(&path, &data);
         }
     }
 
-    /// Grava e destrói o cache do dispositivo (antes de destruí-lo).
+    /// Grava o cache do dispositivo no arquivo, se ele existe e algo mudou desde a última gravação.
+    pub fn save(device: &ash::Device) {
+        let mut caches = lock_caches();
+        if let Some(entry) = caches.as_mut().and_then(|m| m.get_mut(&device.handle().as_raw())) {
+            save_entry(device, entry);
+        }
+    }
+
+    /// # Safety
+    /// `entry.cache` é deste `device`, vivo, e nenhum pipeline está sendo criado com ele agora.
+    unsafe fn save_and_destroy(device: &ash::Device, mut entry: Entry) {
+        // Grava mesmo sem pipeline novo nesta sessão? Não: sem mudança, o arquivo já tem estes
+        // dados (ou dados de outra GPU, que não devem ser sobrescritos à toa).
+        save_entry(device, &mut entry);
+        if entry.cache != vk::PipelineCache::null() {
+            unsafe { device.destroy_pipeline_cache(entry.cache, None) };
+        }
+    }
+
+    /// Grava e destrói o cache do dispositivo agora, mesmo com guardas vivas (elas viram
+    /// inofensivas: a geração não casa mais). É a rede de segurança de quem vai destruir o
+    /// dispositivo já; o caminho normal é soltar as guardas.
     ///
     /// # Safety
     /// Nenhum pipeline está sendo criado neste dispositivo agora.
     pub unsafe fn release(device: &ash::Device) {
-        DIRTY.store(true, Ordering::Relaxed);
-        save(device);
-        let mut caches = CACHES.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = caches.as_mut().and_then(|m| m.remove(&device.handle().as_raw()))
-            && c != vk::PipelineCache::null()
-        {
-            unsafe { device.destroy_pipeline_cache(c, None) };
+        let entry = {
+            let mut caches = lock_caches();
+            caches.as_mut().and_then(|m| m.remove(&device.handle().as_raw()))
+        };
+        if let Some(entry) = entry {
+            unsafe { save_and_destroy(device, entry) };
         }
     }
 }
-
 /// Para onde um passe escreve.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Output {
@@ -329,7 +434,7 @@ pub unsafe fn create_pipeline(
             .subpass(0);
         let result = device.create_graphics_pipelines(cache::get(device), &[info], None);
         if result.is_ok() {
-            cache::touched();
+            cache::touched(device);
         }
         device.destroy_shader_module(vert, None);
         device.destroy_shader_module(frag, None);
@@ -349,7 +454,7 @@ pub unsafe fn create_compute_pipeline(device: &ash::Device, layout: vk::Pipeline
         let info = vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout);
         let result = device.create_compute_pipelines(cache::get(device), &[info], None);
         if result.is_ok() {
-            cache::touched();
+            cache::touched(device);
         }
         device.destroy_shader_module(module, None);
         result.map(|p| p[0]).map_err(|(_, e)| e)

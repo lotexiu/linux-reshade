@@ -147,6 +147,10 @@ struct PassProfile {
 
 #[derive(Default)]
 pub struct Effect {
+    /// Referência ao cache de pipelines do dispositivo: cai no `destroy` (ou no `Drop` do
+    /// efeito) e, sendo a última, grava e destrói o `VkPipelineCache`. Sem isto, quem usa o
+    /// postfx fora da layer vazava o cache até o `vkDestroyDevice`.
+    pipeline_cache: Option<pipeline_cache::Guard>,
     profile: Option<PassProfile>,
     /// Que bundle e técnica este efeito executa (a cadeia reaproveita o efeito que já tem a mesma chave).
     key: (u64, usize),
@@ -270,7 +274,9 @@ impl Effect {
         queue: Option<vk::Queue>,
         shared: Option<&mut Shared>,
     ) -> Result<Self, Error> {
-        let mut effect = Self { key: (bundle.id, technique), ..Self::default() };
+        // Antes de construir: os pipelines criados no `build` usam o cache, e a guarda garante
+        // que ele existe durante a criação e é destruído quando o último efeito sai.
+        let mut effect = Self { key: (bundle.id, technique), pipeline_cache: Some(unsafe { pipeline_cache::acquire(device) }), ..Self::default() };
         if let Err(e) = unsafe { effect.build(device, memory, bundle, technique, target, queue, shared) } {
             unsafe { effect.destroy(device) };
             return Err(e);
@@ -421,6 +427,9 @@ impl Effect {
                 device.destroy_image_view(std::mem::take(&mut self.depth_view), None);
             }
             self.frame_srgb.destroy(device);
+            // Por último: os pipelines deste efeito já saíram; se esta era a última guarda do
+            // dispositivo, o cache é gravado e destruído aqui.
+            drop(self.pipeline_cache.take());
         }
     }
 

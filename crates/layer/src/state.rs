@@ -20,6 +20,10 @@ pub struct DeviceData {
     pub physical_device: vk::PhysicalDevice,
     pub memory: vk::PhysicalDeviceMemoryProperties,
     pub device: ash::Device,
+    /// Guarda do cache de pipelines dos efeitos: mantém o `VkPipelineCache` vivo pela vida do
+    /// dispositivo (sem ela, ele seria destruído e recriado a cada troca de cadeia). Cai no
+    /// `vkDestroyDevice`, depois dos efeitos; o `release` forçado continua como rede de segurança.
+    pub pipeline_cache: std::sync::Mutex<Option<postfx::pipeline_cache::Guard>>,
     /// `vkGetDeviceProcAddr` do próximo elo da cadeia.
     pub next_gdpa: vk::PFN_vkGetDeviceProcAddr,
     /// Funções de VK_KHR_swapchain, carregadas pelo `next_gdpa` (nulas se a extensão não foi habilitada).
