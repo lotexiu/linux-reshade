@@ -13,21 +13,47 @@ pub(super) fn register_clear_event(data: &DeviceData, image: u64, splittable: bo
     ordinal == data.depth.snapshot_clear.load(Ordering::Relaxed)
 }
 
+/// A cópia para a foto aconteceria de fato, com o que se sabe agora? Partir o passe sem copiar é só risco (fechar e
+/// reabrir o passe do jogo à toa), então quem parte confere antes. `foto` é `(formato, largura, altura, tem resolve)`.
+fn copy_will_happen(info: Option<ImageInfo>, foto: Option<(i32, u32, u32, bool)>, layout: vk::ImageLayout) -> bool {
+    let (Some(info), Some((format, width, height, has_resolve))) = (info, foto) else { return false };
+    if layout == vk::ImageLayout::UNDEFINED || width != info.width || height != info.height {
+        return false;
+    }
+    if info.samples > 1 {
+        // MSAA: a foto é o resolve numa imagem D32 de uma amostra (ver `resolve.rs`).
+        has_resolve && format == crate::depth::resolve::RESOLVED_FORMAT.as_raw()
+    } else {
+        format == info.format
+    }
+}
+
+/// Idem, lendo o estado atual da layer.
+fn snapshot_will_copy(data: &DeviceData, image: u64, layout: vk::ImageLayout) -> bool {
+    if !data.depth.snapshot_on() {
+        return false;
+    }
+    let info = data.depth.images.lock().unwrap().get(&image).copied();
+    let foto = data.depth.snapshot.lock().unwrap().as_ref().map(|s| (s.format.as_raw(), s.width, s.height, s.resolve.is_some()));
+    copy_will_happen(info, foto, layout)
+}
+
 /// Grava a cópia da profundidade de `image` (no layout `layout`) para a foto da layer, fora de um passe de renderização.
-pub(super) unsafe fn snapshot_now(data: &DeviceData, cmd: vk::CommandBuffer, image: u64, layout: vk::ImageLayout) {
-    let Some(info) = data.depth.images.lock().unwrap().get(&image).copied() else { return };
-    let Some((dst, format)) = data.depth.snapshot.lock().unwrap().as_ref().map(|s| (s.image, s.format)) else { return };
-    if layout == vk::ImageLayout::UNDEFINED {
-        return;
+/// Devolve se a cópia foi gravada de fato (sem foto, ou com formato/tamanho que não confere, não grava nada).
+pub(super) unsafe fn snapshot_now(data: &DeviceData, cmd: vk::CommandBuffer, image: u64, layout: vk::ImageLayout) -> bool {
+    let Some(info) = data.depth.images.lock().unwrap().get(&image).copied() else { return false };
+    let Some((dst, format, width, height)) = data.depth.snapshot.lock().unwrap().as_ref().map(|s| (s.image, s.format, s.width, s.height)) else { return false };
+    if layout == vk::ImageLayout::UNDEFINED || width != info.width || height != info.height {
+        return false;
     }
     if info.samples > 1 {
         // MSAA: o resolve desenha a amostra 0 de cada pixel na foto de uma amostra.
         if format != crate::depth::resolve::RESOLVED_FORMAT || !unsafe { crate::depth::resolve::record(data, cmd, vk::Image::from_raw(image), layout, vk::Format::from_raw(info.format), info.width, info.height) } {
-            return;
+            return false;
         }
     } else {
         if format.as_raw() != info.format {
-            return;
+            return false;
         }
         unsafe { crate::depth::snapshot::record_copy(data, cmd, vk::Image::from_raw(image), layout, dst, format, info.width, info.height) };
     }
@@ -40,6 +66,7 @@ pub(super) unsafe fn snapshot_now(data: &DeviceData, cmd: vk::CommandBuffer, ima
             log!("foto da profundidade gravada (primeira vez; passe {})", if pass == ALL_PASSES { "todos".to_string() } else { pass.to_string() });
         }
     }
+    true
 }
 
 /// O único motivo de não partir que forçar `STORE` ao começar o passe resolve (ver `passes.rs`).
@@ -130,16 +157,17 @@ pub(super) unsafe fn remember_rendering(data: &DeviceData, cmd: vk::CommandBuffe
     }
 }
 
-/// Parte o passe de renderização dinâmica em gravação: fecha, copia a profundidade, reabre o mesmo passe sem apagar nada.
+/// Parte o passe de renderização dinâmica em gravação: fecha, copia a profundidade, reabre o mesmo passe sem apagar
+/// nada. Só parte se a cópia vai acontecer de fato; devolve se ela foi gravada.
 pub(super) unsafe fn split_rendering(data: &DeviceData, cmd: vk::CommandBuffer, copy: &crate::depth::RenderingCopy) -> bool {
     unsafe {
         let (Some(end), Some(begin)) = (data.depth.next.cmd_end_rendering, data.depth.next.cmd_begin_rendering) else { return false };
         let Some(depth) = copy.depth else { return false };
-        if copy.blocked.is_some() {
+        if copy.blocked.is_some() || !snapshot_will_copy(data, copy.image, depth.image_layout) {
             return false;
         }
         end(cmd);
-        snapshot_now(data, cmd, copy.image, depth.image_layout);
+        let copied = snapshot_now(data, cmd, copy.image, depth.image_layout);
         // Reabre com `LOAD`: o conteúdo (cor, profundidade e estêncil) segue como estava — todos os anexos guardaram
         // (`STORE` forçado ao começar o passe observado, conferido em `split_blocked`). Anexo sem view mantém o
         // `loadOp` original: não há conteúdo para carregar. O `storeOp` da reabertura continua `STORE`, para uma
@@ -161,7 +189,7 @@ pub(super) unsafe fn split_rendering(data: &DeviceData, cmd: vk::CommandBuffer, 
             info = info.stencil_attachment(stencil);
         }
         begin(cmd, &info);
-        true
+        copied
     }
 }
 
@@ -198,8 +226,14 @@ pub(super) unsafe extern "system" fn cmd_clear_attachments(cmd: vk::CommandBuffe
                     None => log!("passe não partido: há consulta, renderização condicional ou transform feedback aberto nele ({scopes}); a cópia da hora dos efeitos cobre"),
                 }
             }
-            if image != 0 && register_clear_event(&data, image, allow) && allow && let Some(copy) = copy && split_rendering(&data, cmd, &copy) {
-                data.depth.splits_done.fetch_add(1, Ordering::Relaxed);
+            if image != 0 && register_clear_event(&data, image, allow) && allow && let Some(copy) = copy {
+                // Só parte (e só conta) se a cópia vai acontecer: sem foto, ou com formato/tamanho que não confere,
+                // fechar e reabrir o passe do jogo seria risco sem benefício.
+                if split_rendering(&data, cmd, &copy) {
+                    data.depth.splits_done.fetch_add(1, Ordering::Relaxed);
+                } else if data.depth.splits_skipped.fetch_add(1, Ordering::Relaxed) == 0 {
+                    log!("passe não partido: a cópia da profundidade não aconteceria (sem foto, ou formato/tamanho diferente); a cópia da hora dos efeitos cobre");
+                }
             }
         }
         (data.device.fp_v1_0().cmd_clear_attachments)(cmd, count, p_attachments, rect_count, p_rects);
@@ -431,4 +465,23 @@ mod tests {
         assert_eq!(split_blocked(vk::RenderingFlags::empty(), false, &[], Some(&depth), Some(&stencil), |_| false), Some(STORE_BLOCKED));
     }
 
+    #[test]
+    fn the_copy_only_happens_with_a_matching_snapshot() {
+        let info = ImageInfo { width: 256, height: 256, format: vk::Format::D32_SFLOAT_S8_UINT.as_raw(), samples: 1, sampled: true };
+        let layout = vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        let foto = Some((info.format, 256, 256, false));
+        assert!(copy_will_happen(Some(info), foto, layout));
+        // Sem foto, sem imagem conhecida, layout indefinido, formato ou tamanho diferente: não copia, não parte.
+        assert!(!copy_will_happen(Some(info), None, layout));
+        assert!(!copy_will_happen(None, foto, layout));
+        assert!(!copy_will_happen(Some(info), foto, vk::ImageLayout::UNDEFINED));
+        assert!(!copy_will_happen(Some(info), Some((vk::Format::D24_UNORM_S8_UINT.as_raw(), 256, 256, false)), layout));
+        assert!(!copy_will_happen(Some(info), Some((info.format, 128, 256, false)), layout));
+        // MSAA: a foto tem de ser a D32 do resolve, com o alvo do resolve pronto.
+        let msaa = ImageInfo { samples: 4, ..info };
+        let resolved = crate::depth::resolve::RESOLVED_FORMAT.as_raw();
+        assert!(copy_will_happen(Some(msaa), Some((resolved, 256, 256, true)), layout));
+        assert!(!copy_will_happen(Some(msaa), Some((resolved, 256, 256, false)), layout));
+        assert!(!copy_will_happen(Some(msaa), Some((info.format, 256, 256, true)), layout));
+    }
 }
