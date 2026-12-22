@@ -427,6 +427,27 @@ pub fn on_depth_image_destroyed(data: &DeviceData, image: u64) -> DestroyOutcome
     outcome
 }
 
+/// Resize: antes de o `vkCreateSwapchainKHR` com `oldSwapchain` aposentar o antigo no driver,
+/// encerra o que ainda mexe nas imagens dele fora da thread do jogo — a criação de cadeia em
+/// andamento e uma criação já descartada para a limpeza em segundo plano (troca de escolha no
+/// meio da criação). Sem isso, a thread `lr-build` grava command buffers sobre imagens de um
+/// swapchain aposentado, que é o segfault visto na RTX 3060. Só o swapchain antigo espera: o
+/// mutex dele é o único segurado, e present de outro swapchain não para.
+pub fn settle_old_swapchain(data: &DeviceData, old: u64) {
+    let device = data.device.handle().as_raw();
+    // O mutex do antigo fica segurado durante a espera toda: um present dele não começa uma
+    // criação nova no meio do resize. A limpeza em segundo plano não precisa desse mutex.
+    let fx_arc = data.swapchains.lock_recover().get(&old).cloned();
+    let mut fx = fx_arc.as_ref().map(|fx| fx.lock_recover());
+    if let Some(fx) = fx.as_mut() {
+        unsafe { fx.settle_pending_build(&data.device) };
+    }
+    while !wait_cleanups_owner(device, old, std::time::Duration::from_secs(10)) {
+        log!("resize: ainda esperando a limpeza da criação descartada do swapchain antigo {old:#x}");
+    }
+    drop(fx);
+}
+
 /// A imagem que o swapchain apresenta agora (para a captura de tela); `None` se o swapchain não aceita o uso extra.
 pub fn frame_target(data: &DeviceData, swapchain: u64, index: usize) -> Option<crate::screenshot::Target> {
     let fx_arc = data.swapchains.lock_recover().get(&swapchain).cloned()?;

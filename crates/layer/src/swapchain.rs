@@ -66,6 +66,13 @@ pub unsafe extern "system" fn create_swapchain(
             }
             return vk::Result::ERROR_DEVICE_LOST;
         };
+        // Resize: aposentar o antigo no driver com a criação da cadeia dele ainda gravando
+        // command buffers sobre as imagens dele é o segfault da RTX 3060. Encerra a criação
+        // pendente do antigo antes de qualquer coisa ir ao driver (ver `settle_old_swapchain`).
+        let old_swapchain = (*p_create_info).old_swapchain.as_raw();
+        if old_swapchain != 0 && !data.is_dead() && guarded(|| crate::effect::settle_old_swapchain(&data, old_swapchain)).is_err() {
+            data.mark_dead("vkCreateSwapchainKHR (resize)");
+        }
         // Classe create (swapchain/objetos do jogo): pânico preparando vira o pedido original
         // sem o uso extra (sem efeito); pânico anotando depois da criação mantém o sucesso
         // (swapchain sem registro só não recebe efeito). Nunca erro por defeito nosso aqui:

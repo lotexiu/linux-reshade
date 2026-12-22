@@ -126,6 +126,32 @@ impl SwapchainFx {
         *ON.get_or_init(|| std::env::var_os("LINUX_RESHADE_SAFE_SWAP").is_some_and(|v| v != "0"))
     }
 
+    /// Resize: o jogo vai recriar este swapchain (`oldSwapchain`) e o driver aposenta o antigo
+    /// na criação do novo. Uma criação de cadeia ainda em andamento grava command buffers sobre
+    /// as imagens do antigo — aposentar no meio dela é o segfault visto na RTX 3060 (thread
+    /// `lr-build` gravando `cmd_copy_image` no driver). Espera ela terminar e descarta o
+    /// resultado antes de a recriação ir ao driver; a cadeia pronta, se houver, fica (a gravação
+    /// dela já terminou e o destroy do antigo espera as fences, como sempre). Se a criação
+    /// passar do prazo do `destroy_fx`, ela vai para a limpeza em segundo plano e quem chama
+    /// espera essa limpeza (ver `settle_old_swapchain`): sem prazo total, porque vazar não é
+    /// opção aqui — o jogo precisa do swapchain novo, e um resize já é um ponto de parada dele.
+    pub(super) unsafe fn settle_pending_build(&mut self, device: &ash::Device) {
+        if !matches!(self.fx, Fx::Building(_)) {
+            return;
+        }
+        log!("resize: esperando a criação da cadeia do swapchain antigo {:#x} terminar antes de aposentar ele", self.handle);
+        let started = Instant::now();
+        unsafe {
+            // A aposentada apelida as texturas compartilhadas que uma criação incremental
+            // levou para a thread: sai antes de o resultado parcial ser descartado, como no
+            // destroy. O swapchain antigo morre de qualquer forma; se a recriação falhar, a
+            // próxima apresentação cria a cadeia de novo (`Unbuilt` com os passos guardados).
+            self.drop_retiring(device);
+            Self::destroy_fx(&mut self.fx, device, self.handle);
+        }
+        log!("resize: criação da cadeia do swapchain antigo {:#x} encerrada em {} ms", self.handle, started.elapsed().as_millis());
+    }
+
     /// Libera os recursos de GPU.
     ///
     /// # Safety
@@ -296,4 +322,62 @@ impl SwapchainFx {
         }
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Resize com a criação ainda em andamento: `settle_pending_build` só volta depois que a
+    /// thread de criação terminou e o resultado foi descartado — aposentar o swapchain antigo
+    /// antes disso é a janela do segfault. Sem dispositivo Vulkan, o teste se pula.
+    #[test]
+    fn settling_a_pending_build_waits_for_the_build_thread() {
+        let Ok(entry) = (unsafe { ash::Entry::load() }) else {
+            eprintln!("sem loader Vulkan: teste pulado");
+            return;
+        };
+        let Ok(instance) = (unsafe { entry.create_instance(&vk::InstanceCreateInfo::default(), None) }) else {
+            eprintln!("sem instância Vulkan: teste pulado");
+            return;
+        };
+        let physical = unsafe { instance.enumerate_physical_devices() }.ok().and_then(|devices| devices.into_iter().next());
+        let Some(physical) = physical else {
+            eprintln!("sem dispositivo Vulkan: teste pulado");
+            unsafe { instance.destroy_instance(None) };
+            return;
+        };
+        unsafe {
+            let priorities = [1.0];
+            let queues = [vk::DeviceQueueCreateInfo::default().queue_family_index(0).queue_priorities(&priorities)];
+            let device = instance.create_device(physical, &vk::DeviceCreateInfo::default().queue_create_infos(&queues), None).expect("dispositivo");
+            let mut fx = SwapchainFx::new(0x5E77_1E00, Vec::new(), vk::Format::B8G8R8A8_UNORM, vk::Extent2D { width: 8, height: 4 }, None);
+            // Sem criação pendente, não espera nada.
+            let started = Instant::now();
+            fx.settle_pending_build(&device);
+            assert!(started.elapsed() < std::time::Duration::from_millis(100), "sem criação pendente o resize não espera");
+            // Criação pendente que demora: o settle espera ela e descarta o resultado.
+            let (result_tx, result_rx) = std::sync::mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let _ = result_tx.send(SendOut(Err(Failure { why: "teste".into(), shared: None })));
+            });
+            fx.fx = Fx::Building(Job {
+                thread: Some(thread),
+                result: Some(result_rx),
+                steps: Vec::new(),
+                incremental: false,
+                signature: Vec::new(),
+                depth_image: None,
+                depth_key: None,
+                started: Instant::now(),
+            });
+            let started = Instant::now();
+            fx.settle_pending_build(&device);
+            assert!(started.elapsed() >= std::time::Duration::from_millis(250), "o settle voltou antes de a criação terminar: {:?}", started.elapsed());
+            assert!(matches!(fx.fx, Fx::Unbuilt), "o resultado descartado deixa o swapchain sem cadeia, pronto para recriar");
+            device.destroy_device(None);
+            instance.destroy_instance(None);
+        }
+    }
 }

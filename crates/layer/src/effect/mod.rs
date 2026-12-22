@@ -22,8 +22,8 @@ mod present;
 mod retire;
 mod swap;
 
-pub use present::{frame_target, is_swapchain_image, largest_extent, on_depth_image_destroyed, process};
-pub use retire::{leak_retired_chains, note_leak, reap_retired_chains, reap_semaphores, retired_chains_touching, wait_cleanups};
+pub use present::{frame_target, is_swapchain_image, largest_extent, on_depth_image_destroyed, process, settle_old_swapchain};
+pub use retire::{leak_retired_chains, note_leak, reap_retired_chains, reap_semaphores, retired_chains_touching, wait_cleanups, wait_cleanups_owner};
 pub(crate) use retire::retire_semaphores;
 
 use build::*;

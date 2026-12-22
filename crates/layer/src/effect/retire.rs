@@ -5,25 +5,30 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use vk_layer::guard::MutexRecover as _;
 
-/// Limpezas em segundo plano ainda correndo, por dispositivo (handle bruto): destruir um swapchain
-/// ou o dispositivo espera as dele, e só as dele — a limpeza de outro jogo não segura este.
-static PENDING_CLEANUPS: Mutex<Option<HashMap<u64, usize>>> = Mutex::new(None);
+/// Limpezas em segundo plano ainda correndo, por (dispositivo, swapchain dono) em handles
+/// brutos: destruir um swapchain ou o dispositivo espera as dele, e só as dele — a limpeza de
+/// outro jogo não segura este, e a de outro swapchain não segura o resize deste.
+static PENDING_CLEANUPS: Mutex<Option<HashMap<(u64, u64), usize>>> = Mutex::new(None);
 
 fn pending_cleanups(device: u64) -> usize {
-    PENDING_CLEANUPS.lock_recover().as_ref().and_then(|map| map.get(&device)).copied().unwrap_or(0)
+    PENDING_CLEANUPS.lock_recover().as_ref().map_or(0, |map| map.iter().filter(|((d, _), _)| *d == device).map(|(_, count)| *count).sum())
 }
 
-fn cleanup_started(device: u64) {
-    *PENDING_CLEANUPS.lock_recover().get_or_insert_with(HashMap::new).entry(device).or_default() += 1;
+fn pending_cleanups_owner(device: u64, owner: u64) -> usize {
+    PENDING_CLEANUPS.lock_recover().as_ref().and_then(|map| map.get(&(device, owner))).copied().unwrap_or(0)
 }
 
-fn cleanup_finished(device: u64) {
+fn cleanup_started(device: u64, owner: u64) {
+    *PENDING_CLEANUPS.lock_recover().get_or_insert_with(HashMap::new).entry((device, owner)).or_default() += 1;
+}
+
+fn cleanup_finished(device: u64, owner: u64) {
     if let Some(map) = PENDING_CLEANUPS.lock_recover().as_mut()
-        && let Some(count) = map.get_mut(&device)
+        && let Some(count) = map.get_mut(&(device, owner))
     {
         *count = count.saturating_sub(1);
         if *count == 0 {
-            map.remove(&device);
+            map.remove(&(device, owner));
         }
     }
 }
@@ -52,6 +57,16 @@ pub fn wait_cleanups(device: u64, timeout: std::time::Duration) -> bool {
         log!("espera das limpezas em segundo plano do dispositivo {device:#x}: {} ms ({})", started.elapsed().as_millis(), if done { "terminaram" } else { "prazo estourado" });
     }
     done
+}
+
+/// O mesmo, só as limpezas do swapchain `owner`: o resize espera a criação descartada dele
+/// antes de aposentar o antigo, sem esperar a limpeza de outro swapchain do mesmo jogo.
+pub fn wait_cleanups_owner(device: u64, owner: u64, timeout: std::time::Duration) -> bool {
+    let started = Instant::now();
+    while pending_cleanups_owner(device, owner) > 0 && started.elapsed() < timeout {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    pending_cleanups_owner(device, owner) == 0
 }
 
 /// Destrói o resultado de uma criação de cadeia que nunca foi enviada à GPU: a cadeia inteira, os
@@ -99,7 +114,7 @@ pub(super) fn discard_job_in_background(fx: &mut Fx, device: &ash::Device, owner
 pub(super) fn discard_parts(thread: Option<std::thread::JoinHandle<()>>, result: Option<std::sync::mpsc::Receiver<SendOut>>, device: &ash::Device, owner: u64) {
     let (Some(thread), Some(result)) = (thread, result) else { return };
     let key = device.handle().as_raw();
-    cleanup_started(key);
+    cleanup_started(key, owner);
     // A thread de criação só é entregue à de limpeza por este slot: se o spawn falhar, ela continua
     // aqui e é esperada nesta thread, em vez de ser desanexada junto com a closure descartada.
     let slot = std::sync::Arc::new(Mutex::new(Some((thread, result))));
@@ -111,7 +126,7 @@ pub(super) fn discard_parts(thread: Option<std::thread::JoinHandle<()>>, result:
                 // SAFETY: a cadeia acabou de ser criada e nunca foi enviada à GPU.
                 unsafe { finish_discard(thread, result, &device, owner) };
             }
-            cleanup_finished(key);
+            cleanup_finished(key, owner);
         }
     });
     if let Err(e) = spawned {
@@ -120,7 +135,7 @@ pub(super) fn discard_parts(thread: Option<std::thread::JoinHandle<()>>, result:
             // SAFETY: como acima.
             unsafe { finish_discard(thread, result, device, owner) };
         }
-        cleanup_finished(key);
+        cleanup_finished(key, owner);
     }
 }
 
@@ -251,11 +266,14 @@ mod tests {
     #[test]
     fn wait_cleanups_only_waits_for_its_own_device() {
         let (mine, other) = (0xC1EA_0001, 0xC1EA_0002);
-        cleanup_started(mine);
+        cleanup_started(mine, 7);
         assert!(wait_cleanups(other, std::time::Duration::from_millis(20)), "a limpeza de outro dispositivo não segura este");
         assert!(!wait_cleanups(mine, std::time::Duration::from_millis(20)), "com limpeza pendente, desiste e avisa");
-        cleanup_finished(mine);
+        assert!(wait_cleanups_owner(mine, 8, std::time::Duration::from_millis(20)), "a limpeza de outro swapchain não segura o resize deste");
+        assert!(!wait_cleanups_owner(mine, 7, std::time::Duration::from_millis(20)), "a limpeza do próprio swapchain segura");
+        cleanup_finished(mine, 7);
         assert!(wait_cleanups(mine, std::time::Duration::from_millis(20)));
+        assert!(wait_cleanups_owner(mine, 7, std::time::Duration::from_millis(20)));
     }
     #[test]
     fn only_a_signaled_fence_authorizes_destroying() {
