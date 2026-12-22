@@ -3,6 +3,7 @@ name = "control-core"
 description = "Lógica do app de controle independente de interface: compilar efeitos, parâmetros, jogos com a layer, vigia"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]

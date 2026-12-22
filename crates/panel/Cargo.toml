@@ -3,6 +3,7 @@ name = "panel"
 description = "Modelo da interface gráfica, independente de toolkit: efeitos, jogos e os controles de cada parâmetro"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]

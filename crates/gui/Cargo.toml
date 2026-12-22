@@ -3,6 +3,7 @@ name = "linux-reshade-gui"
 description = "Interface gráfica (GTK4) do linux-reshade: escolher o efeito, ajustar os parâmetros e ver os jogos"
 version.workspace = true
 edition.workspace = true
+rust-version = "1.92" # a pilha do GTK4 (gtk4 0.11) declara 1.92; o resto do workspace é 1.89
 publish.workspace = true
 
 [[bin]]
