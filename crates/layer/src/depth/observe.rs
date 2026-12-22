@@ -232,6 +232,13 @@ impl FrameStats {
     }
 }
 
+/// O formato da foto que os efeitos amostram: sem MSAA é o da imagem do jogo (cópia); com MSAA a foto é o
+/// resolve da layer, sempre `D32_SFLOAT` (126) de uma amostra — publicar o formato original (D24/D16)
+/// fazia a cadeia criar a view da foto num formato incompatível com a imagem dela.
+pub fn published_snapshot_format(samples: u32, format: i32) -> i32 {
+    if samples > 1 { 126 } else { format }
+}
+
 /// O motivo de "não serve" que impede mesmo de usar a imagem (não dá para amostrá-la nem copiá-la). Os outros (proporção diferente, sem
 /// desenhos) só dizem que a heurística não a escolheria: a pessoa pode escolhê-la, sabendo que o resultado pode não ser o esperado.
 pub fn is_blocking(unusable: &str) -> bool {
@@ -427,6 +434,17 @@ mod tests {
         let c = &s.candidates((1280, 720), &HashMap::from([(1, 1000)]))[0];
         assert_eq!((c.sampled, c.layout), (false, 1000));
         assert_eq!(s.candidates((1280, 720), &HashMap::new())[0].layout, 0, "desconhecido");
+    }
+
+    #[test]
+    fn the_msaa_snapshot_publishes_the_resolved_d32_format_not_the_games() {
+        // D24_UNORM_S8 (129) e D16_UNORM (124) com MSAA: a foto é o resolve D32_SFLOAT (126).
+        assert_eq!(published_snapshot_format(4, 129), 126);
+        assert_eq!(published_snapshot_format(4, 124), 126);
+        assert_eq!(published_snapshot_format(2, 128), 126);
+        // Sem MSAA a foto é cópia no formato do jogo.
+        assert_eq!(published_snapshot_format(1, 129), 129);
+        assert_eq!(published_snapshot_format(1, 124), 124);
     }
 
     #[test]
