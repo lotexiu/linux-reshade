@@ -305,7 +305,9 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
                 data.depth.snapshot_clear.store(wanted_clear.unwrap_or(0), Ordering::Relaxed);
                 // Antes da primeira foto a imagem não tem layout: os efeitos só a recebem depois.
                 if data.depth.snapshot_written.load(Ordering::Relaxed) || copy_live {
-                    chosen = Some(crate::depth::Chosen { image: image.as_raw(), format: c.format, layout: vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL.as_raw(), width: c.width, height: c.height, linear: linear(c.format) });
+                    // O formato publicado é o da FOTO: com MSAA ela é o resolve D32 da layer, não o D24/D16 do jogo.
+                    let foto_format = crate::depth::observe::published_snapshot_format(c.samples, c.format);
+                    chosen = Some(crate::depth::Chosen { image: image.as_raw(), format: foto_format, layout: vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL.as_raw(), width: c.width, height: c.height, linear: linear(foto_format) });
                 }
             }
             None if c.sampled && c.layout != 0 => {

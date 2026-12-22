@@ -737,6 +737,12 @@ cmd_smoke_dynamic() {
   local tn outn; tn="$(mktemp -d)"
   outn="$(LINUX_RESHADE_DEPTH_NO_SNAPSHOT=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tn" LINUX_RESHADE_LOG="$tn/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
   check "sem foto: nenhum passe partido e a validation layer não reclamou" '! grep -q "foto da profundidade gravada antes da limpeza" "$tn/log.txt" && grep -q "passes partidos/pulados: 0/0" "$tn/log.txt" && ! grep -q "VUID" <<<"$outn"'
+  # MSAA com profundidade D24 e D16: a foto é o resolve D32 da layer; publicar o formato do jogo criava view incompatível.
+  for fmt in d24 d16; do
+    local tf outf; tf="$(mktemp -d)"
+    outf="$(DYN_MSAA=4 DYN_DEPTH_FORMAT=$fmt LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tf" LINUX_RESHADE_LOG="$tf/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+    check "MSAA $fmt: quadros, foto resolvida e validation limpa" 'grep -q "dynamic_clear: 150 quadros" <<<"$outf" && grep -q "foto da profundidade gravada" "$tf/log.txt" && ! grep -q "VUID" <<<"$outf"'
+  done
   [ "$ok" = 1 ] && say "smoke (renderização dinâmica): passou" || { warn "smoke (renderização dinâmica): falhou ($tmp)"; echo "$out" | head -10; exit 1; }
 }
 

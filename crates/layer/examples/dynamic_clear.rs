@@ -6,13 +6,21 @@
 //! Variantes (variáveis de ambiente): `DYN_QUERY` (consulta aberta: não partir), `DYN_DONTCARE` (profundidade
 //! `DONT_CARE`), `DYN_MSAA=N`, `DYN_COLOR_DONTCARE` (cor `DONT_CARE` + readback do pixel que só a primeira metade
 //! desenha), `DYN_ATTACH_PNEXT` (estrutura encadeada no anexo de cor: não partir), `DYN_STENCIL_DONTCARE` (anexo de
-//! estêncil separado `DONT_CARE`) e `DYN_COLOR_TRANSIENT` (cor transitória `DONT_CARE`: não dá para preservar, não partir).
+//! estêncil separado `DONT_CARE`) e `DYN_COLOR_TRANSIENT` (cor transitória `DONT_CARE`: não dá para preservar, não partir) e `DYN_DEPTH_FORMAT=d24|d16`
+//! (formato da profundidade; com `DYN_MSAA`, a foto resolvida da layer é D32 e o formato publicado tem de ser o dela).
 
 use ash::{ext, khr, vk};
 use std::ffi::CStr;
 
 const COLOR: vk::Format = vk::Format::B8G8R8A8_UNORM;
-const DEPTH: vk::Format = vk::Format::D32_SFLOAT_S8_UINT;
+/// `DYN_DEPTH_FORMAT=d24|d16`: profundidade D24_UNORM_S8/D16_UNORM em vez de D32_SFLOAT_S8.
+fn depth_format() -> vk::Format {
+    match std::env::var("DYN_DEPTH_FORMAT").ok().as_deref() {
+        Some("d24") => vk::Format::D24_UNORM_S8_UINT,
+        Some("d16") => vk::Format::D16_UNORM,
+        _ => vk::Format::D32_SFLOAT_S8_UINT,
+    }
+}
 const SIZE: vk::Extent2D = vk::Extent2D { width: 256, height: 256 };
 const FRAMES: usize = 150;
 
@@ -126,7 +134,7 @@ unsafe fn run() {
             .create_image(
                 &vk::ImageCreateInfo::default()
                     .image_type(vk::ImageType::TYPE_2D)
-                    .format(DEPTH)
+                    .format(depth_format())
                     .extent(vk::Extent3D { width: SIZE.width, height: SIZE.height, depth: 1 })
                     .mip_levels(1)
                     .array_layers(1)
@@ -142,7 +150,7 @@ unsafe fn run() {
         let depth_memory = device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(type_index), None).unwrap();
         device.bind_image_memory(depth_image, depth_memory, 0).unwrap();
         let depth_view = device
-            .create_image_view(&vk::ImageViewCreateInfo::default().image(depth_image).view_type(vk::ImageViewType::TYPE_2D).format(DEPTH).subresource_range(vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL, level_count: 1, layer_count: 1, ..Default::default() }), None)
+            .create_image_view(&vk::ImageViewCreateInfo::default().image(depth_image).view_type(vk::ImageViewType::TYPE_2D).format(depth_format()).subresource_range(vk::ImageSubresourceRange { aspect_mask: if depth_format() == vk::Format::D16_UNORM { vk::ImageAspectFlags::DEPTH } else { vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL }, level_count: 1, layer_count: 1, ..Default::default() }), None)
             .unwrap();
 
         // Cor MSAA (só com `DYN_MSAA`): resolve para a imagem do swapchain.
@@ -239,9 +247,9 @@ unsafe fn run() {
         let blend_attachments = [vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::RGBA)];
         let color_formats = [COLOR];
         let stencil_dontcare = flag("DYN_STENCIL_DONTCARE");
-        let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats).depth_attachment_format(DEPTH);
+        let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats).depth_attachment_format(depth_format());
         if stencil_dontcare {
-            rendering = rendering.stencil_attachment_format(DEPTH);
+            rendering = rendering.stencil_attachment_format(depth_format());
         }
         let dynamic = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
         let pipeline = device
