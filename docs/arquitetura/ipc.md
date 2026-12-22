@@ -124,15 +124,16 @@ usa para saber para quais resoluções compilar.
 
 ## Compilação sob demanda
 
-`lrctl daemon` (ou só `lrctl watch`) olha os status a cada 500 ms. Se a escolha foi feita por nome e algum
+`lrctl daemon` (ou só `lrctl watch`) olha os status a cada 60 ms (`watch::INTERVAL`). Se a escolha foi feita por nome e algum
 swapchain tem uma resolução sem bundle atual, chama o `fx2spv` para ela e **republica a escolha** (mesmo
 texto, nova geração): cada layer relê o que lhe cabe e só reconstrói o efeito se o `id` do bundle mudou.
 Uma falha de compilação não é repetida até o `.fx` ser editado.
 
 Configuração (variáveis de ambiente; os padrões servem a quem roda dentro de um clone do repositório):
 `LINUX_RESHADE_FX2SPV`, `LINUX_RESHADE_EFFECTS` e `LINUX_RESHADE_INCLUDES` (listas separadas por `:`) e
-`LINUX_RESHADE_CACHE` (padrão `~/.cache/linux-reshade/bundles`). Os nomes de efeito só aceitam letras,
-números, `_`, `-` e `.`, para nunca saírem do cache.
+`LINUX_RESHADE_CACHE` (padrão `~/.cache/linux-reshade/bundles`). Os nomes de efeito aceitam letras, números, `_`, `-`, `.`, espaço, `(` `)` e `+`
+(os LUTs `Nome MLUT.fx` têm espaço), nunca `/`, `\` nem ponto no começo: o nome vira um
+diretório do cache e não pode escapar dele (`compiler::valid_name`).
 
 ## O que vale enquanto não reiniciar
 
