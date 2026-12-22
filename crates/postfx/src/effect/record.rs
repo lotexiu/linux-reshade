@@ -91,6 +91,13 @@ fn scope(layout: vk::ImageLayout, destination: bool) -> (vk::PipelineStageFlags,
 }
 
 unsafe fn transition(device: &ash::Device, cb: vk::CommandBuffer, image: vk::Image, old: vk::ImageLayout, new: vk::ImageLayout, counts: &mut FrameCounts) {
+    // Já está no layout: a visibilidade vem da barreira global do começo do efeito (frame em repouso
+    // em TRANSFER_SRC) ou da transição que acabou de pôr a imagem de trabalho em TRANSFER_SRC.
+    // Outros layouts iguais (TRANSFER_DST, por exemplo) NÃO são pulados: entre duas escritas de
+    // transferência na mesma imagem a dependência de memória é esta barreira.
+    if old == new && new == vk::ImageLayout::TRANSFER_SRC_OPTIMAL {
+        return;
+    }
     let (src_stage, src_access) = scope(old, false);
     let (dst_stage, dst_access) = scope(new, true);
     let barrier = vk::ImageMemoryBarrier::default()
@@ -112,7 +119,53 @@ unsafe fn transition(device: &ash::Device, cb: vk::CommandBuffer, image: vk::Ima
     }
 }
 
+/// Várias transições de uma vez numa chamada só, quando os estágios coincidem (as cópias UNORM e
+/// sRGB entram e saem juntas; a entrada da imagem de trabalho idem). Estágios diferentes: uma a uma.
+unsafe fn transitions(device: &ash::Device, cb: vk::CommandBuffer, list: &[(vk::Image, vk::ImageLayout, vk::ImageLayout)], counts: &mut FrameCounts) {
+    let list: Vec<_> = list.iter().copied().filter(|(_, old, new)| !(*old == *new && *new == vk::ImageLayout::TRANSFER_SRC_OPTIMAL)).collect();
+    if list.is_empty() {
+        return;
+    }
+    let scopes: Vec<_> = list.iter().map(|(_, old, new)| (scope(*old, false), scope(*new, true))).collect();
+    if scopes.iter().any(|sc| *sc != scopes[0]) {
+        for (image, old, new) in list {
+            unsafe { transition(device, cb, image, old, new, counts) };
+        }
+        return;
+    }
+    let ((src_stage, src_access), (dst_stage, dst_access)) = scopes[0];
+    let barriers: Vec<_> = list
+        .iter()
+        .map(|(image, old, new)| {
+            vk::ImageMemoryBarrier::default()
+                .image(*image)
+                .old_layout(*old)
+                .new_layout(*new)
+                .src_access_mask(src_access)
+                .dst_access_mask(dst_access)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .subresource_range(COLOR_RANGE)
+        })
+        .collect();
+    counts.barrier_calls += 1;
+    counts.image_barriers += barriers.len() as u32;
+    if src_stage == vk::PipelineStageFlags::ALL_COMMANDS && dst_stage == vk::PipelineStageFlags::ALL_COMMANDS {
+        counts.global_barriers += 1;
+    }
+    unsafe {
+        device.cmd_pipeline_barrier(cb, src_stage, dst_stage, vk::DependencyFlags::empty(), &[], &[], &barriers);
+    }
+}
+
 unsafe fn depth_transition(device: &ash::Device, cb: vk::CommandBuffer, d: &DepthBarrier, old: vk::ImageLayout, new: vk::ImageLayout, counts: &mut FrameCounts) {
+    // A foto da layer já está no layout de leitura e volta para ele: transição do layout para ele
+    // mesmo, duas por etapa e por quadro. A visibilidade da cópia/resolve que a escreveu vem das
+    // barreiras dela (destino ALL_COMMANDS) e da barreira global do efeito; entre etapas é
+    // leitura->leitura. Com a imagem do jogo (layout de anexo) as transições continuam.
+    if old == new {
+        return;
+    }
     let aspect = if d.stencil { vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL } else { vk::ImageAspectFlags::DEPTH };
     let barrier = vk::ImageMemoryBarrier::default()
         .image(d.image)
@@ -219,8 +272,7 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize) -
         let whole0 = vk::ImageCopy::default().src_subresource(layers0).dst_subresource(layers0).extent(extent3);
         let (frame, rest_layout) = match rec.work {
             Some(work) => {
-                transition(device, cb, rec.frame, rec.rest_layout, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, &mut counts);
-                transition(device, cb, work, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &mut counts);
+                transitions(device, cb, &[(rec.frame, rec.rest_layout, vk::ImageLayout::TRANSFER_SRC_OPTIMAL), (work, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL)], &mut counts);
                 counts.copies += 1;
                 counts.copy_bytes += frame_bytes;
                 device.cmd_copy_image(cb, rec.frame, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, work, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[whole0]);
@@ -260,18 +312,20 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize) -
             if wanted.iter().zip(copy_valid).any(|((need, _), valid)| *need && !valid) {
                 transition(device, cb, frame, frame_layout, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, &mut counts);
                 frame_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
+                let mut copies: Vec<vk::Image> = Vec::new();
                 for (i, (need, copy)) in wanted.into_iter().enumerate() {
-                    if !need || copy_valid[i] {
-                        continue;
+                    if need && !copy_valid[i] {
+                        copy_valid[i] = true;
+                        copies.push(copy.expect("a variante pedida foi alocada na construção"));
                     }
-                    let copy = copy.expect("a variante pedida foi alocada na construção");
-                    transition(device, cb, copy, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &mut counts);
+                }
+                transitions(device, cb, &copies.iter().map(|c| (*c, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL)).collect::<Vec<_>>(), &mut counts);
+                for copy in &copies {
                     counts.copies += 1;
                     counts.copy_bytes += frame_bytes;
-                    device.cmd_copy_image(cb, frame, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, copy, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[whole]);
-                    transition(device, cb, copy, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, &mut counts);
-                    copy_valid[i] = true;
+                    device.cmd_copy_image(cb, frame, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, *copy, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[whole]);
                 }
+                transitions(device, cb, &copies.iter().map(|c| (*c, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)).collect::<Vec<_>>(), &mut counts);
             }
 
             if let Some(c) = &pass.compute {
