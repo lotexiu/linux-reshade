@@ -82,7 +82,7 @@ fn scope(layout: vk::ImageLayout, destination: bool) -> (vk::PipelineStageFlags,
         L::TRANSFER_SRC_OPTIMAL => (S::TRANSFER, A::TRANSFER_READ),
         L::TRANSFER_DST_OPTIMAL => (S::TRANSFER, A::TRANSFER_WRITE),
         L::COLOR_ATTACHMENT_OPTIMAL => (S::COLOR_ATTACHMENT_OUTPUT, A::COLOR_ATTACHMENT_READ | A::COLOR_ATTACHMENT_WRITE),
-        L::SHADER_READ_ONLY_OPTIMAL => (S::VERTEX_SHADER | S::FRAGMENT_SHADER, A::SHADER_READ),
+        L::SHADER_READ_ONLY_OPTIMAL => (S::VERTEX_SHADER | S::FRAGMENT_SHADER | S::COMPUTE_SHADER, A::SHADER_READ),
         // Imagem apresentável: chega já visível (o semáforo de espera cobre) e sai para a apresentação.
         L::PRESENT_SRC_KHR if destination => (S::BOTTOM_OF_PIPE, A::empty()),
         L::PRESENT_SRC_KHR => (S::TOP_OF_PIPE, A::empty()),
@@ -471,10 +471,12 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize) -
 
 /// Um passe de compute: as imagens que ele escreve vão a `GENERAL`, o despacho roda e elas voltam a ser lidas por amostragem.
 unsafe fn record_compute(device: &ash::Device, cb: vk::CommandBuffer, pass: &super::PassRes, c: &super::ComputeRes, set0: Option<vk::DescriptorSet>, counts: &mut FrameCounts) {
-    use vk::ImageLayout as L;
-    let all = vk::PipelineStageFlags::ALL_COMMANDS;
-    let memory = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::MEMORY_WRITE).dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE);
-    let to = |old: L, new: L| -> Vec<vk::ImageMemoryBarrier<'static>> {
+    use vk::{AccessFlags as A, ImageLayout as L, PipelineStageFlags as S};
+    // Entrando: quem escreveu antes pode ser desenho, transferência ou outro compute (ALL), quem
+    // lê/escreve agora é o compute. Saindo: o compute entrega para o próximo uso, que pode ser
+    // amostragem, anexo, transferência (mips) ou outro compute — destino ALL, origem estreita.
+    let memory = vk::MemoryBarrier::default().src_access_mask(A::MEMORY_WRITE).dst_access_mask(A::SHADER_READ | A::SHADER_WRITE);
+    let to = |old: L, new: L, src_access: A, dst_access: A| -> Vec<vk::ImageMemoryBarrier<'static>> {
         c.images
             .iter()
             .map(|&image| {
@@ -482,8 +484,8 @@ unsafe fn record_compute(device: &ash::Device, cb: vk::CommandBuffer, pass: &sup
                     .image(image)
                     .old_layout(old)
                     .new_layout(new)
-                    .src_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
-                    .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
+                    .src_access_mask(src_access)
+                    .dst_access_mask(dst_access)
                     .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                     .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
                     .subresource_range(ALL_LEVELS)
@@ -493,8 +495,7 @@ unsafe fn record_compute(device: &ash::Device, cb: vk::CommandBuffer, pass: &sup
     unsafe {
         counts.barrier_calls += 1;
         counts.image_barriers += c.images.len() as u32;
-        counts.global_barriers += 1;
-        device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[memory], &[], &to(L::SHADER_READ_ONLY_OPTIMAL, L::GENERAL));
+        device.cmd_pipeline_barrier(cb, S::ALL_COMMANDS, S::COMPUTE_SHADER, vk::DependencyFlags::empty(), &[memory], &[], &to(L::SHADER_READ_ONLY_OPTIMAL, L::GENERAL, A::MEMORY_READ | A::MEMORY_WRITE, A::SHADER_READ | A::SHADER_WRITE));
         device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, pass.pipeline);
         match set0 {
             Some(set0) => device.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, pass.pipeline_layout, 0, &[set0, pass.set1, c.set2], &[]),
@@ -504,7 +505,7 @@ unsafe fn record_compute(device: &ash::Device, cb: vk::CommandBuffer, pass: &sup
         device.cmd_dispatch(cb, c.dispatch[0], c.dispatch[1], c.dispatch[2]);
         counts.barrier_calls += 1;
         counts.image_barriers += c.images.len() as u32;
-        counts.global_barriers += 1;
-        device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[memory], &[], &to(L::GENERAL, L::SHADER_READ_ONLY_OPTIMAL));
+        let memory = vk::MemoryBarrier::default().src_access_mask(A::SHADER_WRITE).dst_access_mask(A::MEMORY_READ | A::MEMORY_WRITE);
+        device.cmd_pipeline_barrier(cb, S::COMPUTE_SHADER, S::ALL_COMMANDS, vk::DependencyFlags::empty(), &[memory], &[], &to(L::GENERAL, L::SHADER_READ_ONLY_OPTIMAL, A::SHADER_READ | A::SHADER_WRITE, A::MEMORY_READ | A::MEMORY_WRITE));
     }
 }
