@@ -295,3 +295,35 @@ fn color_space_is_checked_instead_of_ignored() {
     let hdr = mutated(|v| v["target"]["color_space"] = json!("hdr10"));
     assert!(matches!(hdr, Err(Error::Unsupported(_))), "{hdr:?}");
 }
+
+#[test]
+fn many_entry_points_sharing_one_spirv_file_load_once_and_still_work() {
+    let copy = scratch("shared-spv");
+    let mut manifest = golden_json();
+    let pixel = manifest["entry_points"][1].clone();
+    for i in 0..100 {
+        let mut e = pixel.clone();
+        e["name"] = json!(format!("E__Extra{i}"));
+        manifest["entry_points"].as_array_mut().unwrap().push(e);
+    }
+    fs::write(copy.join("manifest.json"), manifest.to_string()).unwrap();
+    let bundle = Bundle::load(&copy).unwrap();
+    assert!(bundle.shader("E__Extra99").is_some_and(|w| w[0] == 0x0723_0203));
+    assert_eq!(bundle.id, Bundle::load(&copy).unwrap().id, "id determinístico com arquivo compartilhado");
+}
+
+#[test]
+fn total_spirv_beyond_the_limit_is_refused() {
+    // Cinco arquivos distintos de 8 MiB (magic válido, resto zeros) passam do teto somado.
+    let copy = scratch("total-spv");
+    let mut manifest = golden_json();
+    for i in 0..5 {
+        let name = format!("big{i}.spv");
+        let mut bytes = vec![0u8; 8 << 20];
+        bytes[..4].copy_from_slice(&0x0723_0203u32.to_le_bytes());
+        fs::write(copy.join(&name), &bytes).unwrap();
+        manifest["entry_points"].as_array_mut().unwrap().push(json!({"name": format!("E__Big{i}"), "stage": "pixel", "file": name}));
+    }
+    fs::write(copy.join("manifest.json"), manifest.to_string()).unwrap();
+    assert!(matches!(Bundle::load(&copy), Err(Error::Invalid(_))));
+}
