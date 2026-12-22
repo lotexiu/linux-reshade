@@ -236,3 +236,47 @@ presents vão para o log (extensões, filas e estruturas encadeadas) para compar
 ### 08/11, teste com `GE-Proton11-7-dxvk-exp` (GE-Proton com o DXVK 3.1.1-97 do Experimental)
 A Hat in Time, preset Padrão, trocas de macros: **não travou**. Logo o DXVK do Experimental não é a causa dos Xid; sobra o resto do Proton Experimental (Wine,
 `winevulkan`, o caminho do present). O GE-Proton fica como padrão; o Experimental continua sem suporte para trocas de definição ao vivo.
+
+## Fase 4 (2026-12-22): coleta, assinatura e telemetria — decisão intacta
+
+A cascata de decisão **não mudou** nesta fase; o que mudou é o que se sabe e como se nomeia.
+A suíte de caracterização (`crates/layer/src/depth/characterization.rs`) registra o
+comportamento atual cenário a cenário (Sober, FSR, atlas, deferred, A Hat in Time, Rocket
+League, MSAA, compare, clear parcial, resize, menu→cena), inclusive onde ele erra, com o
+desejado marcado para a fase 5 (decisão nova, em shadow mode primeiro).
+
+- **Foto MSAA**: a foto do resolve é sempre D32; o formato publicado agora é o da foto, não o
+  D24/D16 do jogo (view incompatível antes).
+- **Coleta nova** (tudo dentro do guard de pânico, sem alocação por desenho): anexos de cor do
+  passe (formato, load/store, vai para a tela, resolve; até 4, com truncamento declarado),
+  `render_area.offset`, viewport por passe (`vkCmdSetViewport*` e `pViewportState`, com a
+  origem declarada), limpezas certas (`vkCmdClearAttachments`, `vkCmdClearDepthStencilImage`
+  e o `loadOp` clássico como evento — este último registrado mas ainda fora do conjunto que a
+  regra atual enxerga, para não mudar a decisão), transferências com offsets
+  (`vkCmdBlit/Copy/ResolveImage` e as variantes `2`, flip de Y detectado) e o
+  `pre_transform` do swapchain. Limites declarados: offsets só da primeira região; clear
+  clássico não decide ainda.
+- **Atribuição por submissão**: os contadores são de execução (`vkQueueSubmit`/`Submit2`,
+  inclusive lote e command buffer secundário), não de gravação; buffer pré-gravado reusado
+  conta a cada submit. Limite: desenhos depois de uma limpeza no mesmo buffer seguidos de
+  limpeza em outro buffer podem ser subcontados em `draws_before`.
+- **Assinatura versionada** `sig1:LxA:f<formato>:s<amostras>:u<uso>:m<mips>:l<camadas>#<ocorrência>`
+  no lugar de handle/número: incumbente, sticky e a escolha completa do `game.ini`
+  (`v1;sig=...;capture=clear:2;reversed=yes;upside=no`) são chaveados por ela e sobrevivem a
+  recriação da imagem. Candidatas idênticas desempatam pela ocorrência (ordem do primeiro
+  passe no quadro) — se duas idênticas trocarem de ordem entre quadros, a escolha pode trocar
+  junto; a ocorrência fica visível no diagnóstico. O formato antigo `candidate:N` migra na
+  leitura para a assinatura publicada, sem perder a escolha; enquanto não há candidatas, o
+  número antigo continua valendo.
+- **Telemetria estruturada**: o status IPC (teto de 8192 bytes respeitado; o texto legado de
+  700 caracteres é o primeiro a sair quando aperta) publica por candidata assinatura,
+  dimensões/formato, desenhos/vértices, votos greater/less, primeiro clear, área/offset,
+  viewport, anexos de cor e contagens de limpezas; e o estado da regra (manual/sticky/
+  automática, captura, desde quando, margem em desenhos, idade da foto em quadros,
+  `pre_transform`, submits). O diagnóstico completo (com transferências) vai num arquivo
+  separado `depth-diag-<layer>.json` (versionado, fora do teto), gravado no máximo a cada 30
+  quadros. `lrctl depth diag [--json]` e o botão "Copiar diagnóstico de profundidade" do
+  painel entregam o mesmo conteúdo legível + máquina, sem parsear o texto de 700 caracteres
+  (que virou só fallback para layer antiga). O log registra decisões (quando assinatura/
+  captura/estado mudam), não quadros. A idade da foto é declarada; degradar por idade ≥ 2 é
+  fase 5.

@@ -174,4 +174,25 @@ mod tests {
         // Cena com menos de 32 desenhos: nenhuma limpeza delimita (esperado-atual).
         assert_eq!(scene_clear(&[(0, true), (20, true)]), None);
     }
+
+    /// Custo de CPU da coleta/agregação (não roda na suíte; `cargo test -- --ignored coleta`).
+    /// Quadro sintético pesado: 60 passes, 6 limpezas, 6 transferências, 3000 desenhos.
+    #[test]
+    #[ignore = "benchmark manual da coleta"]
+    fn coleta_cpu_cost_benchmark() {
+        let infos: HashMap<u64, ImageInfo> = (1..=6).map(|i| (i, info(1920, 1080, 129, 1))).collect();
+        let passes: Vec<PassRecord> = (0..60).map(|i| pass(1 + i % 6, 50, 5000)).collect();
+        let clears: Vec<ClearRecord> = (0..6).map(|i| ClearRecord { image: 1 + i, kind: ClearKind::Attachments, depth: true, counted: true, draws_before: 100, splittable: true, seq: i as u32, ..Default::default() }).collect();
+        let transfers: Vec<TransferRecord> = (0..6).map(|_| TransferRecord { kind: "blit", dst: 2, dst_to_screen: true, ..Default::default() }).collect();
+        let frames = 20_000;
+        let start = std::time::Instant::now();
+        let mut total = 0usize;
+        for _ in 0..frames {
+            let mut stats = FrameStats::default();
+            stats.merge_submitted(&passes, &clears, &transfers, &infos);
+            total += stats.candidates((1920, 1080), &HashMap::new()).len();
+        }
+        let elapsed = start.elapsed();
+        eprintln!("coleta: {frames} quadros em {elapsed:?} = {:?}/quadro, {:?}/desenho (candidatas {total})", elapsed / frames, elapsed / (frames * 3000));
+    }
 }

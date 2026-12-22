@@ -66,7 +66,10 @@ PreprocessorDefinitions=
 - Técnica desconhecida no preset: aviso e o preset segue (como no ReShade), sem falhar.
 
 `game.ini` (nosso, o ReShade não tem equivalente porque cada jogo tem seu `ReShade.ini`):
-`preset=Noturno.ini`, a escolha de profundidade (`depth=pass:2`) e o interruptor de modo
+`preset=Noturno.ini`, a escolha de profundidade completa
+(`depth=v1;sig=sig1:1920x1080:f129:s1:u32:m1:l1#1;capture=clear:2;reversed=yes` — candidata por
+assinatura, ponto de captura e orientação; o formato antigo `depth=candidate:N` continua lido e
+migra sozinho) e o interruptor de modo
 seguro (`safe_mode=on|off`; sem a chave, automático).
 
 ## Proton Experimental e o modo seguro
