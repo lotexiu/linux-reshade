@@ -471,11 +471,13 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         // Sem a margem: ela muda a cada quadro e o log é de decisões, não de quadros (a
         // margem corrente vai no status/diagnóstico estruturado).
         let decision = format!(
-            "sig={} capture={} reversed={:?} state={}",
+            "sig={} capture={} reversed={:?} state={} automatic={} challenger={}",
             chosen_sig.map_or_else(|| "none".to_string(), |s| s.text()),
             capture,
             active.as_ref().and_then(|c| c.reversed),
-            rule.state
+            rule.state,
+            rule.automatic.map_or_else(|| "none".to_string(), |s| s.text()),
+            rule.sticky_challenger.map_or_else(|| "none".to_string(), |s| s.text())
         );
         let mut last = data.depth.last_decision.lock_recover();
         if *last != decision {
