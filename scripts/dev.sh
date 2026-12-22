@@ -88,17 +88,97 @@ cmd_setup() {
   cmd_doctor
 }
 
+# version_ge <versão> <mínimo>: verdadeiro se versão >= mínimo (2.9 < 2.34, não é texto).
+version_ge() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]; }
+
+# Diagnóstico do ambiente: o que um usuário de outra distro roda antes de abrir um chamado.
+# Não é gate (sai sempre 0, o setup o chama no fim): conta os problemas e diz o que fazer.
 cmd_doctor() {
+  local problems=0
   say "Ambiente"
   printf '  sessão:      %s (%s)\n' "${XDG_SESSION_TYPE:-?}" "${XDG_CURRENT_DESKTOP:-?}"
-  printf '  distro:      %s\n' "$(. /etc/os-release && echo "$PRETTY_NAME")"
+  printf '  distro:      %s\n' "$(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-?}")"
   printf '  kernel:      %s\n' "$(uname -r)"
-  printf '  gpu:         %s\n' "$(lspci 2>/dev/null | grep -iE 'vga|3d' | sed 's/.*: //' | paste -sd';' || echo '?')"
-  if pkg-config --exists gtk4 2>/dev/null; then printf '  %-12s ok (%s)\n' gtk4 "$(pkg-config --modversion gtk4)"; else printf '  %-12s \033[1;31mFALTA\033[0m (libgtk-4-dev)\n' gtk4; fi
-  for t in rustc cargo cc vkcube vulkaninfo glslangValidator spirv-val; do
-    if have "$t"; then printf '  %-12s ok\n' "$t"; else printf '  %-12s \033[1;31mFALTA\033[0m\n' "$t"; fi
+  local arch; arch="$(uname -m)"
+  if [ "$arch" = "x86_64" ]; then
+    printf '  arquitetura: %s\n' "$arch"
+  else
+    printf '  arquitetura: %s \033[1;33m(layer e AppImage hoje são x86_64; jogo %s roda sem efeito)\033[0m\n' "$arch" "$arch"
+    problems=$((problems + 1))
+  fi
+  printf '  gpu:         %s\n' "$(lspci 2>/dev/null | grep -iE 'vga|3d' | sed 's/.*: //' | paste -sd';' || true)"
+  # A glibc da máquina é o teto do que ela monta: AppImage/layer compilados aqui só abrem em
+  # distro com glibc >= os símbolos deles (scripts/check-glibc.sh confere os artefatos).
+  printf '  glibc:       %s\n' "$(getconf GNU_LIBC_VERSION 2>/dev/null || ldd --version 2>/dev/null | head -n 1 || echo '?')"
+  if pkg-config --exists gtk4 2>/dev/null; then
+    local gtk_version; gtk_version="$(pkg-config --modversion gtk4)"
+    if version_ge "$gtk_version" 4.10; then
+      printf '  %-12s ok (%s)\n' gtk4 "$gtk_version"
+    else
+      printf '  %-12s \033[1;31mVELHO\033[0m (%s; o painel pede >= 4.10)\n' gtk4 "$gtk_version"
+      problems=$((problems + 1))
+    fi
+  else
+    printf '  %-12s \033[1;31mFALTA\033[0m (pacote de desenvolvimento do GTK4)\n' gtk4
+    problems=$((problems + 1))
+  fi
+  for t in cargo cc g++ git curl vkcube vulkaninfo glslangValidator spirv-val; do
+    if have "$t"; then printf '  %-12s ok\n' "$t"; else printf '  %-12s \033[1;31mFALTA\033[0m\n' "$t"; problems=$((problems + 1)); fi
   done
-  if [ -f "$MANIFEST" ]; then printf '  manifesto:   instalado (%s)\n' "$MANIFEST"; else printf '  manifesto:   não instalado\n'; fi
+  if have spirv-opt; then printf '  %-12s ok\n' spirv-opt; else printf '  %-12s ausente (opcional: otimiza os shaders)\n' spirv-opt; fi
+  if have rustc; then
+    local rust_version; rust_version="$(rustc --version | awk '{print $2}' | cut -d- -f1)"
+    # Mínimo do workspace (rust-version no Cargo.toml; o painel pede 1.92 pela pilha do GTK4).
+    if version_ge "$rust_version" 1.89; then
+      printf '  %-12s ok (%s)\n' rustc "$rust_version"
+    else
+      printf '  %-12s \033[1;31mVELHO\033[0m (%s; o projeto pede >= 1.89, painel >= 1.92)\n' rustc "$rust_version"
+      problems=$((problems + 1))
+    fi
+  else
+    printf '  %-12s \033[1;31mFALTA\033[0m\n' rustc
+    problems=$((problems + 1))
+  fi
+  # Loader Vulkan: a biblioteca e pelo menos um ICD (driver). Sem ICD, nenhum jogo Vulkan abre.
+  local icds=0 d
+  for d in /usr/share/vulkan/icd.d /etc/vulkan/icd.d "$DATA_HOME/vulkan/icd.d"; do
+    [ -d "$d" ] && icds=$((icds + $(find "$d" -maxdepth 1 -name '*.json' 2>/dev/null | wc -l)))
+  done
+  # Sem grep -q: com pipefail, o ldconfig morre de SIGPIPE quando o grep sai cedo e o loader "some".
+  if ldconfig -p 2>/dev/null | grep 'libvulkan\.so\.1' >/dev/null || ls /usr/lib*/libvulkan.so.1 /usr/lib/*/libvulkan.so.1 >/dev/null 2>&1; then
+    printf '  loader:      libvulkan.so.1 presente, %s ICD(s)\n' "$icds"
+    [ "$icds" -gt 0 ] || { printf '               \033[1;31msem ICD: instale o driver Vulkan da GPU (ou mesa-vulkan-drivers)\033[0m\n'; problems=$((problems + 1)); }
+  else
+    printf '  loader:      \033[1;31mFALTA\033[0m libvulkan.so.1 (pacote vulkan-loader)\n'
+    problems=$((problems + 1))
+  fi
+  # Atalho global: sem a interface GlobalShortcuts do portal (Sway/wlroots, COSMIC, GNOME
+  # antigo, X11) o atalho não existe e o daemon só espaça as tentativas; o resto funciona.
+  if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ ! -S "${XDG_RUNTIME_DIR:-/nonexistent}/bus" ]; then
+    printf '  portal:      não verificado (sem barramento de sessão nesta shell)\n'
+  elif have busctl && busctl --user get-property org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.GlobalShortcuts version >/dev/null 2>&1; then
+    printf '  portal:      GlobalShortcuts presente (atalho global ok)\n'
+  elif have gdbus && gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop --method org.freedesktop.DBus.Properties.Get org.freedesktop.portal.GlobalShortcuts version >/dev/null 2>&1; then
+    printf '  portal:      GlobalShortcuts presente (atalho global ok)\n'
+  else
+    printf '  portal:      \033[1;33msem GlobalShortcuts\033[0m (atalho global indisponível; use o painel, lrctl toggle ou um bind do compositor)\n'
+  fi
+  if [ -f "$MANIFEST" ]; then
+    local lib; lib="$(sed -n 's/.*"library_path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$MANIFEST" | head -n 1)"
+    if [ -n "$lib" ] && [ -f "$lib" ]; then
+      printf '  manifesto:   instalado, layer em %s (%s)\n' "$lib" "$(readelf -h "$lib" 2>/dev/null | sed -n 's/.*Machine:[[:space:]]*//p' || echo 'arquitetura ?')"
+    else
+      printf '  manifesto:   \033[1;31minstalado mas a layer sumiu\033[0m (%s; rode scripts/dev.sh install)\n' "${lib:-sem library_path}"
+      problems=$((problems + 1))
+    fi
+  else
+    printf '  manifesto:   não instalado (scripts/dev.sh install, ou instale pelo painel/AppImage)\n'
+  fi
+  if [ "$problems" -eq 0 ]; then
+    say "Nenhum problema encontrado"
+  else
+    warn "$problems problema(s) acima; scripts/dev.sh setup instala os pacotes de sistema"
+  fi
 }
 
 cmd_build() { (cd "$ROOT" && cargo build --release "$@"); }
