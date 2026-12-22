@@ -42,23 +42,90 @@ pub(super) unsafe fn snapshot_now(data: &DeviceData, cmd: vk::CommandBuffer, ima
     }
 }
 
-/// Guarda uma cópia do `VkRenderingInfo` se o passe é sobre a imagem observada (para partir o passe numa limpeza).
+/// O único motivo de não partir que forçar `STORE` ao começar o passe resolve (ver `passes.rs`).
+pub(super) const STORE_BLOCKED: &str = "um anexo não guarda o conteúdo ao fim do passe (storeOp diferente de STORE)";
+
+/// Por que um passe de renderização dinâmica não pode ser partido numa limpeza, se não pode. Partir é fechar o passe,
+/// copiar a profundidade e reabrir o mesmo passe com `LOAD` em todos os anexos: só vale se a layer sabe reconstruir o
+/// passe exatamente como ele era e se o conteúdo de cada anexo sobrevive ao fim da primeira metade.
+///
+/// - Estrutura encadeada (`pNext`) no passe ou em qualquer anexo: a layer não sabe o que ela significa nem como
+///   reconstruí-la, então não parte (antes ela era zerada em silêncio na reabertura).
+/// - Suspender/retomar e flags que esta versão não conhece: idem.
+/// - Anexo transitório: o conteúdo morre no fim do passe por definição, e forçar `STORE` não o preserva.
+/// - Anexo com `storeOp` diferente de `STORE` (`DONT_CARE`/`NONE`): a primeira metade seria descartada e a segunda
+///   leria lixo com `LOAD`. Quem começa o passe observado força `STORE` nos anexos (ver `passes.rs`); se isso não
+///   aconteceu (a política mudou no meio, a imagem virou a observada depois), o passe não é partido. Anexo sem view
+///   (slot não usado) não tem conteúdo para preservar.
+/// - Layout do estêncil diferente do da profundidade: a cópia faz a barreira dos dois aspectos com o layout da
+///   profundidade, o que estaria errado para o estêncil.
+///
+/// Não há `finalLayout` para avaliar: na renderização dinâmica o layout de cada anexo é o `imageLayout` dele, que a
+/// reabertura repete e a cópia devolve como estava.
+fn split_blocked(
+    flags: vk::RenderingFlags,
+    info_p_next: bool,
+    colors: &[vk::RenderingAttachmentInfo<'_>],
+    depth: Option<&vk::RenderingAttachmentInfo<'_>>,
+    stencil: Option<&vk::RenderingAttachmentInfo<'_>>,
+    is_transient_view: impl Fn(u64) -> bool,
+) -> Option<&'static str> {
+    if info_p_next {
+        return Some("o passe tem estrutura encadeada (pNext) que a layer não sabe reconstruir");
+    }
+    let known = vk::RenderingFlags::CONTENTS_SECONDARY_COMMAND_BUFFERS | vk::RenderingFlags::SUSPENDING | vk::RenderingFlags::RESUMING;
+    if flags.intersects(vk::RenderingFlags::SUSPENDING | vk::RenderingFlags::RESUMING) || flags.as_raw() & !known.as_raw() != 0 {
+        return Some("o passe suspende/retoma ou tem flag que a layer não conhece");
+    }
+    let Some(depth) = depth else { return Some("o passe não tem anexo de profundidade") };
+    let mut attachments = colors.iter().chain([depth]).chain(stencil);
+    if attachments.clone().any(|a| !a.p_next.is_null()) {
+        return Some("um anexo tem estrutura encadeada (pNext) que a layer não sabe reconstruir");
+    }
+    if attachments.clone().any(|a| a.image_view.as_raw() != 0 && is_transient_view(a.image_view.as_raw())) {
+        return Some("um anexo é transitório e o conteúdo dele não sobrevive ao fim do passe");
+    }
+    if let Some(stencil) = stencil
+        && stencil.image_view.as_raw() != 0
+        && stencil.image_layout != depth.image_layout
+    {
+        return Some("o layout do estêncil difere do da profundidade");
+    }
+    if attachments.any(|a| a.image_view.as_raw() != 0 && a.store_op != vk::AttachmentStoreOp::STORE) {
+        return Some(STORE_BLOCKED);
+    }
+    None
+}
+
+/// O motivo de não partir o passe que está para começar, se houver (para decidir se vale forçar `STORE` nos anexos).
+pub(super) unsafe fn rendering_blocked(data: &DeviceData, info: &vk::RenderingInfo<'_>) -> Option<&'static str> {
+    unsafe {
+        let colors: &[vk::RenderingAttachmentInfo<'_>] = if info.p_color_attachments.is_null() { &[] } else { std::slice::from_raw_parts(info.p_color_attachments, info.color_attachment_count as usize) };
+        let depth = (!info.p_depth_attachment.is_null()).then(|| &*info.p_depth_attachment);
+        let stencil = (!info.p_stencil_attachment.is_null()).then(|| &*info.p_stencil_attachment);
+        let transient_views = data.depth.transient_views.lock().unwrap();
+        split_blocked(info.flags, !info.p_next.is_null(), colors, depth, stencil, |view| transient_views.contains(&view))
+    }
+}
+
+/// Guarda uma cópia do `VkRenderingInfo` se o passe é sobre a imagem observada (para partir o passe numa limpeza),
+/// junto do motivo de não partir, quando há um.
 pub(super) unsafe fn remember_rendering(data: &DeviceData, cmd: vk::CommandBuffer, info: &vk::RenderingInfo<'_>, image: u64) {
     unsafe {
+        let blocked = rendering_blocked(data, info);
         let own = |a: &vk::RenderingAttachmentInfo<'_>| {
             let mut c = *a;
             c.p_next = std::ptr::null();
-            // SAFETY: sem `p_next`, a struct não referencia nada além dela mesma.
+            // SAFETY: sem `p_next`, a struct não referencia nada além dela mesma. E com `pNext` o passe é marcado como
+            // não partível acima: esta cópia nunca é usada para reabrir o passe.
             std::mem::transmute::<vk::RenderingAttachmentInfo<'_>, vk::RenderingAttachmentInfo<'static>>(c)
         };
         let colors = if info.p_color_attachments.is_null() { Vec::new() } else { std::slice::from_raw_parts(info.p_color_attachments, info.color_attachment_count as usize).iter().map(own).collect() };
         let depth = (!info.p_depth_attachment.is_null()).then(|| own(&*info.p_depth_attachment));
         let stencil = (!info.p_stencil_attachment.is_null()).then(|| own(&*info.p_stencil_attachment));
-        // Só dá para partir um passe simples: sem estruturas encadeadas e sem suspender/retomar.
-        let simple = info.p_next.is_null() && !info.flags.intersects(vk::RenderingFlags::SUSPENDING | vk::RenderingFlags::RESUMING);
-        let copy = simple.then(|| crate::depth::RenderingCopy { flags: info.flags, render_area: info.render_area, layer_count: info.layer_count, view_mask: info.view_mask, colors, depth, stencil, image });
+        let copy = crate::depth::RenderingCopy { flags: info.flags, render_area: info.render_area, layer_count: info.layer_count, view_mask: info.view_mask, colors, depth, stencil, image, blocked };
         if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw()) {
-            state.rendering = copy;
+            state.rendering = Some(copy);
         }
     }
 }
@@ -68,12 +135,22 @@ pub(super) unsafe fn split_rendering(data: &DeviceData, cmd: vk::CommandBuffer, 
     unsafe {
         let (Some(end), Some(begin)) = (data.depth.next.cmd_end_rendering, data.depth.next.cmd_begin_rendering) else { return false };
         let Some(depth) = copy.depth else { return false };
+        if copy.blocked.is_some() {
+            return false;
+        }
         end(cmd);
         snapshot_now(data, cmd, copy.image, depth.image_layout);
-        // Reabre com `LOAD`: o conteúdo (cor e profundidade) segue como estava.
+        // Reabre com `LOAD`: o conteúdo (cor, profundidade e estêncil) segue como estava — todos os anexos guardaram
+        // (`STORE` forçado ao começar o passe observado, conferido em `split_blocked`). Anexo sem view mantém o
+        // `loadOp` original: não há conteúdo para carregar. O `storeOp` da reabertura continua `STORE`, para uma
+        // segunda partição no mesmo passe também preservar; o custo é guardar os anexos no fim do passe mesmo quando
+        // o jogo os descartaria (em GPU de tile, escrever e reler a cor; só no passe observado e só com a partição
+        // ligada — `lrctl depth policy split=off` desliga).
         let keep = |a: &vk::RenderingAttachmentInfo<'static>| {
             let mut c = *a;
-            c.load_op = vk::AttachmentLoadOp::LOAD;
+            if c.image_view.as_raw() != 0 {
+                c.load_op = vk::AttachmentLoadOp::LOAD;
+            }
             c
         };
         let colors: Vec<vk::RenderingAttachmentInfo<'static>> = copy.colors.iter().map(keep).collect();
@@ -106,17 +183,23 @@ pub(super) unsafe extern "system" fn cmd_clear_attachments(cmd: vk::CommandBuffe
             };
             // Partir o passe só se pedido: o ReShade não copia dentro de um passe ativo (é inválido, e consultas ou renderização condicional
             // abertas no passe não sobrevivem ao fim dele). O "antes da limpeza N" explícito da pessoa vale como pedido.
-            let wanted = copy.is_some() && (data.depth.split_on() || data.depth.pick.lock().unwrap().clear.is_some());
-            // Só se parte com o passe válido de partir: nenhuma consulta, renderização condicional ou transform feedback aberta nele.
-            let allow = wanted && scopes == 0;
-            if wanted && !allow && image != 0 {
-                if data.depth.splits_skipped.fetch_add(1, Ordering::Relaxed) == 0 {
-                    log!("passe não partido: há consulta, renderização condicional ou transform feedback aberto nele ({scopes}); a cópia da hora dos efeitos cobre");
+            let pick_clear = data.depth.pick.lock().unwrap().clear.is_some();
+            let wanted = copy.is_some() && (data.depth.split_on() || pick_clear);
+            // Só se parte com o passe válido de partir: nenhuma consulta, renderização condicional ou transform feedback
+            // aberta nele, e nenhum motivo estrutural (ver `split_blocked`).
+            let blocked = copy.as_ref().and_then(|c| c.blocked);
+            let allow = wanted && scopes == 0 && blocked.is_none();
+            // Contar e avisar só quando a partição está em jogo (há limpeza escolhida ou pedido manual): nos quadros de
+            // aprendizado, e no MSAA (cuja foto é o resolve depois dos passes), não partir é o esperado, não uma recusa.
+            let in_play = pick_clear || data.depth.snapshot_clear.load(Ordering::Relaxed) != 0;
+            if wanted && !allow && in_play && image != 0 && data.depth.splits_skipped.fetch_add(1, Ordering::Relaxed) == 0 {
+                match blocked {
+                    Some(reason) => log!("passe não partido: {reason}; a cópia da hora dos efeitos cobre"),
+                    None => log!("passe não partido: há consulta, renderização condicional ou transform feedback aberto nele ({scopes}); a cópia da hora dos efeitos cobre"),
                 }
             }
-            if image != 0 && register_clear_event(&data, image, allow) && allow && let Some(copy) = copy {
+            if image != 0 && register_clear_event(&data, image, allow) && allow && let Some(copy) = copy && split_rendering(&data, cmd, &copy) {
                 data.depth.splits_done.fetch_add(1, Ordering::Relaxed);
-                split_rendering(&data, cmd, &copy);
             }
         }
         (data.device.fp_v1_0().cmd_clear_attachments)(cmd, count, p_attachments, rect_count, p_rects);
@@ -276,4 +359,76 @@ pub(super) unsafe extern "system" fn cmd_end_transform_feedback(cmd: vk::Command
         scope_changed(&data, cmd, false);
         next(cmd, first, count, p_buffers, p_offsets);
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attachment(view: u64, store_op: vk::AttachmentStoreOp) -> vk::RenderingAttachmentInfo<'static> {
+        vk::RenderingAttachmentInfo::default().image_view(vk::ImageView::from_raw(view)).image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL).store_op(store_op)
+    }
+
+    fn blocked(colors: &[vk::RenderingAttachmentInfo<'static>], depth: &vk::RenderingAttachmentInfo<'static>) -> Option<&'static str> {
+        split_blocked(vk::RenderingFlags::empty(), false, colors, Some(depth), None, |_| false)
+    }
+
+    #[test]
+    fn a_pass_whose_attachments_all_store_can_be_split() {
+        let color = attachment(1, vk::AttachmentStoreOp::STORE);
+        let depth = attachment(2, vk::AttachmentStoreOp::STORE);
+        assert_eq!(blocked(&[color], &depth), None);
+        // Anexo sem view é um slot não usado: não há conteúdo para preservar.
+        let unused = attachment(0, vk::AttachmentStoreOp::DONT_CARE);
+        assert_eq!(blocked(&[unused, color], &depth), None);
+    }
+
+    #[test]
+    fn a_color_attachment_that_does_not_store_blocks_the_split() {
+        // O caso do A4: cor DONT_CARE/NONE reaberta com LOAD leria o que o driver descartou.
+        let depth = attachment(2, vk::AttachmentStoreOp::STORE);
+        for store_op in [vk::AttachmentStoreOp::DONT_CARE, vk::AttachmentStoreOp::NONE] {
+            assert_eq!(blocked(&[attachment(1, store_op)], &depth), Some(STORE_BLOCKED));
+        }
+        let color = attachment(1, vk::AttachmentStoreOp::STORE);
+        assert_eq!(blocked(&[color], &attachment(2, vk::AttachmentStoreOp::DONT_CARE)), Some(STORE_BLOCKED));
+    }
+
+    #[test]
+    fn chained_structures_block_the_split_instead_of_being_dropped() {
+        let depth = attachment(2, vk::AttachmentStoreOp::STORE);
+        let mut color = attachment(1, vk::AttachmentStoreOp::STORE);
+        color.p_next = std::ptr::dangling::<std::ffi::c_void>();
+        assert!(blocked(&[color], &depth).is_some_and(|r| r.contains("pNext")));
+        let mut depth_p_next = depth;
+        depth_p_next.p_next = std::ptr::dangling::<std::ffi::c_void>();
+        assert!(blocked(&[], &depth_p_next).is_some_and(|r| r.contains("pNext")));
+        // pNext no VkRenderingInfo e suspender/retomar também não são reconstruíveis.
+        assert!(split_blocked(vk::RenderingFlags::empty(), true, &[], Some(&depth), None, |_| false).is_some());
+        assert!(split_blocked(vk::RenderingFlags::SUSPENDING, false, &[], Some(&depth), None, |_| false).is_some());
+        assert!(split_blocked(vk::RenderingFlags::from_raw(1 << 20), false, &[], Some(&depth), None, |_| false).is_some());
+    }
+
+    #[test]
+    fn a_transient_attachment_blocks_the_split_even_if_it_stores() {
+        let color = attachment(1, vk::AttachmentStoreOp::STORE);
+        let depth = attachment(2, vk::AttachmentStoreOp::STORE);
+        let reason = split_blocked(vk::RenderingFlags::empty(), false, &[color], Some(&depth), None, |view| view == 1);
+        assert!(reason.is_some_and(|r| r.contains("transitório")));
+    }
+
+    #[test]
+    fn a_stencil_layout_different_from_depth_blocks_the_split() {
+        let mut depth = attachment(2, vk::AttachmentStoreOp::STORE);
+        depth.image_layout = vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        let mut stencil = attachment(2, vk::AttachmentStoreOp::STORE);
+        stencil.image_layout = vk::ImageLayout::STENCIL_ATTACHMENT_OPTIMAL;
+        assert!(split_blocked(vk::RenderingFlags::empty(), false, &[], Some(&depth), Some(&stencil), |_| false).is_some());
+        stencil.image_layout = depth.image_layout;
+        assert_eq!(split_blocked(vk::RenderingFlags::empty(), false, &[], Some(&depth), Some(&stencil), |_| false), None);
+        // Estêncil que não guarda também bloqueia (o stencilStoreOp do passe dinâmico é o storeOp do anexo dele).
+        stencil.store_op = vk::AttachmentStoreOp::NONE;
+        assert_eq!(split_blocked(vk::RenderingFlags::empty(), false, &[], Some(&depth), Some(&stencil), |_| false), Some(STORE_BLOCKED));
+    }
+
 }
