@@ -39,6 +39,11 @@ pub unsafe extern "system" fn create_instance(
         }
         crate::state::remember_next_function("vkDestroyInstance", next_gipa(*p_instance, c"vkDestroyInstance".as_ptr()));
         crate::state::remember_next_function("vkCreateDevice", next_gipa(*p_instance, c"vkCreateDevice".as_ptr()));
+        // Com o instance criado, nunca nulo: o `vkGetInstanceProcAddr` do próximo elo pode não
+        // aceitar nulo nem para comandos globais (a validation layer segfaulta — reproduzido).
+        for global in [c"vkEnumerateInstanceVersion", c"vkEnumerateInstanceLayerProperties", c"vkEnumerateInstanceExtensionProperties"] {
+            crate::state::remember_next_function(global.to_str().unwrap(), next_gipa(*p_instance, global.as_ptr()));
+        }
 
         std::sync::LazyLock::force(&crate::effect::START); // marca o início para o `timer`
         let handle = *p_instance;

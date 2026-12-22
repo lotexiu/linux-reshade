@@ -105,6 +105,39 @@ pub unsafe extern "system" fn vkGetDeviceProcAddr(
     unsafe { get_device_proc_addr(device, name) }
 }
 
+/// Comandos de dispositivo que existem sem extensão: interceptar mesmo sem conferir o próximo
+/// elo é seguro. Os de extensão (swapchain, present, fila 1.1) só são interceptados se o
+/// próximo elo os oferece — senão o gancho chamaria função nula da tabela.
+fn intercept_device_always(name: &[u8]) -> bool {
+    matches!(name, b"vkGetDeviceProcAddr" | b"vkDestroyDevice" | b"vkGetDeviceQueue")
+}
+
+/// O gancho para `name`, se a layer intercepta e o próximo elo oferece o comando (`next`).
+fn hook_for(name: &[u8], next: vk::PFN_vkVoidFunction) -> vk::PFN_vkVoidFunction {
+    if let Some(f) = intercept_device(name)
+        && (intercept_device_always(name) || next.is_some())
+    {
+        return Some(f);
+    }
+    // Quem pede função de dispositivo pelo `vkGetInstanceProcAddr` (comum) também passa pelos
+    // ganchos de profundidade — sem isto, criar/destruir por esse caminho escapava dos mapas.
+    if next.is_some()
+        && let Some(hook) = crate::depth::intercept_name(name)
+    {
+        return Some(hook);
+    }
+    None
+}
+
+/// A função do próximo elo anotada numa criação anterior (objeto não registrado), como
+/// `PFN_vkVoidFunction`.
+fn remembered(name: &[u8]) -> vk::PFN_vkVoidFunction {
+    let name = std::str::from_utf8(name).ok()?;
+    let function = crate::state::next_function(name)?;
+    // SAFETY: o endereço guardado é um ponteiro de função do próximo elo.
+    Some(unsafe { std::mem::transmute::<usize, unsafe extern "system" fn()>(function) })
+}
+
 pub unsafe extern "system" fn get_instance_proc_addr(
     instance: vk::Instance,
     name: *const c_char,
@@ -114,40 +147,32 @@ pub unsafe extern "system" fn get_instance_proc_addr(
         return Some(f);
     }
     if instance == vk::Instance::null() {
-        return None; // comandos globais não interceptados não passam por aqui
+        // Comandos globais: os interceptados acima e os que o próximo elo ofereceu numa
+        // criação anterior (ex.: `vkEnumerateInstanceVersion`).
+        return remembered(name);
     }
-    let data = INSTANCES.get(unsafe { dispatch_key(instance.as_raw()) })?;
+    let Some(data) = INSTANCES.get(unsafe { dispatch_key(instance.as_raw()) }) else {
+        // Instance não registrado: o gancho (que repassa ao próximo elo conhecido) ou a função
+        // anotada do próximo elo, em vez de nulo para um comando que existe.
+        return hook_for(name, remembered(name)).or_else(|| remembered(name));
+    };
     // Reconstrói a string com NUL: aqui só temos os bytes.
     let cname = CString::new(name).ok()?;
     let next = unsafe { (data.next_gipa)(instance, cname.as_ptr()) };
-    if let Some(f) = intercept_device(name) {
-        return Some(f);
-    }
-    // Quem pede função de dispositivo pelo `vkGetInstanceProcAddr` (comum) também passa pelos
-    // ganchos de profundidade — sem isto, criar/destruir por esse caminho escapava dos mapas.
-    // Só para o que o próximo elo também oferece, como no `vkGetDeviceProcAddr`.
-    if next.is_some()
-        && let Some(hook) = crate::depth::intercept_name(name)
-    {
-        return Some(hook);
-    }
-    next
+    hook_for(name, next).or(next)
 }
 
 pub unsafe extern "system" fn get_device_proc_addr(
     device: vk::Device,
     name: *const c_char,
 ) -> vk::PFN_vkVoidFunction {
-    if let Some(f) = intercept_device(name_of(name)) {
-        return Some(f);
+    let name_bytes = name_of(name);
+    if device == vk::Device::null() {
+        return None;
     }
-    let data = DEVICES.get(unsafe { dispatch_key(device.as_raw()) })?;
+    let Some(data) = DEVICES.get(unsafe { dispatch_key(device.as_raw()) }) else {
+        return hook_for(name_bytes, remembered(name_bytes)).or_else(|| remembered(name_bytes));
+    };
     let next = unsafe { (data.next_gdpa)(device, name) };
-    // Os ganchos de profundidade só valem para o que o próximo elo também oferece (extensão não habilitada = nulo).
-    if next.is_some()
-        && let Some(hook) = crate::depth::intercept_name(name_of(name))
-    {
-        return Some(hook);
-    }
-    next
+    hook_for(name_bytes, next).or(next)
 }

@@ -36,7 +36,12 @@ pub(super) fn merge_submitted(data: &DeviceData, buffers: &[vk::CommandBuffer]) 
 
 pub(super) unsafe extern "system" fn queue_submit(queue: vk::Queue, count: u32, p_submits: *const vk::SubmitInfo<'_>, fence: vk::Fence) -> vk::Result {
     unsafe {
-        let Some(data) = data_of(queue.as_raw()) else { return vk::Result::ERROR_DEVICE_LOST };
+        let Some(data) = data_of(queue.as_raw()) else {
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkQueueSubmit>("vkQueueSubmit") {
+                return next(queue, count, p_submits, fence);
+            }
+            return vk::Result::ERROR_DEVICE_LOST;
+        };
         if data.depth.is_on() && !p_submits.is_null() {
             for submit in std::slice::from_raw_parts(p_submits, count as usize) {
                 if !submit.p_command_buffers.is_null() {
@@ -50,7 +55,12 @@ pub(super) unsafe extern "system" fn queue_submit(queue: vk::Queue, count: u32, 
 
 pub(super) unsafe extern "system" fn queue_submit2(queue: vk::Queue, count: u32, p_submits: *const vk::SubmitInfo2<'_>, fence: vk::Fence) -> vk::Result {
     unsafe {
-        let Some(data) = data_of(queue.as_raw()) else { return vk::Result::ERROR_DEVICE_LOST };
+        let Some(data) = data_of(queue.as_raw()) else {
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkQueueSubmit2>("vkQueueSubmit2") {
+                return next(queue, count, p_submits, fence);
+            }
+            return vk::Result::ERROR_DEVICE_LOST;
+        };
         let Some(next) = data.depth.next.queue_submit2 else { return vk::Result::ERROR_EXTENSION_NOT_PRESENT };
         if data.depth.is_on() && !p_submits.is_null() {
             for submit in std::slice::from_raw_parts(p_submits, count as usize) {

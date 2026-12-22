@@ -9,7 +9,13 @@ pub(super) unsafe extern "system" fn create_image(
     p_image: *mut vk::Image,
 ) -> vk::Result {
     unsafe {
-        let Some(data) = data_of(device.as_raw()) else { return vk::Result::ERROR_DEVICE_LOST };
+        let Some(data) = data_of(device.as_raw()) else {
+            // Dispositivo não registrado: repassa ao próximo elo, sem anotar nada.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCreateImage>("vkCreateImage") {
+                return next(device, p_create_info, p_allocator, p_image);
+            }
+            return vk::Result::ERROR_DEVICE_LOST;
+        };
         let c = &*p_create_info;
         let is_depth = c.image_type == vk::ImageType::TYPE_2D && is_depth_format(c.format) && c.usage.contains(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT);
         // Armado: acrescenta `SAMPLED` (sem MSAA, e só se o formato aceita) para os efeitos amostrarem a imagem original.
@@ -90,7 +96,12 @@ pub(super) unsafe fn format_supports(data: &DeviceData, format: vk::Format, tili
 
 pub(super) unsafe extern "system" fn destroy_image(device: vk::Device, image: vk::Image, p_allocator: *const vk::AllocationCallbacks<'_>) {
     unsafe {
-        let Some(data) = data_of(device.as_raw()) else { return };
+        let Some(data) = data_of(device.as_raw()) else {
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkDestroyImage>("vkDestroyImage") {
+                next(device, image, p_allocator);
+            }
+            return;
+        };
         let tracked = data.depth.forget_image(image.as_raw());
         if tracked {
             crate::depth::resolve::forget_image(&data, image.as_raw());
@@ -108,7 +119,13 @@ pub(super) unsafe extern "system" fn create_image_view(
     p_view: *mut vk::ImageView,
 ) -> vk::Result {
     unsafe {
-        let Some(data) = data_of(device.as_raw()) else { return vk::Result::ERROR_DEVICE_LOST };
+        let Some(data) = data_of(device.as_raw()) else {
+            // Dispositivo não registrado: repassa ao próximo elo, sem anotar nada.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCreateImageView>("vkCreateImageView") {
+                return next(device, p_create_info, p_allocator, p_view);
+            }
+            return vk::Result::ERROR_DEVICE_LOST;
+        };
         let result = (data.device.fp_v1_0().create_image_view)(device, p_create_info, p_allocator, p_view);
         if result == vk::Result::SUCCESS {
             let image = (*p_create_info).image.as_raw();
@@ -135,7 +152,13 @@ pub(super) unsafe extern "system" fn create_framebuffer(
     p_framebuffer: *mut vk::Framebuffer,
 ) -> vk::Result {
     unsafe {
-        let Some(data) = data_of(device.as_raw()) else { return vk::Result::ERROR_DEVICE_LOST };
+        let Some(data) = data_of(device.as_raw()) else {
+            // Dispositivo não registrado: repassa ao próximo elo, sem anotar nada.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCreateFramebuffer>("vkCreateFramebuffer") {
+                return next(device, p_create_info, p_allocator, p_framebuffer);
+            }
+            return vk::Result::ERROR_DEVICE_LOST;
+        };
         let result = (data.device.fp_v1_0().create_framebuffer)(device, p_create_info, p_allocator, p_framebuffer);
         if result == vk::Result::SUCCESS {
             let c = &*p_create_info;
@@ -165,7 +188,13 @@ pub(super) unsafe extern "system" fn create_render_pass(
     p_render_pass: *mut vk::RenderPass,
 ) -> vk::Result {
     unsafe {
-        let Some(data) = data_of(device.as_raw()) else { return vk::Result::ERROR_DEVICE_LOST };
+        let Some(data) = data_of(device.as_raw()) else {
+            // Dispositivo não registrado: repassa ao próximo elo, sem anotar nada.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCreateRenderPass>("vkCreateRenderPass") {
+                return next(device, p_create_info, p_allocator, p_render_pass);
+            }
+            return vk::Result::ERROR_DEVICE_LOST;
+        };
         // Teste: guardar a profundidade que o render pass descartaria (cópia dos anexos com o `storeOp` trocado).
         let mut attachments_copy: Vec<vk::AttachmentDescription> = Vec::new();
         let mut patched = *p_create_info;
@@ -216,7 +245,13 @@ pub(super) unsafe extern "system" fn create_render_pass2(
     p_render_pass: *mut vk::RenderPass,
 ) -> vk::Result {
     unsafe {
-        let Some(data) = data_of(device.as_raw()) else { return vk::Result::ERROR_DEVICE_LOST };
+        let Some(data) = data_of(device.as_raw()) else {
+            // Dispositivo não registrado: repassa ao próximo elo, sem anotar nada.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCreateRenderPass2>("vkCreateRenderPass2") {
+                return next(device, p_create_info, p_allocator, p_render_pass);
+            }
+            return vk::Result::ERROR_DEVICE_LOST;
+        };
         let Some(next) = data.depth.next.create_render_pass2 else { return vk::Result::ERROR_EXTENSION_NOT_PRESENT };
         let mut attachments_copy: Vec<vk::AttachmentDescription2> = Vec::new();
         let mut patched = *p_create_info;
@@ -269,7 +304,13 @@ pub(super) unsafe extern "system" fn create_graphics_pipelines(
     p_pipelines: *mut vk::Pipeline,
 ) -> vk::Result {
     unsafe {
-        let Some(data) = data_of(device.as_raw()) else { return vk::Result::ERROR_DEVICE_LOST };
+        let Some(data) = data_of(device.as_raw()) else {
+            // Dispositivo não registrado: repassa ao próximo elo, sem anotar nada.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines") {
+                return next(device, cache, count, p_create_infos, p_allocator, p_pipelines);
+            }
+            return vk::Result::ERROR_DEVICE_LOST;
+        };
         let result = (data.device.fp_v1_0().create_graphics_pipelines)(device, cache, count, p_create_infos, p_allocator, p_pipelines);
         // Com sucesso parcial os handles inválidos são nulos; só anota os que existem.
         if result == vk::Result::SUCCESS && !p_create_infos.is_null() {
@@ -305,7 +346,12 @@ pub(super) unsafe extern "system" fn create_graphics_pipelines(
 
 pub(super) unsafe extern "system" fn destroy_image_view(device: vk::Device, view: vk::ImageView, p_allocator: *const vk::AllocationCallbacks<'_>) {
     unsafe {
-        let Some(data) = data_of(device.as_raw()) else { return };
+        let Some(data) = data_of(device.as_raw()) else {
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkDestroyImageView>("vkDestroyImageView") {
+                next(device, view, p_allocator);
+            }
+            return;
+        };
         data.depth.forget_view(view.as_raw());
         (data.device.fp_v1_0().destroy_image_view)(device, view, p_allocator);
     }
@@ -313,7 +359,12 @@ pub(super) unsafe extern "system" fn destroy_image_view(device: vk::Device, view
 
 pub(super) unsafe extern "system" fn destroy_framebuffer(device: vk::Device, framebuffer: vk::Framebuffer, p_allocator: *const vk::AllocationCallbacks<'_>) {
     unsafe {
-        let Some(data) = data_of(device.as_raw()) else { return };
+        let Some(data) = data_of(device.as_raw()) else {
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkDestroyFramebuffer>("vkDestroyFramebuffer") {
+                next(device, framebuffer, p_allocator);
+            }
+            return;
+        };
         data.depth.forget_framebuffer(framebuffer.as_raw());
         (data.device.fp_v1_0().destroy_framebuffer)(device, framebuffer, p_allocator);
     }
@@ -321,7 +372,12 @@ pub(super) unsafe extern "system" fn destroy_framebuffer(device: vk::Device, fra
 
 pub(super) unsafe extern "system" fn destroy_render_pass(device: vk::Device, render_pass: vk::RenderPass, p_allocator: *const vk::AllocationCallbacks<'_>) {
     unsafe {
-        let Some(data) = data_of(device.as_raw()) else { return };
+        let Some(data) = data_of(device.as_raw()) else {
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkDestroyRenderPass>("vkDestroyRenderPass") {
+                next(device, render_pass, p_allocator);
+            }
+            return;
+        };
         data.depth.forget_render_pass(render_pass.as_raw());
         (data.device.fp_v1_0().destroy_render_pass)(device, render_pass, p_allocator);
     }
@@ -329,7 +385,12 @@ pub(super) unsafe extern "system" fn destroy_render_pass(device: vk::Device, ren
 
 pub(super) unsafe extern "system" fn destroy_pipeline(device: vk::Device, pipeline: vk::Pipeline, p_allocator: *const vk::AllocationCallbacks<'_>) {
     unsafe {
-        let Some(data) = data_of(device.as_raw()) else { return };
+        let Some(data) = data_of(device.as_raw()) else {
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkDestroyPipeline>("vkDestroyPipeline") {
+                next(device, pipeline, p_allocator);
+            }
+            return;
+        };
         data.depth.forget_pipeline(pipeline.as_raw());
         (data.device.fp_v1_0().destroy_pipeline)(device, pipeline, p_allocator);
     }
@@ -342,7 +403,13 @@ pub(super) unsafe extern "system" fn create_command_pool(
     p_pool: *mut vk::CommandPool,
 ) -> vk::Result {
     unsafe {
-        let Some(data) = data_of(device.as_raw()) else { return vk::Result::ERROR_DEVICE_LOST };
+        let Some(data) = data_of(device.as_raw()) else {
+            // Dispositivo não registrado: repassa ao próximo elo, sem anotar nada.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCreateCommandPool>("vkCreateCommandPool") {
+                return next(device, p_create_info, p_allocator, p_pool);
+            }
+            return vk::Result::ERROR_DEVICE_LOST;
+        };
         let result = (data.device.fp_v1_0().create_command_pool)(device, p_create_info, p_allocator, p_pool);
         if result == vk::Result::SUCCESS {
             // Pool novo num handle reusado não herda os command buffers do pool morto.
@@ -355,7 +422,12 @@ pub(super) unsafe extern "system" fn create_command_pool(
 
 pub(super) unsafe extern "system" fn destroy_command_pool(device: vk::Device, pool: vk::CommandPool, p_allocator: *const vk::AllocationCallbacks<'_>) {
     unsafe {
-        let Some(data) = data_of(device.as_raw()) else { return };
+        let Some(data) = data_of(device.as_raw()) else {
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkDestroyCommandPool>("vkDestroyCommandPool") {
+                next(device, pool, p_allocator);
+            }
+            return;
+        };
         data.depth.forget_command_pool(pool.as_raw());
         (data.device.fp_v1_0().destroy_command_pool)(device, pool, p_allocator);
     }
@@ -363,7 +435,13 @@ pub(super) unsafe extern "system" fn destroy_command_pool(device: vk::Device, po
 
 pub(super) unsafe extern "system" fn reset_command_pool(device: vk::Device, pool: vk::CommandPool, flags: vk::CommandPoolResetFlags) -> vk::Result {
     unsafe {
-        let Some(data) = data_of(device.as_raw()) else { return vk::Result::ERROR_DEVICE_LOST };
+        let Some(data) = data_of(device.as_raw()) else {
+            // Dispositivo não registrado: repassa ao próximo elo, sem anotar nada.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkResetCommandPool>("vkResetCommandPool") {
+                return next(device, pool, flags);
+            }
+            return vk::Result::ERROR_DEVICE_LOST;
+        };
         let result = (data.device.fp_v1_0().reset_command_pool)(device, pool, flags);
         // Mesmo se o reset falhar, a gravação anterior não é mais confiável.
         data.depth.reset_command_pool(pool.as_raw());
@@ -377,7 +455,13 @@ pub(super) unsafe extern "system" fn allocate_command_buffers(
     p_command_buffers: *mut vk::CommandBuffer,
 ) -> vk::Result {
     unsafe {
-        let Some(data) = data_of(device.as_raw()) else { return vk::Result::ERROR_DEVICE_LOST };
+        let Some(data) = data_of(device.as_raw()) else {
+            // Dispositivo não registrado: repassa ao próximo elo, sem anotar nada.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers") {
+                return next(device, p_allocate_info, p_command_buffers);
+            }
+            return vk::Result::ERROR_DEVICE_LOST;
+        };
         let result = (data.device.fp_v1_0().allocate_command_buffers)(device, p_allocate_info, p_command_buffers);
         if result == vk::Result::SUCCESS && !p_allocate_info.is_null() && !p_command_buffers.is_null() {
             let info = &*p_allocate_info;
@@ -393,7 +477,12 @@ pub(super) unsafe extern "system" fn allocate_command_buffers(
 
 pub(super) unsafe extern "system" fn free_command_buffers(device: vk::Device, pool: vk::CommandPool, count: u32, p_command_buffers: *const vk::CommandBuffer) {
     unsafe {
-        let Some(data) = data_of(device.as_raw()) else { return };
+        let Some(data) = data_of(device.as_raw()) else {
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkFreeCommandBuffers>("vkFreeCommandBuffers") {
+                next(device, pool, count, p_command_buffers);
+            }
+            return;
+        };
         if !p_command_buffers.is_null() {
             let buffers: Vec<u64> = std::slice::from_raw_parts(p_command_buffers, count as usize).iter().map(|b| b.as_raw()).collect();
             data.depth.forget_command_buffers(pool.as_raw(), &buffers);
@@ -404,7 +493,13 @@ pub(super) unsafe extern "system" fn free_command_buffers(device: vk::Device, po
 
 pub(super) unsafe extern "system" fn reset_command_buffer(cmd: vk::CommandBuffer, flags: vk::CommandBufferResetFlags) -> vk::Result {
     unsafe {
-        let Some(data) = data_of(cmd.as_raw()) else { return vk::Result::ERROR_DEVICE_LOST };
+        let Some(data) = data_of(cmd.as_raw()) else {
+            // Dispositivo não registrado: repassa ao próximo elo, sem anotar nada.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkResetCommandBuffer>("vkResetCommandBuffer") {
+                return next(cmd, flags);
+            }
+            return vk::Result::ERROR_DEVICE_LOST;
+        };
         let result = (data.device.fp_v1_0().reset_command_buffer)(cmd, flags);
         data.depth.forget_command_buffer(cmd.as_raw());
         result

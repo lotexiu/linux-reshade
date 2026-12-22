@@ -20,6 +20,10 @@ pub unsafe extern "system" fn queue_present(
     unsafe {
         // A Queue compartilha a chave de dispatch do Device.
         let Some(data) = DEVICES.get(dispatch_key(queue.as_raw())) else {
+            // Fila de dispositivo não registrado: apresenta sem efeito em vez de DEVICE_LOST.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkQueuePresentKHR>("vkQueuePresentKHR") {
+                return next(queue, p_present_info);
+            }
             return vk::Result::ERROR_DEVICE_LOST;
         };
         let measure = crate::stats::enabled();

@@ -90,7 +90,13 @@ pub(super) unsafe fn split_rendering(data: &DeviceData, cmd: vk::CommandBuffer, 
 
 pub(super) unsafe extern "system" fn cmd_clear_attachments(cmd: vk::CommandBuffer, count: u32, p_attachments: *const vk::ClearAttachment, rect_count: u32, p_rects: *const vk::ClearRect) {
     unsafe {
-        let Some(data) = data_of(cmd.as_raw()) else { return };
+        let Some(data) = data_of(cmd.as_raw()) else {
+            // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdClearAttachments>("vkCmdClearAttachments") {
+                next(cmd, count, p_attachments, rect_count, p_rects);
+            }
+            return;
+        };
         if data.depth.is_on() && !p_attachments.is_null() && std::slice::from_raw_parts(p_attachments, count as usize).iter().any(|a| a.aspect_mask.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL)) {
             data.depth.frame_clear_attachments.fetch_add(1, Ordering::Relaxed);
             // A limpeza é dentro do passe em gravação: se é sobre a imagem observada, é uma limpeza dela.
@@ -126,7 +132,13 @@ pub(super) unsafe extern "system" fn cmd_clear_depth_stencil_image(
     p_ranges: *const vk::ImageSubresourceRange,
 ) {
     unsafe {
-        let Some(data) = data_of(cmd.as_raw()) else { return };
+        let Some(data) = data_of(cmd.as_raw()) else {
+            // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdClearDepthStencilImage>("vkCmdClearDepthStencilImage") {
+                next(cmd, image, layout, p_value, count, p_ranges);
+            }
+            return;
+        };
         if data.depth.is_on() && data.depth.images.lock().unwrap().contains_key(&image.as_raw()) {
             data.depth.frame_clear_images.fetch_add(1, Ordering::Relaxed);
             // Fora de um passe: dá para copiar logo antes.
@@ -150,7 +162,13 @@ pub(super) fn scope_changed(data: &DeviceData, cmd: vk::CommandBuffer, opened: b
 
 pub(super) unsafe extern "system" fn cmd_begin_query(cmd: vk::CommandBuffer, pool: vk::QueryPool, query: u32, flags: vk::QueryControlFlags) {
     unsafe {
-        let Some(data) = data_of(cmd.as_raw()) else { return };
+        let Some(data) = data_of(cmd.as_raw()) else {
+            // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdBeginQuery>("vkCmdBeginQuery") {
+                next(cmd, pool, query, flags);
+            }
+            return;
+        };
         scope_changed(&data, cmd, true);
         (data.device.fp_v1_0().cmd_begin_query)(cmd, pool, query, flags);
     }
@@ -158,7 +176,13 @@ pub(super) unsafe extern "system" fn cmd_begin_query(cmd: vk::CommandBuffer, poo
 
 pub(super) unsafe extern "system" fn cmd_end_query(cmd: vk::CommandBuffer, pool: vk::QueryPool, query: u32) {
     unsafe {
-        let Some(data) = data_of(cmd.as_raw()) else { return };
+        let Some(data) = data_of(cmd.as_raw()) else {
+            // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdEndQuery>("vkCmdEndQuery") {
+                next(cmd, pool, query);
+            }
+            return;
+        };
         scope_changed(&data, cmd, false);
         (data.device.fp_v1_0().cmd_end_query)(cmd, pool, query);
     }
@@ -166,7 +190,13 @@ pub(super) unsafe extern "system" fn cmd_end_query(cmd: vk::CommandBuffer, pool:
 
 pub(super) unsafe extern "system" fn cmd_begin_query_indexed(cmd: vk::CommandBuffer, pool: vk::QueryPool, query: u32, flags: vk::QueryControlFlags, index: u32) {
     unsafe {
-        let Some(data) = data_of(cmd.as_raw()) else { return };
+        let Some(data) = data_of(cmd.as_raw()) else {
+            // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdBeginQueryIndexedEXT>("vkCmdBeginQueryIndexedEXT") {
+                next(cmd, pool, query, flags, index);
+            }
+            return;
+        };
         let Some(next) = data.depth.next.cmd_begin_query_indexed else { return };
         scope_changed(&data, cmd, true);
         next(cmd, pool, query, flags, index);
@@ -175,7 +205,13 @@ pub(super) unsafe extern "system" fn cmd_begin_query_indexed(cmd: vk::CommandBuf
 
 pub(super) unsafe extern "system" fn cmd_end_query_indexed(cmd: vk::CommandBuffer, pool: vk::QueryPool, query: u32, index: u32) {
     unsafe {
-        let Some(data) = data_of(cmd.as_raw()) else { return };
+        let Some(data) = data_of(cmd.as_raw()) else {
+            // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdEndQueryIndexedEXT>("vkCmdEndQueryIndexedEXT") {
+                next(cmd, pool, query, index);
+            }
+            return;
+        };
         let Some(next) = data.depth.next.cmd_end_query_indexed else { return };
         scope_changed(&data, cmd, false);
         next(cmd, pool, query, index);
@@ -184,7 +220,13 @@ pub(super) unsafe extern "system" fn cmd_end_query_indexed(cmd: vk::CommandBuffe
 
 pub(super) unsafe extern "system" fn cmd_begin_conditional_rendering(cmd: vk::CommandBuffer, p_begin: *const vk::ConditionalRenderingBeginInfoEXT<'_>) {
     unsafe {
-        let Some(data) = data_of(cmd.as_raw()) else { return };
+        let Some(data) = data_of(cmd.as_raw()) else {
+            // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdBeginConditionalRenderingEXT>("vkCmdBeginConditionalRenderingEXT") {
+                next(cmd, p_begin);
+            }
+            return;
+        };
         let Some(next) = data.depth.next.cmd_begin_conditional_rendering else { return };
         scope_changed(&data, cmd, true);
         next(cmd, p_begin);
@@ -193,7 +235,13 @@ pub(super) unsafe extern "system" fn cmd_begin_conditional_rendering(cmd: vk::Co
 
 pub(super) unsafe extern "system" fn cmd_end_conditional_rendering(cmd: vk::CommandBuffer) {
     unsafe {
-        let Some(data) = data_of(cmd.as_raw()) else { return };
+        let Some(data) = data_of(cmd.as_raw()) else {
+            // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdEndConditionalRenderingEXT>("vkCmdEndConditionalRenderingEXT") {
+                next(cmd);
+            }
+            return;
+        };
         let Some(next) = data.depth.next.cmd_end_conditional_rendering else { return };
         scope_changed(&data, cmd, false);
         next(cmd);
@@ -202,7 +250,13 @@ pub(super) unsafe extern "system" fn cmd_end_conditional_rendering(cmd: vk::Comm
 
 pub(super) unsafe extern "system" fn cmd_begin_transform_feedback(cmd: vk::CommandBuffer, first: u32, count: u32, p_buffers: *const vk::Buffer, p_offsets: *const vk::DeviceSize) {
     unsafe {
-        let Some(data) = data_of(cmd.as_raw()) else { return };
+        let Some(data) = data_of(cmd.as_raw()) else {
+            // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdBeginTransformFeedbackEXT>("vkCmdBeginTransformFeedbackEXT") {
+                next(cmd, first, count, p_buffers, p_offsets);
+            }
+            return;
+        };
         let Some(next) = data.depth.next.cmd_begin_transform_feedback else { return };
         scope_changed(&data, cmd, true);
         next(cmd, first, count, p_buffers, p_offsets);
@@ -211,7 +265,13 @@ pub(super) unsafe extern "system" fn cmd_begin_transform_feedback(cmd: vk::Comma
 
 pub(super) unsafe extern "system" fn cmd_end_transform_feedback(cmd: vk::CommandBuffer, first: u32, count: u32, p_buffers: *const vk::Buffer, p_offsets: *const vk::DeviceSize) {
     unsafe {
-        let Some(data) = data_of(cmd.as_raw()) else { return };
+        let Some(data) = data_of(cmd.as_raw()) else {
+            // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdEndTransformFeedbackEXT>("vkCmdEndTransformFeedbackEXT") {
+                next(cmd, first, count, p_buffers, p_offsets);
+            }
+            return;
+        };
         let Some(next) = data.depth.next.cmd_end_transform_feedback else { return };
         scope_changed(&data, cmd, false);
         next(cmd, first, count, p_buffers, p_offsets);

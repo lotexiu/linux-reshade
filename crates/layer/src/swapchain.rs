@@ -57,6 +57,10 @@ pub unsafe extern "system" fn create_swapchain(
 ) -> vk::Result {
     unsafe {
         let Some(data) = DEVICES.get(dispatch_key(device.as_raw())) else {
+            // Dispositivo não registrado: cria como o jogo pediu, sem efeito.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCreateSwapchainKHR>("vkCreateSwapchainKHR") {
+                return next(device, p_create_info, p_allocator, p_swapchain);
+            }
             return vk::Result::ERROR_DEVICE_LOST;
         };
         // Cópia do pedido do jogo, com o uso extra se a superfície aceitar; senão, sem efeito neste swapchain.
@@ -117,7 +121,15 @@ pub unsafe extern "system" fn destroy_swapchain(
     p_allocator: *const vk::AllocationCallbacks<'_>,
 ) {
     unsafe {
-        let Some(data) = DEVICES.get(dispatch_key(device.as_raw())) else { return };
+        if swapchain == vk::SwapchainKHR::null() {
+            return;
+        }
+        let Some(data) = DEVICES.get(dispatch_key(device.as_raw())) else {
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkDestroySwapchainKHR>("vkDestroySwapchainKHR") {
+                next(device, swapchain, p_allocator);
+            }
+            return;
+        };
         // Uma criação descartada em segundo plano guarda views das imagens do swapchain: espera ela acabar.
         crate::effect::wait_cleanups(std::time::Duration::from_secs(10));
         let removed = data.swapchains.lock().unwrap().remove(&swapchain.as_raw());
