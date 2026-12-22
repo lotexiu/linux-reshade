@@ -579,11 +579,11 @@ cmd_smoke_depth_effect() {
   check "a cadeia foi construída com a profundidade" 'grep -q "cadeia de 1 etapa(s) criada" "$LOG_FILE"'
   # a foto da profundidade depois do 1º passe (cópia dentro do command buffer do jogo) também é amostrada
   "$lrctl" depth pick pass 1 >/dev/null
-  check "a layer recebeu o pedido de passe" 'waitfor "grep -q \"pedido para a profundidade: candidata None, passe Some(1)\" \"$LOG_FILE\""'
+  check "a layer recebeu o pedido de passe" 'waitfor "grep -q \"pedido para a profundidade:.*candidata None, passe Some(1), limpeza None\" \"$LOG_FILE\""'
   sleep 2
   check "a técnica continua aplicada com a foto do passe" '"$lrctl" layers | grep -q "DepthView  aplicada"'
   "$lrctl" depth pick auto >/dev/null
-  check "a layer voltou à escolha automática" 'waitfor "grep -q \"pedido para a profundidade: candidata None, passe None\" \"$LOG_FILE\""'
+  check "a layer voltou à escolha automática" 'waitfor "grep -q \"pedido para a profundidade:.*candidata None, passe None, limpeza None\" \"$LOG_FILE\""'
   sleep 2
   "$lrctl" off >/dev/null
   wait "${SMOKE_PIDS[1]}" 2>/dev/null || true
