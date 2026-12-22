@@ -6,7 +6,7 @@
 //! back buffer antes de um passe que o lê). O custo é uma cópia do frame por etapa; economizá-la (revezar
 //! duas imagens) fica para depois da medição.
 
-use crate::effect::{Effect, FrameInfo, Target};
+use crate::effect::{Effect, FrameCounts, FrameInfo, Target};
 use crate::error::Error;
 use crate::shared::Shared;
 use ash::vk;
@@ -229,6 +229,20 @@ impl Chain {
     /// (um único `VkSubmitInfo`), esperando o semáforo do renderizador em `ALL_COMMANDS`.
     pub fn command_buffers(&self, index: usize) -> Vec<vk::CommandBuffer> {
         self.effects.iter().map(|e| e.command_buffer(index)).collect()
+    }
+
+    /// O trabalho gravado por quadro da cadeia inteira (soma das etapas).
+    pub fn frame_counts(&self) -> FrameCounts {
+        let mut total = FrameCounts::default();
+        for effect in &self.effects {
+            total.add(effect.frame_counts());
+        }
+        total
+    }
+
+    /// Imagens de tela cheia mantidas pelas etapas (cópias/espelho/trabalho).
+    pub fn allocated_frame_images(&self) -> u32 {
+        self.effects.iter().map(Effect::allocated_frame_images).sum()
     }
 
     /// Escreve nos uniforms da etapa `step` (ver [`Effect::write_uniforms`]). Etapa inexistente é ignorada.
