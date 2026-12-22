@@ -545,7 +545,7 @@ cmd_smoke_depth() {
   check "o passe do jogo limpa a profundidade ao começar" '"$lrctl" layers | grep -E "^  \* \[[0-9]+\] 400x300" | grep -q "clear ->"'
   check "o log da layer registrou a escolha" 'grep -q "profundidade escolhida: 400x300" "$LOG_FILE"'
   wait "${SMOKE_PIDS[0]}" 2>/dev/null || true
-  check "a validation layer não reclamou de nada" '! grep -q "VUID" "$out/vkcube.txt"'
+  check "a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" "$out/vkcube.txt"'
   [ "$ok" = 1 ] && say "smoke (profundidade): passou" || { warn "smoke (profundidade): falhou ($out)"; "$lrctl" layers; exit 1; }
 }
 
@@ -587,7 +587,7 @@ cmd_smoke_depth_effect() {
   sleep 2
   "$lrctl" off >/dev/null
   wait "${SMOKE_PIDS[1]}" 2>/dev/null || true
-  check "a validation layer não reclamou de nada" '! grep -q "VUID" "$tmp/vkcube.txt"'
+  check "a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" "$tmp/vkcube.txt"'
   [ "$ok" = 1 ] && say "smoke (efeito de profundidade): passou" || { warn "smoke (efeito de profundidade): falhou ($tmp, $LOG_FILE)"; "$lrctl" layers; grep -E "pulada|profundidade|cadeia" "$LOG_FILE" | tail -8; exit 1; }
 }
 
@@ -618,7 +618,7 @@ cmd_smoke_compute() {
   sleep 3
   "$lrctl" off >/dev/null
   wait "${SMOKE_PIDS[1]}" 2>/dev/null || true
-  check "a validation layer não reclamou de nada" '! grep -q "VUID" "$tmp/vkcube.txt"'
+  check "a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" "$tmp/vkcube.txt"'
   [ "$ok" = 1 ] && say "smoke (compute): passou" || { warn "smoke (compute): falhou ($tmp, $LOG_FILE)"; "$lrctl" layers; grep -E "pulada|cadeia" "$LOG_FILE" | tail -8; exit 1; }
 }
 
@@ -694,7 +694,9 @@ cmd_smoke_dynamic() {
   check() { if eval "$2"; then printf '  ok     %s\n' "$1"; else printf '  FALHOU %s\n' "$1"; ok=0; fi; }
   check "o app terminou os quadros" 'grep -q "dynamic_clear: 150 quadros" <<<"$out"'
   check "a foto da profundidade foi gravada antes da limpeza 2 (a que apaga mais desenhos)" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$tmp/log.txt"'
-  check "a validation layer não reclamou de nada" '! grep -q "VUID" <<<"$out"'
+  # "Validation Error" além de VUID: erro de núcleo sem VUID no texto (ex.: aspecto errado
+  # numa barreira, `InvalidImageAspect`) passava despercebido só procurando VUID.
+  check "a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" <<<"$out"'
   # Com uma consulta de oclusão aberta atravessando as limpezas, partir o passe seria inválido: a layer não parte (e avisa); o
   # `storeOp` DONT_CARE da profundidade vira STORE para a primeira metade guardar o que a segunda lê.
   local tq outq; tq="$(mktemp -d)"
@@ -703,16 +705,16 @@ cmd_smoke_dynamic() {
   # A limpeza da cena (a 2, com 40 desenhos) fica num passe com consulta aberta e não é partida; a regra automática cai na última limpeza
   # que dá para partir antes dela (a 1, fora do passe): a foto sai dali, nunca de dentro do passe com a consulta.
   check "consulta aberta: a layer não partiu o passe e avisou" 'grep -q "passe não partido" "$tq/log.txt" && grep -q "foto da profundidade gravada antes da limpeza 1" "$tq/log.txt" && ! grep -q "antes da limpeza 2" "$tq/log.txt"'
-  check "consulta aberta: a validation layer não reclamou de nada" '! grep -q "VUID" <<<"$outq"'
+  check "consulta aberta: a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" <<<"$outq"'
   local td outd; td="$(mktemp -d)"
   outd="$(DYN_DONTCARE=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$td" LINUX_RESHADE_LOG="$td/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
-  check "storeOp DONT_CARE: o passe foi partido e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$td/log.txt" && ! grep -q "VUID" <<<"$outd"'
+  check "storeOp DONT_CARE: o passe foi partido e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$td/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outd"'
   # A mesma cena com MSAA de 4 amostras (cor e profundidade): a layer resolve a profundidade numa imagem de uma amostra.
   local tmp2 out2; tmp2="$(mktemp -d)"
   out2="$(DYN_MSAA=4 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tmp2" LINUX_RESHADE_LOG="$tmp2/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
   check "MSAA: o app terminou os quadros" 'grep -q "dynamic_clear: 150 quadros" <<<"$out2"'
   check "MSAA: a profundidade resolvida foi gravada" 'grep -q "foto da profundidade gravada" "$tmp2/log.txt"'
-  check "MSAA: a validation layer não reclamou de nada" '! grep -q "VUID" <<<"$out2"'
+  check "MSAA: a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" <<<"$out2"'
   # Um resolve por quadro (não um por passe): o contador do diagnóstico, lido por volta do quadro 90,
   # fica perto do número de quadros, não do número de passes.
   check "MSAA: um resolve por quadro" 'n=$(grep -o "resolves MSAA: [0-9]*" "$tmp2/log.txt" | tail -1 | grep -o "[0-9]*"); [ -n "$n" ] && [ "$n" -gt 0 ] && [ "$n" -le 120 ]'
@@ -720,31 +722,31 @@ cmd_smoke_dynamic() {
   # passe observado; o app confere (readback) o pixel que só a primeira metade desenhou.
   local tc outc; tc="$(mktemp -d)"
   outc="$(DYN_COLOR_DONTCARE=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tc" LINUX_RESHADE_LOG="$tc/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
-  check "cor DONT_CARE: o passe foi partido, a cor final confere e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$tc/log.txt" && grep -q "cor final canto BGRA=\[230, 153, 51, 255\]" <<<"$outc" && ! grep -q "VUID" <<<"$outc"'
+  check "cor DONT_CARE: o passe foi partido, a cor final confere e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$tc/log.txt" && grep -q "cor final canto BGRA=\[230, 153, 51, 255\]" <<<"$outc" && ! grep -qE "VUID|Validation Error" <<<"$outc"'
   # Anexo de cor com estrutura encadeada (`VkRenderingAttachmentFlagsInfoKHR`): a layer não sabe reconstruí-la, então
   # não parte o passe e a regra cai na limpeza do começo do quadro. A validation layer desta máquina (header 275) ainda
   # não conhece a estrutura e reclama do próprio app; o que se confere é que ela não reclama de mais nada.
   local tp outp; tp="$(mktemp -d)"
   outp="$(DYN_ATTACH_PNEXT=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tp" LINUX_RESHADE_LOG="$tp/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
   check "pNext de anexo: o passe não foi partido e a foto caiu na limpeza 1" 'grep -q "passe não partido: um anexo tem estrutura encadeada" "$tp/log.txt" && grep -q "foto da profundidade gravada antes da limpeza 1" "$tp/log.txt" && ! grep -q "antes da limpeza 2" "$tp/log.txt"'
-  check "pNext de anexo: a validation layer só reclamou da estrutura que ela não conhece" '! grep "VUID" <<<"$outp" | grep -qvE "VUID-VkRenderingAttachmentInfo-pNext-pNext|VUID-VkDeviceCreateInfo-pNext-pNext"'
+  check "pNext de anexo: a validation layer só reclamou da estrutura que ela não conhece" '! grep -E "VUID|Validation Error" <<<"$outp" | grep -qvE "VUID-VkRenderingAttachmentInfo-pNext-pNext|VUID-VkDeviceCreateInfo-pNext-pNext"'
   # Cor transitória: o conteúdo não sobrevive ao fim do passe e forçar `STORE` não preserva; não partir.
   local tt outt; tt="$(mktemp -d)"
   outt="$(DYN_COLOR_TRANSIENT=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tt" LINUX_RESHADE_LOG="$tt/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
-  check "cor transitória: o passe não foi partido, a foto caiu na limpeza 1 e a validation layer não reclamou" 'grep -q "passe não partido: um anexo é transitório" "$tt/log.txt" && grep -q "foto da profundidade gravada antes da limpeza 1" "$tt/log.txt" && ! grep -q "VUID" <<<"$outt"'
+  check "cor transitória: o passe não foi partido, a foto caiu na limpeza 1 e a validation layer não reclamou" 'grep -q "passe não partido: um anexo é transitório" "$tt/log.txt" && grep -q "foto da profundidade gravada antes da limpeza 1" "$tt/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outt"'
   # Estêncil em anexo separado com `storeOp` DONT_CARE: vira `STORE` junto com a profundidade e o passe parte.
   local ts outs; ts="$(mktemp -d)"
   outs="$(DYN_STENCIL_DONTCARE=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$ts" LINUX_RESHADE_LOG="$ts/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
-  check "estêncil DONT_CARE: o passe foi partido e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$ts/log.txt" && ! grep -q "VUID" <<<"$outs"'
+  check "estêncil DONT_CARE: o passe foi partido e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$ts/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outs"'
   # Sem foto (`LINUX_RESHADE_DEPTH_NO_SNAPSHOT`): nenhuma cópia aconteceria, então nenhum passe é partido.
   local tn outn; tn="$(mktemp -d)"
   outn="$(LINUX_RESHADE_DEPTH_NO_SNAPSHOT=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tn" LINUX_RESHADE_LOG="$tn/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
-  check "sem foto: nenhum passe partido e a validation layer não reclamou" '! grep -q "foto da profundidade gravada antes da limpeza" "$tn/log.txt" && grep -q "passes partidos/pulados: 0/0" "$tn/log.txt" && ! grep -q "VUID" <<<"$outn"'
+  check "sem foto: nenhum passe partido e a validation layer não reclamou" '! grep -q "foto da profundidade gravada antes da limpeza" "$tn/log.txt" && grep -q "passes partidos/pulados: 0/0" "$tn/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outn"'
   # MSAA com profundidade D24 e D16: a foto é o resolve D32 da layer; publicar o formato do jogo criava view incompatível.
   for fmt in d24 d16; do
     local tf outf; tf="$(mktemp -d)"
     outf="$(DYN_MSAA=4 DYN_DEPTH_FORMAT=$fmt LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tf" LINUX_RESHADE_LOG="$tf/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
-    check "MSAA $fmt: quadros, foto resolvida e validation limpa" 'grep -q "dynamic_clear: 150 quadros" <<<"$outf" && grep -q "foto da profundidade gravada" "$tf/log.txt" && ! grep -q "VUID" <<<"$outf"'
+    check "MSAA $fmt: quadros, foto resolvida e validation limpa" 'grep -q "dynamic_clear: 150 quadros" <<<"$outf" && grep -q "foto da profundidade gravada" "$tf/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outf"'
   done
   [ "$ok" = 1 ] && say "smoke (renderização dinâmica): passou" || { warn "smoke (renderização dinâmica): falhou ($tmp)"; echo "$out" | head -10; exit 1; }
 }
@@ -771,7 +773,7 @@ cmd_smoke_resize() {
   local ok=1
   check() { if eval "$2"; then printf '  ok     %s\n' "$1"; else printf '  FALHOU %s\n' "$1"; ok=0; fi; }
   check "o app terminou as recriações" 'grep -q "resize_during_build: 20 recriações" <<<"$out"'
-  check "a validation layer não reclamou de nada" '! grep -q "VUID" <<<"$out"'
+  check "a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" <<<"$out"'
   check "a cadeia foi criada e instalada" 'grep -q "efeito criado" "$tmp/log.txt"'
   # A ordem no log: uma criação começada e não terminada não pode ser aposentada por um resize.
   local overlap

@@ -149,8 +149,11 @@ unsafe fn run() {
         let type_index = (0..memory.memory_type_count).find(|&i| req.memory_type_bits & (1 << i) != 0 && memory.memory_types[i as usize].property_flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)).unwrap_or(0);
         let depth_memory = device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(type_index), None).unwrap();
         device.bind_image_memory(depth_image, depth_memory, 0).unwrap();
+        // D16 não tem estêncil: view e barreira só com o aspecto de profundidade (com
+        // `DEPTH | STENCIL` a validation acusa `InvalidImageAspect` na barreira, mesmo sem a layer).
+        let depth_aspect = if depth_format() == vk::Format::D16_UNORM { vk::ImageAspectFlags::DEPTH } else { vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL };
         let depth_view = device
-            .create_image_view(&vk::ImageViewCreateInfo::default().image(depth_image).view_type(vk::ImageViewType::TYPE_2D).format(depth_format()).subresource_range(vk::ImageSubresourceRange { aspect_mask: if depth_format() == vk::Format::D16_UNORM { vk::ImageAspectFlags::DEPTH } else { vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL }, level_count: 1, layer_count: 1, ..Default::default() }), None)
+            .create_image_view(&vk::ImageViewCreateInfo::default().image(depth_image).view_type(vk::ImageViewType::TYPE_2D).format(depth_format()).subresource_range(vk::ImageSubresourceRange { aspect_mask: depth_aspect, level_count: 1, layer_count: 1, ..Default::default() }), None)
             .unwrap();
 
         // Cor MSAA (só com `DYN_MSAA`): resolve para a imagem do swapchain.
@@ -310,7 +313,7 @@ unsafe fn run() {
                 vk::DependencyFlags::empty(),
                 &[],
                 &[],
-                &[barrier(color, vk::ImageAspectFlags::COLOR, vk::ImageLayout::UNDEFINED, if color_transient { vk::ImageLayout::TRANSFER_DST_OPTIMAL } else { vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL }), barrier(depth_image, vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL, depth_old, vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)],
+                &[barrier(color, vk::ImageAspectFlags::COLOR, vk::ImageLayout::UNDEFINED, if color_transient { vk::ImageLayout::TRANSFER_DST_OPTIMAL } else { vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL }), barrier(depth_image, depth_aspect, depth_old, vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)],
             );
             if msaa {
                 let old = if frame == 0 { vk::ImageLayout::UNDEFINED } else { vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL };
