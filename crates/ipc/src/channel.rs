@@ -9,10 +9,11 @@
 
 use crate::blob::{Params, PlanBlob, PublishError, Selection, Snapshot};
 use crate::plan::{MAX_PLAN_BYTES, Plan};
-use crate::{Mapping, ParamSource, ParamStore, SelectionRead, SelectionStore, ensure_private_dir, read_selection, state_dir};
-use std::fs::{self, File, OpenOptions};
+use crate::{Mapping, ParamSource, ParamStore, SelectionRead, SelectionStore, ensure_private_dir, open_private_file, open_private_read, read_selection, state_dir};
+use std::fs::{self};
+#[cfg(test)]
+use std::fs::File;
 use std::io;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
@@ -111,7 +112,7 @@ impl ChannelWriter {
     pub fn create_in(dir: &Path, layer_id: &str) -> io::Result<Self> {
         let path = channel_path(dir, layer_id)?;
         ensure_private_dir(dir)?;
-        let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(&path)?;
+        let file = open_private_file(&path)?;
         let fresh = file.metadata()?.len() < SIZE as u64;
         if fresh {
             file.set_len(SIZE as u64)?;
@@ -199,15 +200,12 @@ impl ChannelReader {
     }
 
     pub fn open_in(dir: &Path, layer_id: &str) -> io::Result<Option<Self>> {
-        let file = match File::open(channel_path(dir, layer_id)?) {
+        let file = match open_private_read(&channel_path(dir, layer_id)?) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
         let meta = file.metadata()?;
-        if meta.uid() != rustix::process::getuid().as_raw() {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, tr("channel belongs to another user")));
-        }
         if meta.len() < SIZE as u64 {
             return Ok(None); // o criador ainda não dimensionou
         }
@@ -267,7 +265,7 @@ pub fn prune_in(dir: &Path) -> usize {
         if dir.join(format!("{LAYER_PREFIX}{rest}")).exists() {
             continue;
         }
-        let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age >= YOUNG);
+        let old = entry.path().symlink_metadata().and_then(|m| m.modified()).ok().and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age >= YOUNG);
         if old && fs::remove_file(entry.path()).is_ok() {
             removed += 1;
         }
@@ -387,6 +385,18 @@ mod tests {
         w.map.get().version.store(99, Ordering::Relaxed);
         assert!(ChannelReader::open_in(&d, "layer-1-1").is_err());
         assert!(ChannelWriter::create_in(&d, "layer-1-1").is_err());
+    }
+
+    #[test]
+    fn a_symlinked_channel_is_refused_and_the_target_untouched() {
+        let d = dir("symlink");
+        fs::create_dir_all(&d).unwrap();
+        let victim = d.join("victim");
+        fs::write(&victim, [7u8; 17]).unwrap();
+        std::os::unix::fs::symlink(&victim, d.join("ctl-1-1")).unwrap();
+        assert!(ChannelWriter::create_in(&d, "layer-1-1").is_err());
+        assert!(ChannelReader::open_in(&d, "layer-1-1").is_err());
+        assert_eq!(fs::read(&victim).unwrap(), [7u8; 17]);
     }
 
     #[test]

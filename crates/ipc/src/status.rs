@@ -8,12 +8,13 @@
 //! morreu) e o arquivo é descartado. O sistema solta o `flock` sozinho quando o processo termina.
 
 use crate::blob::{Blob, PublishError, Snapshot};
-use crate::{Mapping, ensure_private_dir, state_dir};
+use crate::{Mapping, ensure_private_dir, open_private_file, open_private_read, state_dir};
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use i18n::tr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -359,8 +360,21 @@ impl StatusWriter {
     pub fn create_in(dir: &Path) -> io::Result<Self> {
         ensure_private_dir(dir)?;
         let unique = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let path = dir.join(format!("layer-{}-{unique}", std::process::id()));
-        let file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path)?;
+        // Nome ocupado (colisão ou symlink plantado) não é fatal: tenta o próximo nome.
+        let (path, file) = (0..8)
+            .find_map(|n| {
+                let path = dir.join(format!("layer-{}-{}", std::process::id(), unique + n));
+                let file = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+                    .open(&path)
+                    .ok()?;
+                Some((path, file))
+            })
+            .ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, tr("could not create the status file")))?;
         // O `flock` vem antes de qualquer conteúdo: quem lê só descarta arquivos sem dono E já antigos.
         flock(&file, FlockOperation::NonBlockingLockExclusive)?;
         file.set_len(size_of::<StatusFile>() as u64)?;
@@ -408,14 +422,14 @@ pub struct LiveLayer {
 /// atalhos globais também enquanto o painel está aberto: é quando a pessoa os configura e o KDE pede a confirmação (sem jogo aberto).
 pub fn hold_panel_open() -> Option<File> {
     let dir = state_dir();
-    fs::create_dir_all(&dir).ok()?;
-    let file = fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("panel-open")).ok()?;
+    ensure_private_dir(&dir).ok()?;
+    let file = open_private_file(&dir.join("panel-open")).ok()?;
     flock(&file, FlockOperation::NonBlockingLockExclusive).ok()?;
     Some(file)
 }
 
 pub fn panel_open() -> bool {
-    let Ok(file) = File::open(state_dir().join("panel-open")) else { return false };
+    let Ok(file) = open_private_read(&state_dir().join("panel-open")) else { return false };
     flock(&file, FlockOperation::NonBlockingLockShared).is_err()
 }
 
@@ -429,7 +443,6 @@ pub fn live_layers_in(dir: &Path, young: Duration) -> io::Result<Vec<LiveLayer>>
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
-    let me = rustix::process::getuid().as_raw();
     let mut layers = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -437,9 +450,10 @@ pub fn live_layers_in(dir: &Path, young: Duration) -> io::Result<Vec<LiveLayer>>
             continue;
         }
         let path = entry.path();
-        let Ok(file) = File::open(&path) else { continue };
+        // Sem seguir symlink e sem bloquear num FIFO plantado com nome de status.
+        let Ok(file) = open_private_read(&path) else { continue };
         let Ok(meta) = file.metadata() else { continue };
-        if meta.uid() != me || meta.len() < size_of::<StatusFile>() as u64 {
+        if meta.len() < size_of::<StatusFile>() as u64 {
             continue;
         }
         // Se o `flock` compartilhado funciona, ninguém segura o arquivo: o dono morreu.
@@ -612,6 +626,19 @@ mod tests {
         // ...mas depois de velho sem dono, é descartado.
         assert!(live_layers_in(&d, Duration::ZERO).unwrap().is_empty());
         assert_eq!(fs::read_dir(&d).unwrap().count(), 0, "arquivo órfão foi apagado");
+    }
+
+    #[test]
+    fn planted_symlink_and_fifo_status_files_are_skipped() {
+        let d = dir("planted");
+        fs::create_dir_all(&d).unwrap();
+        let victim = d.join("victim");
+        fs::write(&victim, [7u8; 17]).unwrap();
+        std::os::unix::fs::symlink(&victim, d.join("layer-1-1")).unwrap();
+        // FIFO com nome de status: abrir não pode bloquear o controle.
+        assert!(std::process::Command::new("mkfifo").arg(d.join("layer-2-2")).status().unwrap().success());
+        assert!(live_layers_in(&d, Duration::ZERO).unwrap().is_empty());
+        assert_eq!(fs::read(&victim).unwrap(), [7u8; 17], "a vítima não foi tocada");
     }
 
     #[test]

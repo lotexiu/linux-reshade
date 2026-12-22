@@ -126,6 +126,7 @@ fn an_old_smaller_state_file_is_upgraded() {
         old.extend_from_slice(&word.to_ne_bytes());
     }
     fs::write(&path, &old).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(Reader::open_at(&path).unwrap().is_none(), "ainda pequeno demais para o layout novo");
 
     let writer = Writer::create_at(&path).unwrap();
@@ -190,5 +191,51 @@ fn rejects_uninitialized_file() {
     let path = temp_path("uninit");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, vec![0u8; SIZE]).unwrap(); // tamanho certo, magic zerado
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(Reader::open_at(&path).unwrap().is_none());
+}
+
+#[test]
+fn a_symlinked_state_file_is_refused_and_the_target_untouched() {
+    let path = temp_path("symlink-state");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let victim = path.parent().unwrap().join("victim");
+    fs::write(&victim, [7u8; 17]).unwrap();
+    std::os::unix::fs::symlink(&victim, &path).unwrap();
+    assert!(Writer::create_at(&path).is_err(), "escritor não segue symlink");
+    assert!(Reader::open_at(&path).is_err(), "leitor não segue symlink");
+    assert_eq!(fs::read(&victim).unwrap(), [7u8; 17], "a vítima não foi estendida nem escrita");
+}
+
+#[test]
+fn a_symlinked_state_dir_is_refused_and_the_target_untouched() {
+    let base = temp_path("symlink-dir");
+    let root = base.parent().unwrap().parent().unwrap().to_path_buf();
+    let victim = root.join(format!("linux-reshade-test-{}-victim-dir", std::process::id()));
+    let _ = fs::remove_dir_all(&victim);
+    fs::create_dir_all(&victim).unwrap();
+    fs::set_permissions(&victim, fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink(&victim, base.parent().unwrap()).unwrap();
+    assert!(Writer::create_at(&base).is_err(), "diretório symlink não é adotado");
+    assert_eq!(fs::metadata(&victim).unwrap().mode() & 0o777, 0o755, "o alvo não virou 0700");
+    assert_eq!(fs::read_dir(&victim).unwrap().count(), 0, "nada foi criado dentro do alvo");
+}
+
+#[test]
+fn wide_permissions_are_tightened_by_the_writer_and_refused_by_the_reader() {
+    let path = temp_path("perms");
+    let writer = Writer::create_at(&path).unwrap();
+    writer.publish_selection("/a").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+    assert!(Reader::open_at(&path).is_err(), "gravável por outros: o leitor não confia");
+    let _writer = Writer::create_at(&path).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600, "o escritor aperta para 0600");
+    assert!(Reader::open_at(&path).unwrap().is_some());
+}
+
+#[test]
+fn a_non_regular_state_file_is_refused_without_blocking() {
+    // /dev/null é o caso simples; um FIFO plantado cai na mesma conferência (e o O_NONBLOCK
+    // impede o open de bloquear antes dela).
+    assert!(Reader::open_at(std::path::Path::new("/dev/null")).is_err());
 }
