@@ -99,17 +99,27 @@ pub fn in_use(compiler: &Compiler, wanted: &[Wanted]) -> std::collections::HashS
 pub struct Report {
     pub compiled: Vec<Job>,
     pub failed: Vec<(Job, String)>,
+    /// Jogos cuja republicação o modo seguro adiou (bundle recompilado no mesmo caminho
+    /// recriaria a cadeia; vale na próxima abertura).
+    pub deferred: Vec<String>,
 }
 
 /// Executa o plano uma vez. Se algo foi compilado, republica a escolha de quem precisava dele (o canal
 /// global para as layers que o seguem, o canal próprio para as que têm escolha própria), e só dessas.
-pub fn tick(compiler: &Compiler, state: &ipc::Writer, layers: &[LiveLayer], failures: &mut Failures) -> Report {
+/// Em modo seguro (ver [`crate::proton`]), bundle que já existia e recompilou não é republicado
+/// para aquele jogo: a layer recarregaria o bundle e recriaria a cadeia com o jogo aberto.
+pub fn tick(compiler: &Compiler, state: &ipc::Writer, layers: &[LiveLayer], failures: &mut Failures, presets_dir: Option<&std::path::Path>) -> Report {
     let wanted = effective(state, layers);
     let mut report = Report::default();
+    let mut recompiled_existing: Vec<Job> = Vec::new();
     for job in plan(compiler, &wanted, failures) {
+        let existed = compiler.bundle_dir(&job.name, job.width, job.height).join("manifest.json").is_file();
         match compiler.ensure(&job.name, job.width, job.height) {
             Ok(Ensured::Compiled(_)) => {
                 failures.remove(&job);
+                if existed {
+                    recompiled_existing.push(job.clone());
+                }
                 report.compiled.push(job);
             }
             Ok(Ensured::Cached(_)) => {}
@@ -121,18 +131,38 @@ pub fn tick(compiler: &Compiler, state: &ipc::Writer, layers: &[LiveLayer], fail
         }
     }
     if !report.compiled.is_empty() {
-        republish(compiler, state, &wanted, &report.compiled);
+        report.deferred = republish(compiler, state, &wanted, &report.compiled, &recompiled_existing, presets_dir);
     }
     report
 }
 
-/// Mesmo caminho, nova publicação: a geração muda e cada layer relê o que lhe cabe.
-fn republish(compiler: &Compiler, state: &ipc::Writer, wanted: &[Wanted], compiled: &[Job]) {
+/// O modo seguro vale para esta layer? A detecção é a que a layer publicou (sem ler `/proc`
+/// de outro processo a cada olhada); o interruptor manual vale mesmo sem detecção.
+fn safe_active(presets_dir: Option<&std::path::Path>, layer: &LiveLayer) -> bool {
+    let Some(dir) = presets_dir else { return false };
+    let detection = layer.status.proton.clone().unwrap_or_default();
+    crate::proton::assess_layer(dir, layer, &detection).active
+}
+
+/// Mesmo caminho, nova publicação: a geração muda e cada layer relê o que lhe cabe. Devolve os
+/// jogos adiados pelo modo seguro. A republicação global é uma só para todos os que herdam:
+/// se um deles está em modo seguro e foi tocado por bundle recompilado, ela espera inteira
+/// (conservador: os outros recebem na próxima republicação ou abertura).
+fn republish(compiler: &Compiler, state: &ipc::Writer, wanted: &[Wanted], compiled: &[Job], recompiled_existing: &[Job], presets_dir: Option<&std::path::Path>) -> Vec<String> {
     let mut global = false;
+    let mut global_blocked = false;
+    let mut deferred = Vec::new();
     for w in wanted {
         let (Some(template), Some(name)) = (&w.template, named(compiler, w)) else { continue };
-        let touched = w.layer.status.swapchains.iter().any(|s| compiled.iter().any(|j| j.name == name && j.width == s.width && j.height == s.height));
-        if !touched {
+        let touched = |jobs: &[Job]| w.layer.status.swapchains.iter().any(|s| jobs.iter().any(|j| j.name == name && j.width == s.width && j.height == s.height));
+        if !touched(compiled) {
+            continue;
+        }
+        if touched(recompiled_existing) && safe_active(presets_dir, w.layer) {
+            deferred.push(w.layer.status.game_id().to_string());
+            if !w.own {
+                global_blocked = true;
+            }
             continue;
         }
         if w.own {
@@ -143,9 +173,10 @@ fn republish(compiler: &Compiler, state: &ipc::Writer, wanted: &[Wanted], compil
             global = true;
         }
     }
-    if global && let SelectionRead::Path(template) = state.selection() {
+    if global && !global_blocked && let SelectionRead::Path(template) = state.selection() {
         let _ = state.publish_selection(&template);
     }
+    deferred
 }
 
 fn describe(e: &CompileError) -> String {
@@ -159,6 +190,7 @@ const ARM_EVERY: Duration = Duration::from_secs(3);
 pub fn run(compiler: &Compiler, state: &ipc::Writer, presets_dir: Option<std::path::PathBuf>, global_macros: &str, screenshots: &std::path::Path) -> ! {
     let mut saver = crate::shots::Saver::default();
     let mut failures = Failures::new();
+    let presets_path = presets_dir.clone();
     let mut games = presets_dir.map(|dir| crate::games::Games::new(dir).with_global_macros(global_macros).with_depth_dir(ipc::state_dir()).with_overlay(config::Config::load().overlay.preset_text()));
     let mut last_prune = std::time::Instant::now();
     let mut last_arm: Option<std::time::Instant> = None;
@@ -181,7 +213,7 @@ pub fn run(compiler: &Compiler, state: &ipc::Writer, presets_dir: Option<std::pa
             for path in saver.save_pending(&ipc::state_dir(), screenshots) {
                 crate::logln!("{}", fmt("screenshot saved: {}", &[&path.display()]));
             }
-            let report = tick(compiler, state, &layers, &mut failures);
+            let report = tick(compiler, state, &layers, &mut failures, presets_path.as_deref());
             let games_report = games.as_mut().map(|g| g.tick(compiler, state, &layers, &mut failures));
             // Marca os jogos que precisam da profundidade (a layer lê o marcador ao abrir o jogo).
             if let Some(g) = &games
@@ -209,6 +241,9 @@ pub fn run(compiler: &Compiler, state: &ipc::Writer, presets_dir: Option<std::pa
             for (job, why) in &report.failed {
                 crate::elogln!("{}", fmt("failed to compile {} for {}x{}: {}", &[&job.name, &job.width, &job.height, &why]));
             }
+            for game in &report.deferred {
+                crate::logln!("{}", fmt("safe mode: recompiled bundle for {} was not republished with the game open; it applies on the next opening", &[&game]));
+            }
             if let Some(r) = games_report {
                 for (game, steps) in &r.published {
                     crate::logln!("{}", fmt("plan of {} published: {} step(s)", &[&game, &steps]));
@@ -218,6 +253,14 @@ pub fn run(compiler: &Compiler, state: &ipc::Writer, presets_dir: Option<std::pa
                 }
                 for (who, why) in &r.warnings {
                     crate::elogln!("aviso ({who}): {why}");
+                }
+                // Diagnóstico de sessão: classificação, confiança e evidência, uma vez por jogo
+                // aberto (sem environ inteiro). É a linha que casa com um relato de falha de GPU.
+                for (game, detection, assessment) in &r.proton {
+                    crate::logln!("proton ({game}): {}; modo seguro {}", detection.summary(), if assessment.active { "ativo" } else { "inativo" });
+                }
+                for game in &r.deferred {
+                    crate::logln!("{}", fmt("safe mode: the change for {} was saved but not applied with the game open; it applies on the next opening", &[&game]));
                 }
             }
         }));
@@ -346,7 +389,7 @@ mod tests {
 
         let layers = [layer("A", &[(1920, 1080, EffectState::Waiting)]), layer("B", &[(1914, 1048, EffectState::Waiting)])];
         let mut failures = Failures::new();
-        let report = tick(&f.compiler, &control, &layers, &mut failures);
+        let report = tick(&f.compiler, &control, &layers, &mut failures, None);
         assert_eq!(report.compiled, vec![job(1914, 1048), job(1920, 1080)]);
         assert!(report.failed.is_empty());
         assert_eq!(calls(&f).len(), 2);
@@ -356,7 +399,7 @@ mod tests {
 
         // Segundo tick: nada mais a fazer, e a escolha não é republicada à toa.
         let generation = reader.selection_generation();
-        assert_eq!(tick(&f.compiler, &control, &layers, &mut failures), Report::default());
+        assert_eq!(tick(&f.compiler, &control, &layers, &mut failures, None), Report::default());
         assert_eq!(reader.selection_generation(), generation);
     }
 
@@ -368,10 +411,10 @@ mod tests {
         let layers = [layer("A", &[(800, 600, EffectState::Waiting)])];
         let mut failures = Failures::new();
 
-        let first = tick(&f.compiler, &control, &layers, &mut failures);
+        let first = tick(&f.compiler, &control, &layers, &mut failures, None);
         assert_eq!(first.failed.len(), 1);
         assert!(first.failed[0].1.contains("erro"), "{:?}", first.failed);
-        let again = tick(&f.compiler, &control, &layers, &mut failures);
+        let again = tick(&f.compiler, &control, &layers, &mut failures, None);
         assert_eq!(again, Report::default(), "não tenta de novo a mesma versão do .fx");
     }
 
@@ -425,7 +468,7 @@ mod tests {
         let (g0, o0) = (global.selection_generation(), own.selection_generation());
 
         let mut failures = Failures::new();
-        let report = tick(&f.compiler, &control, &layers, &mut failures);
+        let report = tick(&f.compiler, &control, &layers, &mut failures, None);
         assert_eq!(report.compiled.len(), 2, "{report:?}");
         assert!(f.compiler.bundle_dir("Vibrance", 640, 480).join("manifest.json").is_file());
         assert!(!f.compiler.bundle_dir("Vibrance", 800, 600).exists(), "Vibrance só para o jogo que a escolheu");
@@ -435,7 +478,7 @@ mod tests {
 
         // Nada mais a fazer: nada é republicado.
         let (g1, o1) = (global.selection_generation(), own.selection_generation());
-        assert_eq!(tick(&f.compiler, &control, &layers, &mut failures), Report::default());
+        assert_eq!(tick(&f.compiler, &control, &layers, &mut failures, None), Report::default());
         assert_eq!((global.selection_generation(), own.selection_generation()), (g1, o1));
     }
 
@@ -447,8 +490,29 @@ mod tests {
         let layers = [layer("A", &[(320, 240, EffectState::Waiting)])];
         control.channel("layer-A").unwrap().publish_selection(&f.compiler.template("Sepia")).unwrap();
         let g0 = global.selection_generation();
-        let report = tick(&f.compiler, &control, &layers, &mut Failures::new());
+        let report = tick(&f.compiler, &control, &layers, &mut Failures::new(), None);
         assert_eq!(report.compiled, vec![job(320, 240)]);
         assert_eq!(global.selection_generation(), g0);
+    }
+    #[test]
+    fn safe_mode_does_not_republish_a_recompiled_bundle_to_the_open_game() {
+        let f = fake("tick-safe", OK_TOOL);
+        let control = state(&f.root);
+        control.publish_selection(&f.compiler.template("Sepia")).unwrap();
+        let global = ipc::Reader::open_at(&f.root.join("state-dir/state")).unwrap().unwrap();
+        let presets = f.root.join("Presets");
+        fs::create_dir_all(presets.join("A")).unwrap();
+        fs::write(presets.join("A/game.ini"), "safe_mode=on\n").unwrap();
+        let layers = [layer("A", &[(800, 600, EffectState::Waiting)])];
+        let mut failures = Failures::new();
+        // Bundle novo (primeira compilação): republica, é a abertura.
+        tick(&f.compiler, &control, &layers, &mut failures, Some(&presets));
+        let generation = global.selection_generation();
+        // O .fx é editado e o bundle recompila no mesmo caminho: em modo seguro não republica.
+        fs::File::options().write(true).open(f.root.join("effects/Sepia.fx")).unwrap().set_modified(SystemTime::now() + Duration::from_secs(60)).unwrap();
+        let report = tick(&f.compiler, &control, &layers, &mut failures, Some(&presets));
+        assert_eq!(report.compiled, vec![job(800, 600)], "{report:?}");
+        assert_eq!(report.deferred, ["A"], "{report:?}");
+        assert_eq!(global.selection_generation(), generation, "a escolha não foi republicada com o jogo aberto");
     }
 }
