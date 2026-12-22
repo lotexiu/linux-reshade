@@ -1,6 +1,6 @@
 # Opções do ReShade original x linux-reshade
 
-O que o ReShade 6 oferece nas abas Home/Settings/Statistics/Log/About e onde isso está aqui. Atualizado em 2026-11-02.
+O que o ReShade 6 oferece nas abas Home/Settings/Statistics/Log/About e onde isso está aqui. Atualizado em 2026-12-22.
 
 | Opção do ReShade | Aqui |
 |---|---|
@@ -21,6 +21,6 @@ O que o ReShade 6 oferece nas abas Home/Settings/Statistics/Log/About e onde iss
 | Abas Log e Sobre | **feito**: abas Registro e Sobre nas Configurações |
 | Transição suave entre presets, atalhos de preset por tecla própria | falta |
 | Uniforms de mouse/teclado (`mousepoint`, `key`, `overlay_open`...) | `overlay_active`/`overlay_open` feitos (auxílio do autofoco); mouse e teclado não: a layer não recebe entrada |
-| Add-ons | não se aplica |
+| Add-ons (DLLs do Windows) | não se aplica: nenhum código de terceiro roda no processo do jogo. O que os add-ons conhecidos fazem e já é coberto por outra via: generic depth é núcleo (escolha de candidata/passe no painel); captura e OSD são do programa; ligar/desligar técnica por tecla é o `Key<técnica>` acima. Esconder HUD/injetar antes da UI (ShaderToggler/REST) **não** é coberto e exigiria interpor desenhos na layer — fronteira anti-cheat, sem plano de paridade. Plugins próprios fora do processo (subprocesso mediado pelo daemon) são desenho futuro, ainda sem código |
 
 A captura de tela vale para todo jogo aberto com a layer (a Wayland não diz qual janela tem o foco).

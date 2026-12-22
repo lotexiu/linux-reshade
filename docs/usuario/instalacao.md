@@ -34,3 +34,43 @@ Um app Flatpak roda numa caixa que não vê a camada do sistema. O painel faz o 
   Para tirar um app só, use "Desligar neste app" ou, no Flatseal, a variável `LINUX_RESHADE=0` nele.
 
 Pela linha de comando: `lrctl flatpak list`, `lrctl flatpak enable|disable <app-id>`, `lrctl flatpak global on|off`.
+
+## Limites desta instalação
+
+- **Só x86_64 com glibc.** Jogo de 32 bits, ARM64 ou musl (Alpine) roda **sem efeito e sem erro**:
+  não há layer dessa arquitetura/libc para o loader carregar. `scripts/dev.sh doctor` confere a
+  arquitetura da layer instalada e avisa.
+- **glibc do host é o piso do AppImage** (ver README): montar numa distro nova e rodar numa velha
+  não abre. A layer tem teto conferido no build (`GLIBC_2.34`; aviso acima de `2.31`).
+- **Atalho global** precisa do portal XDG GlobalShortcuts; sem ele, o daemon espaça as tentativas
+  (5 s até 300 s) e o resto funciona pelo painel/`lrctl toggle`.
+- Flatpak e pressure-vessel (Steam) foram validados na máquina do autor; fora dela, trate como
+  não verificado e reporte com o log (`scripts/dev.sh logs`).
+
+## Desinstalar
+
+Não há um desinstalador único ainda; a saída limpa é, nesta ordem:
+
+1. Pare o daemon: `./linux-reshade.AppImage --lrctl daemon-stop` (ou `lrctl daemon-stop`).
+2. Tire a layer do usuário: `./linux-reshade.AppImage --lrctl setup --remove`
+   (remove o manifesto em `~/.local/share/vulkan/implicit_layer.d` e a cópia da biblioteca).
+   De um clone: `scripts/dev.sh uninstall` remove só o manifesto de desenvolvimento.
+3. Desfaça o Flatpak, se ligou: `lrctl flatpak global off` e, por app,
+   `lrctl flatpak disable <app-id>` (ou **Remover alterações…** no painel).
+4. Desligue o início com a sessão na aba **Sistema** (remove
+   `~/.config/autostart/linux-reshade-daemon.desktop`) e apague, se quiser, o atalho
+   `~/.local/share/applications/dev.lotexiu.LinuxReshade.desktop`.
+5. Apague o AppImage. A pasta de dados (`~/.local/share/linux-reshade`, com seus presets e
+   shaders) e o cache (`~/.cache/linux-reshade`) ficam de propósito: apague-os à mão se não
+   quiser guardar nada. Tire também `LINUX_RESHADE=1` das opções de lançamento dos jogos.
+
+## Conferir um download (quando houver release)
+
+Ainda não há release publicada. Quando houver, cada artefato vem com um arquivo
+`<artefato>.sha256` ao lado; confira antes de executar:
+
+```sh
+sha256sum -c linux-reshade-<versão>-x86_64.AppImage.sha256
+```
+
+Quem monta localmente gera o mesmo arquivo com `scripts/release-checksum.sh <artefato>`.
