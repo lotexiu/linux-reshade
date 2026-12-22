@@ -36,6 +36,7 @@ pub(super) unsafe extern "system" fn cmd_pipeline_barrier(
     p_image: *const vk::ImageMemoryBarrier<'_>,
 ) {
     unsafe {
+
         let Some(data) = data_of(cmd.as_raw()) else {
             // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
             if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier") {
@@ -43,11 +44,13 @@ pub(super) unsafe extern "system" fn cmd_pipeline_barrier(
             }
             return;
         };
-        if data.depth.is_on() && !p_image.is_null() {
-            for b in std::slice::from_raw_parts(p_image, image_count as usize) {
-                note_layout(&data, cmd, b.image, b.new_layout);
+        observe(&data, "vkCmdPipelineBarrier", || {
+            if data.depth.is_on() && !p_image.is_null() {
+                for b in std::slice::from_raw_parts(p_image, image_count as usize) {
+                    note_layout(&data, cmd, b.image, b.new_layout);
+                }
             }
-        }
+        });
         (data.device.fp_v1_0().cmd_pipeline_barrier)(cmd, src_stage, dst_stage, dependency, memory_count, p_memory, buffer_count, p_buffer, image_count, p_image);
     }
 }
@@ -62,14 +65,16 @@ pub(super) unsafe extern "system" fn cmd_pipeline_barrier2(cmd: vk::CommandBuffe
             return;
         };
         let Some(next) = data.depth.next.cmd_pipeline_barrier2 else { return };
-        if data.depth.is_on() && !p_info.is_null() {
-            let info = &*p_info;
-            if !info.p_image_memory_barriers.is_null() {
-                for b in std::slice::from_raw_parts(info.p_image_memory_barriers, info.image_memory_barrier_count as usize) {
-                    note_layout(&data, cmd, b.image, b.new_layout);
+        observe(&data, "vkCmdPipelineBarrier2", || {
+            if data.depth.is_on() && !p_info.is_null() {
+                let info = &*p_info;
+                if !info.p_image_memory_barriers.is_null() {
+                    for b in std::slice::from_raw_parts(info.p_image_memory_barriers, info.image_memory_barrier_count as usize) {
+                        note_layout(&data, cmd, b.image, b.new_layout);
+                    }
                 }
             }
-        }
+        });
         next(cmd, p_info);
     }
 }
@@ -84,11 +89,13 @@ pub(super) unsafe extern "system" fn cmd_set_depth_compare_op(cmd: vk::CommandBu
             return;
         };
         let Some(next) = data.depth.next.cmd_set_depth_compare_op else { return };
-        if data.depth.is_on()
-            && let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw())
-        {
-            state.compare = compare_of(op);
-        }
+        observe(&data, "vkCmdSetDepthCompareOp", || {
+            if data.depth.is_on()
+                && let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw())
+            {
+                state.compare = compare_of(op);
+            }
+        });
         next(cmd, op);
     }
 }
@@ -104,17 +111,19 @@ pub(super) unsafe extern "system" fn cmd_execute_commands(cmd: vk::CommandBuffer
         };
         // Os command buffers secundários não são seguidos: contam como desenhos indiretos do passe em gravação
         // (o ReShade faz o mesmo), para a imagem aparecer nas candidatas.
-        if data.depth.is_on()
-            && let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw())
-        {
-            if let Some(s) = state.screen_current.as_mut() {
-                s.draws += count;
+        observe(&data, "vkCmdExecuteCommands", || {
+            if data.depth.is_on()
+                && let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw())
+            {
+                if let Some(s) = state.screen_current.as_mut() {
+                    s.draws += count;
+                }
+                if let Some(p) = state.current.as_mut() {
+                    p.draws += count;
+                    p.indirect += count;
+                }
             }
-            if let Some(p) = state.current.as_mut() {
-                p.draws += count;
-                p.indirect += count;
-            }
-        }
+        });
         (data.device.fp_v1_0().cmd_execute_commands)(cmd, count, p_buffers);
     }
 }

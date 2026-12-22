@@ -166,14 +166,14 @@ pub(super) unsafe fn split_rendering(data: &DeviceData, cmd: vk::CommandBuffer, 
         if copy.blocked.is_some() || !snapshot_will_copy(data, copy.image, depth.image_layout) {
             return false;
         }
-        end(cmd);
-        let copied = snapshot_now(data, cmd, copy.image, depth.image_layout);
         // Reabre com `LOAD`: o conteúdo (cor, profundidade e estêncil) segue como estava — todos os anexos guardaram
         // (`STORE` forçado ao começar o passe observado, conferido em `split_blocked`). Anexo sem view mantém o
         // `loadOp` original: não há conteúdo para carregar. O `storeOp` da reabertura continua `STORE`, para uma
         // segunda partição no mesmo passe também preservar; o custo é guardar os anexos no fim do passe mesmo quando
         // o jogo os descartaria (em GPU de tile, escrever e reler a cor; só no passe observado e só com a partição
         // ligada — `lrctl depth policy split=off` desliga).
+        // Monta tudo antes de fechar o passe: depois do `end`, nada entre ele e o `begin` pode
+        // panicar sem reabrir, senão a limpeza do jogo cairia fora de passe.
         let keep = |a: &vk::RenderingAttachmentInfo<'static>| {
             let mut c = *a;
             if c.image_view.as_raw() != 0 {
@@ -188,13 +188,22 @@ pub(super) unsafe fn split_rendering(data: &DeviceData, cmd: vk::CommandBuffer, 
         if let Some(stencil) = &stencil {
             info = info.stencil_attachment(stencil);
         }
+        end(cmd);
+        let copied = guarded(|| snapshot_now(data, cmd, copy.image, depth.image_layout));
         begin(cmd, &info);
-        copied
+        match copied {
+            Ok(copied) => copied,
+            Err(()) => {
+                data.depth.mark_dead("vkCmdClearAttachments (cópia da foto)");
+                false
+            }
+        }
     }
 }
 
 pub(super) unsafe extern "system" fn cmd_clear_attachments(cmd: vk::CommandBuffer, count: u32, p_attachments: *const vk::ClearAttachment, rect_count: u32, p_rects: *const vk::ClearRect) {
     unsafe {
+
         let Some(data) = data_of(cmd.as_raw()) else {
             // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
             if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdClearAttachments>("vkCmdClearAttachments") {
@@ -202,6 +211,7 @@ pub(super) unsafe extern "system" fn cmd_clear_attachments(cmd: vk::CommandBuffe
             }
             return;
         };
+        observe(&data, "vkCmdClearAttachments", || {
         if data.depth.is_on() && !p_attachments.is_null() && std::slice::from_raw_parts(p_attachments, count as usize).iter().any(|a| a.aspect_mask.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL)) {
             data.depth.frame_clear_attachments.fetch_add(1, Ordering::Relaxed);
             // A limpeza é dentro do passe em gravação: se é sobre a imagem observada, é uma limpeza dela.
@@ -236,6 +246,7 @@ pub(super) unsafe extern "system" fn cmd_clear_attachments(cmd: vk::CommandBuffe
                 }
             }
         }
+        });
         (data.device.fp_v1_0().cmd_clear_attachments)(cmd, count, p_attachments, rect_count, p_rects);
     }
 }
@@ -249,6 +260,7 @@ pub(super) unsafe extern "system" fn cmd_clear_depth_stencil_image(
     p_ranges: *const vk::ImageSubresourceRange,
 ) {
     unsafe {
+
         let Some(data) = data_of(cmd.as_raw()) else {
             // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
             if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdClearDepthStencilImage>("vkCmdClearDepthStencilImage") {
@@ -256,13 +268,15 @@ pub(super) unsafe extern "system" fn cmd_clear_depth_stencil_image(
             }
             return;
         };
-        if data.depth.is_on() && data.depth.images.lock_recover().contains_key(&image.as_raw()) {
-            data.depth.frame_clear_images.fetch_add(1, Ordering::Relaxed);
-            // Fora de um passe: dá para copiar logo antes.
-            if register_clear_event(&data, image.as_raw(), true) {
-                snapshot_now(&data, cmd, image.as_raw(), layout);
+        observe(&data, "vkCmdClearDepthStencilImage", || {
+            if data.depth.is_on() && data.depth.images.lock_recover().contains_key(&image.as_raw()) {
+                data.depth.frame_clear_images.fetch_add(1, Ordering::Relaxed);
+                // Fora de um passe: dá para copiar logo antes.
+                if register_clear_event(&data, image.as_raw(), true) {
+                    snapshot_now(&data, cmd, image.as_raw(), layout);
+                }
             }
-        }
+        });
         (data.device.fp_v1_0().cmd_clear_depth_stencil_image)(cmd, image, layout, p_value, count, p_ranges);
     }
 }
@@ -279,6 +293,7 @@ pub(super) fn scope_changed(data: &DeviceData, cmd: vk::CommandBuffer, opened: b
 
 pub(super) unsafe extern "system" fn cmd_begin_query(cmd: vk::CommandBuffer, pool: vk::QueryPool, query: u32, flags: vk::QueryControlFlags) {
     unsafe {
+
         let Some(data) = data_of(cmd.as_raw()) else {
             // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
             if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdBeginQuery>("vkCmdBeginQuery") {
@@ -286,13 +301,14 @@ pub(super) unsafe extern "system" fn cmd_begin_query(cmd: vk::CommandBuffer, poo
             }
             return;
         };
-        scope_changed(&data, cmd, true);
+        observe(&data, "vkCmdBeginQuery", || scope_changed(&data, cmd, true));
         (data.device.fp_v1_0().cmd_begin_query)(cmd, pool, query, flags);
     }
 }
 
 pub(super) unsafe extern "system" fn cmd_end_query(cmd: vk::CommandBuffer, pool: vk::QueryPool, query: u32) {
     unsafe {
+
         let Some(data) = data_of(cmd.as_raw()) else {
             // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
             if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdEndQuery>("vkCmdEndQuery") {
@@ -300,7 +316,7 @@ pub(super) unsafe extern "system" fn cmd_end_query(cmd: vk::CommandBuffer, pool:
             }
             return;
         };
-        scope_changed(&data, cmd, false);
+        observe(&data, "vkCmdEndQuery", || scope_changed(&data, cmd, false));
         (data.device.fp_v1_0().cmd_end_query)(cmd, pool, query);
     }
 }
@@ -315,7 +331,7 @@ pub(super) unsafe extern "system" fn cmd_begin_query_indexed(cmd: vk::CommandBuf
             return;
         };
         let Some(next) = data.depth.next.cmd_begin_query_indexed else { return };
-        scope_changed(&data, cmd, true);
+        observe(&data, "vkCmdBeginQueryIndexedEXT", || scope_changed(&data, cmd, true));
         next(cmd, pool, query, flags, index);
     }
 }
@@ -330,7 +346,7 @@ pub(super) unsafe extern "system" fn cmd_end_query_indexed(cmd: vk::CommandBuffe
             return;
         };
         let Some(next) = data.depth.next.cmd_end_query_indexed else { return };
-        scope_changed(&data, cmd, false);
+        observe(&data, "vkCmdEndQueryIndexedEXT", || scope_changed(&data, cmd, false));
         next(cmd, pool, query, index);
     }
 }
@@ -345,7 +361,7 @@ pub(super) unsafe extern "system" fn cmd_begin_conditional_rendering(cmd: vk::Co
             return;
         };
         let Some(next) = data.depth.next.cmd_begin_conditional_rendering else { return };
-        scope_changed(&data, cmd, true);
+        observe(&data, "vkCmdBeginConditionalRenderingEXT", || scope_changed(&data, cmd, true));
         next(cmd, p_begin);
     }
 }
@@ -360,7 +376,7 @@ pub(super) unsafe extern "system" fn cmd_end_conditional_rendering(cmd: vk::Comm
             return;
         };
         let Some(next) = data.depth.next.cmd_end_conditional_rendering else { return };
-        scope_changed(&data, cmd, false);
+        observe(&data, "vkCmdEndConditionalRenderingEXT", || scope_changed(&data, cmd, false));
         next(cmd);
     }
 }
@@ -375,7 +391,7 @@ pub(super) unsafe extern "system" fn cmd_begin_transform_feedback(cmd: vk::Comma
             return;
         };
         let Some(next) = data.depth.next.cmd_begin_transform_feedback else { return };
-        scope_changed(&data, cmd, true);
+        observe(&data, "vkCmdBeginTransformFeedbackEXT", || scope_changed(&data, cmd, true));
         next(cmd, first, count, p_buffers, p_offsets);
     }
 }
@@ -390,7 +406,7 @@ pub(super) unsafe extern "system" fn cmd_end_transform_feedback(cmd: vk::Command
             return;
         };
         let Some(next) = data.depth.next.cmd_end_transform_feedback else { return };
-        scope_changed(&data, cmd, false);
+        observe(&data, "vkCmdEndTransformFeedbackEXT", || scope_changed(&data, cmd, false));
         next(cmd, first, count, p_buffers, p_offsets);
     }
 }
