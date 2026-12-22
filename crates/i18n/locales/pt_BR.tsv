@@ -690,3 +690,6 @@ shadow: abstaining ({}) margin {}	shadow: abstendo ({}) margem {}
 abstaining	abstendo
 yes	sim
 no	não
+effect file does not exist: {} (searched in: {})	o arquivo do efeito não existe: {} (procurado em: {})
+known refusal: {}	recusa conhecida: {}
+waiting for depth: the game has not offered it yet (open a 3D scene; if it persists, reopen the game with the daemon running)	aguardando depth: o jogo ainda não a ofereceu (abra uma cena 3D; se persistir, reabra o jogo com o daemon rodando)

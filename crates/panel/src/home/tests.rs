@@ -277,13 +277,43 @@ fn adding_an_effect_that_does_not_exist_says_why() {
 
 #[test]
 fn an_effect_that_was_never_compiled_shows_a_problem_not_a_crash() {
+    // Arquivo que não existe diz isso (antes dizia "not compiled", cobrindo dois casos).
     let e = env("problem");
     fs::write(e.root.join("Presets/preset.ini"), "Techniques=Fantasma@Fantasma.fx\n").unwrap();
     let (h, _) = home(e, vec![]);
     let t = &h.snapshot().techniques[0];
     assert_eq!(t.label, "Fantasma");
-    assert!(t.problem.as_deref().is_some_and(|p| p.contains("not compiled")), "{:?}", t.problem);
+    assert!(t.problem.as_deref().is_some_and(|p| p.contains("effect file does not exist: Fantasma.fx")), "{:?}", t.problem);
     assert!(t.controls.is_empty());
+}
+
+#[test]
+fn technique_problems_distinguish_not_compiled_known_refusal_and_waiting_depth() {
+    // .fx existe, sem bundle e sem análise: ainda não compilado.
+    let mut e = env("problem-states");
+    e.compiler.fx2spv = e.root.join("sem-compilador");
+    fs::write(e.root.join("effects/Novo.fx"), "// novo").unwrap();
+    fs::write(e.root.join("Presets/preset.ini"), "Techniques=Novo@Novo.fx\n").unwrap();
+    let (h, _) = home(e, vec![]);
+    assert!(h.snapshot().techniques[0].problem.as_deref().is_some_and(|p| p.contains("not compiled yet")), "{:?}", h.snapshot().techniques[0].problem);
+
+    // Análise guardada com recusa conhecida manda na mensagem.
+    let mut e = env("problem-known");
+    e.compiler.fx2spv = e.root.join("sem-compilador");
+    fs::write(e.root.join("effects/Recusado.fx"), "// recusado").unwrap();
+    let info = control_core::analysis::EffectInfo { name: "Recusado".into(), problems: vec!["uses storage images (compute), not supported yet".into()], ..Default::default() };
+    control_core::analysis::save(&e.compiler, &info).unwrap();
+    fs::write(e.root.join("Presets/preset.ini"), "Techniques=Recusado@Recusado.fx\n").unwrap();
+    let (h, _) = home(e, vec![]);
+    assert!(h.snapshot().techniques[0].problem.as_deref().is_some_and(|p| p.contains("known refusal")), "{:?}", h.snapshot().techniques[0].problem);
+
+    // Compilou e a layer pulou por falta de depth: aguardando depth.
+    let e = env("problem-depth");
+    fs::write(e.root.join("Presets/preset.ini"), "Techniques=Sepia@Sepia.fx\n").unwrap();
+    let mut layers = open_game("vkcube");
+    layers[0].status.techniques = vec![ipc::TechniqueStatus { name: "Sepia".into(), state: TechniqueState::Skipped("not supported: pass 0: samples the depth and this game does not offer it (or it has not been found yet)".into()) }];
+    let (h, _) = home(e, layers);
+    assert!(h.snapshot().techniques[0].problem.as_deref().is_some_and(|p| p.contains("waiting for depth")), "{:?}", h.snapshot().techniques[0].problem);
 }
 
 #[test]

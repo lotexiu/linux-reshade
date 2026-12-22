@@ -229,9 +229,9 @@ impl Home {
             let (label, mut problem) = match bundle {
                 Some(b) => {
                     let known = b.manifest.techniques.iter().any(|t| t.name == row.id.name);
-                    (label_of(b, &row.id.name).unwrap_or_else(|| row.id.name.clone()), (!known).then(|| tr("the effect does not declare this technique").to_string()))
+                    (label_of(b, &row.id.name).unwrap_or_else(|| row.id.name.clone()), (!known).then(|| self.unknown_technique_problem(&name)))
                 }
-                None => (row.id.name.clone(), Some(tr("effect not compiled yet (open a game with the daemon running, or add it again)").to_string())),
+                None => (row.id.name.clone(), Some(self.missing_bundle_problem(&name, &file))),
             };
             let first_of_file = !shown_files.contains(&file);
             let mut controls = Vec::new();
@@ -251,6 +251,15 @@ impl Home {
             } else {
                 None
             };
+            // Aguardando depth é outro estado, não "não compilado" nem recusa genérica:
+            // a técnica compilou, mas o jogo ainda não ofereceu a profundidade.
+            if problem.is_none() {
+                if let Some(ipc::TechniqueState::Skipped(why)) = &runtime {
+                    if why.contains("samples the depth") {
+                        problem = Some(tr("waiting for depth: the game has not offered it yet (open a 3D scene; if it persists, reopen the game with the daemon running)").to_string());
+                    }
+                }
+            }
             let gpu_us = if row.enabled {
                 gpu_reported.iter().position(|(name, _)| *name == row.id.name).map(|i| gpu_reported.remove(i).1)
             } else {
@@ -277,6 +286,39 @@ impl Home {
                 }),
             }
         }
+    }
+
+    /// Por que não há bundle de referência, sem cobrir casos diferentes com a mesma frase
+    /// (U7): arquivo que não existe ≠ recusa conhecida da análise ≠ ainda não compilado ≠
+    /// sem compilador. A análise guardada é consultada antes de dizer "não compilado".
+    fn missing_bundle_problem(&self, name: &str, file: &str) -> String {
+        let compiler = match &self.compiler {
+            Ok(compiler) => compiler,
+            Err(why) => return fmt("no effect compiler: {}", &[why]),
+        };
+        match compiler.source(name) {
+            Err(control_core::compiler::CompileError::UnknownEffect { searched, .. }) => {
+                let searched = searched.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ");
+                return fmt("effect file does not exist: {} (searched in: {})", &[&file, &searched]);
+            }
+            Err(e) => return e.to_string(),
+            Ok(_) => {}
+        }
+        if let Some(reason) = control_core::analysis::load(compiler, name).and_then(|info| info.reason()) {
+            return fmt("known refusal: {}", &[&reason]);
+        }
+        tr("effect not compiled yet (open a game with the daemon running, or add it again)").to_string()
+    }
+
+    /// Técnica que o schema não declara: se a análise guardada já conhece a recusa do
+    /// efeito inteiro, é ela que explica; senão, a técnica simplesmente não existe nele.
+    fn unknown_technique_problem(&self, name: &str) -> String {
+        if let Ok(compiler) = &self.compiler {
+            if let Some(reason) = control_core::analysis::load(compiler, name).and_then(|info| info.reason()) {
+                return fmt("known refusal: {}", &[&reason]);
+            }
+        }
+        tr("the effect does not declare this technique").to_string()
     }
 
     /// Guarda o bundle de referência do efeito. Com `compile`, compila se ainda não há nenhum no cache.
