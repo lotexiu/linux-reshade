@@ -168,3 +168,15 @@ fn only_the_copy_variant_a_pass_reads_is_made() {
         assert_eq!(allocated, 0, "sem amostrar COLOR, sem cópia alocada");
     }
 }
+
+/// Mipmaps: 4 níveis = 3 blits e barreiras agrupadas/estreitas (nenhuma global além da do efeito).
+#[test]
+fn mip_generation_counts_blits_without_global_barriers() {
+    let gpu = gpu_or_skip!();
+    let mip = bundle("Mip");
+    unsafe {
+        let (counts, _) = counts_of(&gpu, &[Step::named(&mip, "Mip").unwrap()], FORMAT, None);
+        assert_eq!(counts.blits, 3, "{counts:?}");
+        assert_eq!(counts.global_barriers, 1, "{counts:?}"); // só a barreira global do efeito
+    }
+}

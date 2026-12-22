@@ -195,41 +195,50 @@ unsafe fn depth_transition(device: &ash::Device, cb: vk::CommandBuffer, d: &Dept
 /// Gera os níveis de mipmap de uma textura que um passe acabou de escrever (o nível 0 chega em
 /// `SHADER_READ_ONLY_OPTIMAL`, como o render pass o deixa) e a devolve a esse layout, em todos os níveis.
 pub(super) unsafe fn generate_mips(device: &ash::Device, cb: vk::CommandBuffer, chain: &MipChain, counts: &mut FrameCounts) {
+    use vk::{AccessFlags as A, ImageLayout as L, PipelineStageFlags as S};
     let range = |base: u32, count: u32| vk::ImageSubresourceRange { base_mip_level: base, level_count: count, ..COLOR_RANGE };
-    let mut barrier = |range: vk::ImageSubresourceRange, old: vk::ImageLayout, new: vk::ImageLayout| {
-        let b = vk::ImageMemoryBarrier::default()
+    let barrier = |range: vk::ImageSubresourceRange, old: L, new: L, src_access: A, dst_access: A| {
+        vk::ImageMemoryBarrier::default()
             .image(chain.image)
             .old_layout(old)
             .new_layout(new)
-            .src_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
-            .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
+            .src_access_mask(src_access)
+            .dst_access_mask(dst_access)
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .subresource_range(range);
+            .subresource_range(range)
+    };
+    let mut emit = |src_stage: S, dst_stage: S, barriers: &[vk::ImageMemoryBarrier<'_>]| {
         counts.barrier_calls += 1;
-        counts.image_barriers += 1;
-        counts.global_barriers += 1;
+        counts.image_barriers += barriers.len() as u32;
         unsafe {
-            device.cmd_pipeline_barrier(cb, vk::PipelineStageFlags::ALL_COMMANDS, vk::PipelineStageFlags::ALL_COMMANDS, vk::DependencyFlags::empty(), &[], &[], &[b]);
+            device.cmd_pipeline_barrier(cb, src_stage, dst_stage, vk::DependencyFlags::empty(), &[], &[], barriers);
         }
     };
-    use vk::ImageLayout as L;
     let last = chain.levels - 1;
-    barrier(range(0, 1), L::SHADER_READ_ONLY_OPTIMAL, L::TRANSFER_SRC_OPTIMAL);
-    barrier(range(1, last), L::UNDEFINED, L::TRANSFER_DST_OPTIMAL);
+    // Quem escreveu o nível 0 pode ser desenho, compute ou a inicialização (ALL); os blits são
+    // transferência, e quem lê depois é shader (vértice/fragmento/compute).
+    emit(
+        S::ALL_COMMANDS,
+        S::TRANSFER,
+        &[
+            barrier(range(0, 1), L::SHADER_READ_ONLY_OPTIMAL, L::TRANSFER_SRC_OPTIMAL, A::MEMORY_READ | A::MEMORY_WRITE, A::TRANSFER_READ),
+            barrier(range(1, last), L::UNDEFINED, L::TRANSFER_DST_OPTIMAL, A::empty(), A::TRANSFER_WRITE),
+        ],
+    );
     let size = |level: u32| vk::Offset3D { x: (chain.extent.width >> level).max(1) as i32, y: (chain.extent.height >> level).max(1) as i32, z: 1 };
     let layers = |level: u32| vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::COLOR, mip_level: level, base_array_layer: 0, layer_count: 1 };
     for level in 1..=last {
         if level > 1 {
-            barrier(range(level - 1, 1), L::TRANSFER_DST_OPTIMAL, L::TRANSFER_SRC_OPTIMAL);
+            emit(S::TRANSFER, S::TRANSFER, &[barrier(range(level - 1, 1), L::TRANSFER_DST_OPTIMAL, L::TRANSFER_SRC_OPTIMAL, A::TRANSFER_WRITE, A::TRANSFER_READ)]);
         }
         let blit = vk::ImageBlit::default()
             .src_subresource(layers(level - 1))
             .src_offsets([vk::Offset3D::default(), size(level - 1)])
             .dst_subresource(layers(level))
             .dst_offsets([vk::Offset3D::default(), size(level)]);
+        counts.blits += 1;
         unsafe {
-            counts.blits += 1;
             device.cmd_blit_image(
                 cb,
                 chain.image,
@@ -241,8 +250,14 @@ pub(super) unsafe fn generate_mips(device: &ash::Device, cb: vk::CommandBuffer, 
             );
         }
     }
-    barrier(range(0, last), L::TRANSFER_SRC_OPTIMAL, L::SHADER_READ_ONLY_OPTIMAL);
-    barrier(range(last, 1), L::TRANSFER_DST_OPTIMAL, L::SHADER_READ_ONLY_OPTIMAL);
+    emit(
+        S::TRANSFER,
+        S::VERTEX_SHADER | S::FRAGMENT_SHADER | S::COMPUTE_SHADER,
+        &[
+            barrier(range(0, last), L::TRANSFER_SRC_OPTIMAL, L::SHADER_READ_ONLY_OPTIMAL, A::TRANSFER_READ, A::SHADER_READ),
+            barrier(range(last, 1), L::TRANSFER_DST_OPTIMAL, L::SHADER_READ_ONLY_OPTIMAL, A::TRANSFER_WRITE, A::SHADER_READ),
+        ],
+    );
 }
 
 /// Grava os comandos de `rec` em `cb` para a imagem `index`.
