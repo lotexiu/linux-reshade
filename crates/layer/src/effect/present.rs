@@ -1,6 +1,7 @@
 //! O que acontece a cada present: aplicar a cadeia (`process`) e as consultas sobre os swapchains.
 
 use super::*;
+use vk_layer::guard::MutexRecover as _;
 
 /// Trata um present: atualiza o estado do efeito do swapchain (sempre) e, com os efeitos ligados,
 /// aplica o efeito. Devolve o semáforo que o present deve esperar no lugar dos originais; `None`
@@ -22,18 +23,18 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
 
         // O mutex do mapa só acha o swapchain; quem serializa o present é o mutex dele. Os outros
         // swapchains (e o destroy deles) não esperam a carga de bundle, a fence ou o envio daqui.
-        let fx_arc = data.swapchains.lock().unwrap().get(&swapchain.as_raw()).cloned()?;
+        let fx_arc = data.swapchains.lock_recover().get(&swapchain.as_raw()).cloned()?;
 
         // Mesmo com os efeitos desligados: é aqui que se descobre que falta um bundle para esta
         // resolução, e o app de controle só sabe a tempo de compilá-lo se a layer avisar já. A
         // resolução lê o disco, então roda sem nenhum lock de swapchain; a aplicação, sob o dele.
         let epoch = bundle::epoch();
         let to_resolve = {
-            let fx = fx_arc.lock().unwrap();
+            let fx = fx_arc.lock_recover();
             (fx.seen_epoch != epoch && fx.unusable.is_none()).then_some((fx.extent.width, fx.extent.height))
         };
         let resolved = to_resolve.map(|(width, height)| bundle::resolve(width, height));
-        let mut fx_guard = fx_arc.lock().unwrap();
+        let mut fx_guard = fx_arc.lock_recover();
         let fx = &mut *fx_guard;
         if fx.seen_epoch != epoch {
             match resolved {
@@ -65,7 +66,7 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
                 let old = built.depth_key;
                 fx.retire(&data.device);
                 data.depth.chain_rebuilds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                *data.depth.last_key_change.lock().unwrap() = format!("{old:x?} -> {now:x?}");
+                *data.depth.last_key_change.lock_recover() = format!("{old:x?} -> {now:x?}");
                 log!("profundidade para os efeitos mudou: cadeia será reconstruída");
             }
         }
@@ -78,7 +79,7 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
             if fx.steps.is_empty() {
                 return None; // sem bundle para esta resolução: nada a desenhar
             }
-            let family = *data.queues.lock().unwrap().get(&queue.as_raw())?;
+            let family = *data.queues.lock_recover().get(&queue.as_raw())?;
             // A criação (a compilação dos shaders pelo driver leva segundos) roda noutra thread: o jogo continua sem o efeito
             // até ela terminar, em vez de parar.
             let depth = if steps_need_depth(&fx.steps) { data.depth.chosen() } else { None };
@@ -256,7 +257,7 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
         let measure = crate::stats::enabled();
         if measure {
             if built.gpu.is_none() {
-                let family = data.queues.lock().unwrap().get(&queue.as_raw()).copied();
+                let family = data.queues.lock_recover().get(&queue.as_raw()).copied();
                 let names: Vec<String> = built
                     .origin
                     .iter()
@@ -313,7 +314,7 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
         if let (Some(key), Some(snapshot)) = (built.depth_key, data.depth.snapshot_raw())
             && key.0 == snapshot
         {
-            let family = data.queues.lock().unwrap().get(&queue.as_raw()).copied().unwrap_or(0);
+            let family = data.queues.lock_recover().get(&queue.as_raw()).copied().unwrap_or(0);
             match crate::depth::copy_for_present(data, family, index) {
                 crate::depth::PresentCopy::Recorded(cb) => command_buffers.insert(0, cb),
                 crate::depth::PresentCopy::NotNeeded => {}
@@ -377,9 +378,9 @@ pub fn on_depth_image_destroyed(data: &DeviceData, image: u64) -> DestroyOutcome
     // Sem o mutex do mapa (e quem chama nunca segura o `snapshot`: ver a ordem em `state.rs`):
     // cada swapchain é travado por vez, e um present de outro swapchain não espera este aviso.
     let mut outcome = DestroyOutcome::Done;
-    let swapchains: Vec<_> = data.swapchains.lock().unwrap().values().cloned().collect();
+    let swapchains: Vec<_> = data.swapchains.lock_recover().values().cloned().collect();
     for fx_arc in swapchains {
-        let mut fx_guard = fx_arc.lock().unwrap();
+        let mut fx_guard = fx_arc.lock_recover();
         let fx = &mut *fx_guard;
         if fx.retiring.as_ref().is_some_and(|b| b.depth_key.is_some_and(|k| k.0 == image)) {
             outcome = outcome.and(unsafe { fx.drop_retiring(&data.device) });
@@ -402,8 +403,8 @@ pub fn on_depth_image_destroyed(data: &DeviceData, image: u64) -> DestroyOutcome
 
 /// A imagem que o swapchain apresenta agora (para a captura de tela); `None` se o swapchain não aceita o uso extra.
 pub fn frame_target(data: &DeviceData, swapchain: u64, index: usize) -> Option<crate::screenshot::Target> {
-    let fx_arc = data.swapchains.lock().unwrap().get(&swapchain).cloned()?;
-    let fx = fx_arc.lock().unwrap();
+    let fx_arc = data.swapchains.lock_recover().get(&swapchain).cloned()?;
+    let fx = fx_arc.lock_recover();
     if fx.unusable.is_some() {
         return None;
     }
@@ -412,20 +413,21 @@ pub fn frame_target(data: &DeviceData, swapchain: u64, index: usize) -> Option<c
 
 /// O tamanho do maior swapchain do dispositivo (a "tela" a que a profundidade deve se parecer); 0x0 se não há.
 pub fn largest_extent(data: &DeviceData) -> (u32, u32) {
-    let swapchains: Vec<_> = data.swapchains.lock().unwrap().values().cloned().collect();
-    swapchains.iter().map(|fx| fx.lock().unwrap().extent).map(|e| (e.width, e.height)).max_by_key(|(w, h)| u64::from(*w) * u64::from(*h)).unwrap_or((0, 0))
+    let swapchains: Vec<_> = data.swapchains.lock_recover().values().cloned().collect();
+    swapchains.iter().map(|fx| fx.lock_recover().extent).map(|e| (e.width, e.height)).max_by_key(|(w, h)| u64::from(*w) * u64::from(*h)).unwrap_or((0, 0))
 }
 
 /// A imagem é de um swapchain deste dispositivo?
 pub fn is_swapchain_image(data: &DeviceData, image: u64) -> bool {
-    let swapchains: Vec<_> = data.swapchains.lock().unwrap().values().cloned().collect();
-    swapchains.iter().any(|fx| fx.lock().unwrap().images.iter().any(|i| i.as_raw() == image))
+    let swapchains: Vec<_> = data.swapchains.lock_recover().values().cloned().collect();
+    swapchains.iter().any(|fx| fx.lock_recover().images.iter().any(|i| i.as_raw() == image))
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
     use std::sync::{Arc, Barrier, Mutex};
+    use vk_layer::guard::MutexRecover as _;
 
     /// A ordem de locks nova (mapa -> swapchain -> snapshot; a troca da foto solta o `snapshot`
     /// antes de avisar os efeitos) não trava mesmo com o interleave forçado por barreira a cada
@@ -443,19 +445,19 @@ mod tests {
                     barrier.wait(); // as voltas não desencontram
                     if present {
                         // `process`: clona o Arc, trava o swapchain, depois lê o snapshot.
-                        let fx = map.lock().unwrap().get(&1).cloned().unwrap();
-                        let _fx = fx.lock().unwrap();
+                        let fx = map.lock_recover().get(&1).cloned().unwrap();
+                        let _fx = fx.lock_recover();
                         barrier.wait();
-                        let _ = snapshot.lock().unwrap().as_ref().copied();
+                        let _ = snapshot.lock_recover().as_ref().copied();
                     } else {
                         // `snapshot::ensure`: retira a foto, solta o lock, só depois avisa.
-                        let old = snapshot.lock().unwrap().take();
+                        let old = snapshot.lock_recover().take();
                         barrier.wait();
                         if old.is_some() {
-                            let fx = map.lock().unwrap().get(&1).cloned().unwrap();
-                            let _fx = fx.lock().unwrap();
+                            let fx = map.lock_recover().get(&1).cloned().unwrap();
+                            let _fx = fx.lock_recover();
                         }
-                        *snapshot.lock().unwrap() = Some(7);
+                        *snapshot.lock_recover() = Some(7);
                     }
                 }
                 let _ = done_tx.send(());

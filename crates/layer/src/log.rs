@@ -11,6 +11,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
+use vk_layer::guard::MutexRecover as _;
 
 /// Teto do arquivo de log antes de rotacionar para `.1`.
 const MAX_LOG_BYTES: u64 = 8 << 20;
@@ -71,9 +72,9 @@ fn sink() -> &'static Option<Mutex<Sink>> {
 }
 
 pub fn write(args: fmt::Arguments<'_>) {
-    if let Some(sink) = sink()
-        && let Ok(mut sink) = sink.lock()
-    {
+    if let Some(sink) = sink() {
+        // Sem cascata de poison: um pânico formatando uma linha não cala o log pelo resto da sessão.
+        let mut sink = sink.lock_recover();
         sink.write_line(&format!("[linux_reshade pid={} {}] {args}\n", std::process::id(), ipc::clock()));
     }
 }

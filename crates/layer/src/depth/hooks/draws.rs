@@ -155,7 +155,7 @@ pub(super) unsafe extern "system" fn cmd_bind_pipeline(cmd: vk::CommandBuffer, b
             return;
         };
         if data.depth.is_on() && bind_point == vk::PipelineBindPoint::GRAPHICS {
-            let compare = data.depth.pipelines.read().unwrap().get(&pipeline.as_raw()).copied().unwrap_or(Compare::Unknown);
+            let compare = data.depth.pipelines.read_recover().get(&pipeline.as_raw()).copied().unwrap_or(Compare::Unknown);
             if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw()) {
                 state.compare = compare;
             }

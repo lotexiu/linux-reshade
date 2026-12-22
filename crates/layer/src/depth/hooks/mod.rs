@@ -10,6 +10,8 @@ use ash::vk::{self, Handle};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use vk_layer::dispatch::dispatch_key;
+// Os traits de lock sem poison, para os arquivos dos ganchos (que fazem `use super::*`).
+pub(super) use vk_layer::guard::{MutexRecover, RwLockRecover};
 
 /// Uma referência ao dado do dispositivo sem contar referências (cada gancho de desenho pagava duas operações atômicas e uma
 /// busca num mapa). Vale enquanto o dispositivo existe, o que o Vulkan já exige de quem usa o command buffer.

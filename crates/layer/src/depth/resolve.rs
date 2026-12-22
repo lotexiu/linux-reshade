@@ -6,6 +6,7 @@
 use super::Snapshot;
 use crate::state::DeviceData;
 use ash::vk;
+use vk_layer::guard::MutexRecover as _;
 
 const VERT: &[u8] = include_bytes!("shaders/resolve.vert.spv");
 const FRAG: &[u8] = include_bytes!("shaders/resolve.frag.spv");
@@ -119,7 +120,7 @@ impl Resolver {
 /// # Safety
 /// `data.device` válido.
 pub(super) unsafe fn forget_image(data: &DeviceData, image: u64) {
-    if let Some(r) = data.depth.resolver.lock().unwrap().as_mut()
+    if let Some(r) = data.depth.resolver.lock_recover().as_mut()
         && let Some(v) = r.views.remove(&image)
     {
         unsafe { data.device.destroy_image_view(v, None) };
@@ -134,7 +135,7 @@ pub(super) unsafe fn ensure_target(data: &DeviceData, snapshot: &mut Snapshot) -
     if snapshot.resolve.is_some() {
         return true;
     }
-    let mut guard = data.depth.resolver.lock().unwrap();
+    let mut guard = data.depth.resolver.lock_recover();
     if guard.is_none() {
         *guard = unsafe { Resolver::new(data) };
     }
@@ -166,7 +167,7 @@ pub(super) unsafe fn destroy_target(device: &ash::Device, target: ResolveTarget)
 }
 
 pub(super) unsafe fn destroy_resolver(data: &DeviceData) {
-    if let Some(mut r) = data.depth.resolver.lock().unwrap().take() {
+    if let Some(mut r) = data.depth.resolver.lock_recover().take() {
         unsafe { r.destroy(&data.device) };
     }
 }
@@ -176,10 +177,10 @@ pub(super) unsafe fn destroy_resolver(data: &DeviceData) {
 /// # Safety
 /// `cmd` em gravação, fora de um passe de renderização; `src_layout` é o layout real da imagem neste ponto.
 pub(super) unsafe fn record(data: &DeviceData, cmd: vk::CommandBuffer, src: vk::Image, src_layout: vk::ImageLayout, src_format: vk::Format, width: u32, height: u32) -> bool {
-    let slot = data.depth.snapshot.lock().unwrap();
+    let slot = data.depth.snapshot.lock_recover();
     let Some(snapshot) = slot.as_ref() else { return false };
     let Some(target) = snapshot.resolve.as_ref() else { return false };
-    let mut guard = data.depth.resolver.lock().unwrap();
+    let mut guard = data.depth.resolver.lock_recover();
     let Some(resolver) = guard.as_mut() else { return false };
     let device = &data.device;
     unsafe {

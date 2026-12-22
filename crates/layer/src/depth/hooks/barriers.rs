@@ -15,7 +15,7 @@ pub(super) fn screen_event(data: &DeviceData, cmd: vk::CommandBuffer, image: vk:
 
 pub(super) fn note_layout(data: &DeviceData, cmd: vk::CommandBuffer, image: vk::Image, new_layout: vk::ImageLayout) {
     screen_event(data, cmd, image, crate::depth::screen::Kind::Barrier(new_layout.as_raw()));
-    if new_layout == vk::ImageLayout::UNDEFINED || !data.depth.images.lock().unwrap().contains_key(&image.as_raw()) {
+    if new_layout == vk::ImageLayout::UNDEFINED || !data.depth.images.lock_recover().contains_key(&image.as_raw()) {
         return;
     }
     if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw()) {

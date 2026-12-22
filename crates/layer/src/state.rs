@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, LazyLock, Mutex};
 use vk_layer::dispatch::Registry;
+use vk_layer::guard::MutexRecover as _;
 
 pub struct InstanceData {
     pub instance: ash::Instance,
@@ -81,7 +82,7 @@ static NEXT_FUNCTIONS: Mutex<Option<HashMap<&'static str, Remembered>>> = Mutex:
 pub fn remember_next_function(name: &'static str, function: vk::PFN_vkVoidFunction) {
     let Some(function) = function else { return };
     let function = function as usize;
-    let mut all = NEXT_FUNCTIONS.lock().unwrap();
+    let mut all = NEXT_FUNCTIONS.lock_recover();
     let all = all.get_or_insert_with(HashMap::new);
     match all.get(name) {
         None => {
@@ -97,7 +98,7 @@ pub fn remember_next_function(name: &'static str, function: vk::PFN_vkVoidFuncti
 /// A função `name` do próximo elo, se conhecida sem ambiguidade. Quem chama transmuta para o
 /// tipo do comando e repassa os argumentos como vieram.
 pub fn next_function(name: &str) -> Option<usize> {
-    match NEXT_FUNCTIONS.lock().unwrap().as_ref()?.get(name) {
+    match NEXT_FUNCTIONS.lock_recover().as_ref()?.get(name) {
         Some(Remembered::One(function)) => Some(*function),
         _ => None,
     }

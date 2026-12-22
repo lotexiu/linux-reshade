@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use vk_layer::guard::MutexRecover as _;
 
 /// Valor de `LAST_GENERATION` antes de a seleção ter sido lida.
 const NEVER: u64 = u64::MAX;
@@ -131,7 +132,7 @@ pub fn epoch() -> u64 {
             Choice::Template(template) => template,
         }
     };
-    let mut state = STATE.lock().unwrap();
+    let mut state = STATE.lock_recover();
     if state.plan != plan {
         match &plan {
             Some(p) => log!("plano do jogo: {} etapa(s)", p.steps.len()),
@@ -184,7 +185,7 @@ fn load(state: &mut State, dir: PathBuf) -> Loaded {
 
 /// A cadeia vigente para um swapchain de `width` x `height`.
 pub fn resolve(width: u32, height: u32) -> Resolved {
-    let mut state = STATE.lock().unwrap();
+    let mut state = STATE.lock_recover();
     if let Some(plan) = state.plan.clone() {
         return resolve_plan(&mut state, &plan, width, height);
     }

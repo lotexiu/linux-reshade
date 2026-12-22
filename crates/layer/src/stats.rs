@@ -6,6 +6,7 @@ use ipc::PerfStats;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+use vk_layer::guard::MutexRecover as _;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static LAST_CHECK_MS: AtomicU64 = AtomicU64::new(0);
@@ -43,7 +44,7 @@ pub fn enabled() -> bool {
             if !on {
                 crate::status::set_perf(None);
             }
-            *WINDOW.lock().unwrap() = None;
+            *WINDOW.lock_recover() = None;
             for counter in [&FRAMES, &LAYER_NS, &EFFECTS_NS, &DEPTH_NS, &HOOKS_NS, &HOOK_CALLS] {
                 counter.store(0, Ordering::Relaxed);
             }
@@ -64,7 +65,7 @@ pub fn hook_should_sample() -> bool {
 
 /// O tempo da GPU de cada etapa da cadeia (nome, microssegundos), já suavizado por quem mede.
 pub fn set_gpu(steps: Vec<(String, f32)>) {
-    if let Some(window) = WINDOW.lock().unwrap().as_mut() {
+    if let Some(window) = WINDOW.lock_recover().as_mut() {
         window.gpu = steps;
     }
 }
@@ -76,7 +77,7 @@ pub fn frame_done(layer: Duration, effects: Duration, depth: Duration) {
     EFFECTS_NS.fetch_add(effects.as_nanos() as u64, Ordering::Relaxed);
     DEPTH_NS.fetch_add(depth.as_nanos() as u64, Ordering::Relaxed);
     let perf = {
-        let mut guard = WINDOW.lock().unwrap();
+        let mut guard = WINDOW.lock_recover();
         let window = guard.get_or_insert_with(|| Window { started: Instant::now(), gpu: Vec::new() });
         let elapsed = window.started.elapsed();
         if elapsed < Duration::from_secs(1) {
