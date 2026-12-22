@@ -25,10 +25,11 @@ Ordem combinada em 08/11/2026:
 - Presets prontos por faixa (Leve, Médio, Pesado); importar/exportar presets do ReShade.
 
 ## Preservar FPS (ideias, da que mais ajuda à que menos)
-1. ~~Mostrar o custo de GPU de cada efeito no painel.~~ **feito** (aba Desempenho; pôr o custo na linha do efeito segue como ideia).
+1. ~~Mostrar o custo de GPU de cada efeito no painel.~~ **feito** (aba Desempenho e, na fase 6, na linha do efeito com a medição ligada; a cópia de profundidade do present entrou na medição e `lrctl stats export` exporta a série).
 2. Guarda de FPS: se o tempo de quadro passar de um limite, reduzir a qualidade (macro) ou desligar o efeito mais caro, e voltar quando sobrar folga.
 3. Pular trabalho que não aparece (menus sem cena 3D; só copiar profundidade se algum efeito a usa).
 4. Texturas temporárias de efeitos diferentes dividindo a mesma memória.
+5. Ping-pong A/B no lugar da cópia do frame por etapa (9/27 cópias por quadro numa cadeia de 9 etapas virariam 1–2): desenho e gate em `docs/arquitetura/eficiencia.md`; só implementar se o baseline na GPU real passar do critério definido lá.
 
 ## Adiados
 - Ubuntu (visto em um teste: atalhos não funcionaram e as mudanças de efeito só valiam na abertura do jogo): depois do Fedora 45; ver `docs/usuario/instalacao.md`.
