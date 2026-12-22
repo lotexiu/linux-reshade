@@ -1,7 +1,12 @@
 //! Aplicativo de teste da layer: renderização dinâmica com limpezas de profundidade DENTRO do passe (`vkCmdClearAttachments`),
 //! como o DXVK faz, num swapchain "headless". Serve para rodar com a validation layer e a layer ligada
 //! (`scripts/dev.sh smoke-dynamic`): confere que partir o passe numa limpeza (fechar, copiar a profundidade, reabrir)
-//! não gera erros de validação.
+//! não gera erros de validação nem corrompe os anexos.
+//!
+//! Variantes (variáveis de ambiente): `DYN_QUERY` (consulta aberta: não partir), `DYN_DONTCARE` (profundidade
+//! `DONT_CARE`), `DYN_MSAA=N`, `DYN_COLOR_DONTCARE` (cor `DONT_CARE` + readback do pixel que só a primeira metade
+//! desenha), `DYN_ATTACH_PNEXT` (estrutura encadeada no anexo de cor: não partir), `DYN_STENCIL_DONTCARE` (anexo de
+//! estêncil separado `DONT_CARE`) e `DYN_COLOR_TRANSIENT` (cor transitória `DONT_CARE`: não dá para preservar, não partir).
 
 use ash::{ext, khr, vk};
 use std::ffi::CStr;
@@ -19,6 +24,20 @@ fn samples() -> vk::SampleCountFlags {
         Some("8") => vk::SampleCountFlags::TYPE_8,
         _ => vk::SampleCountFlags::TYPE_1,
     }
+}
+
+fn flag(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|v| v != "0")
+}
+
+/// `VkRenderingAttachmentFlagsInfoKHR` (de `VK_KHR_dynamic_rendering_local_read`), que o `ash` desta versão ainda não
+/// expõe: uma estrutura encadeada de verdade no `pNext` de um anexo, para a layer recusar partir o passe em vez de a
+/// descartar em silêncio ao reabri-lo.
+#[repr(C)]
+struct RenderingAttachmentFlagsInfo {
+    s_type: vk::StructureType,
+    p_next: *const std::ffi::c_void,
+    flags: u32,
 }
 
 fn spv(bytes: &[u8]) -> Vec<u32> {
@@ -57,10 +76,18 @@ unsafe fn run() {
         let priorities = [1.0];
         let queues = [vk::DeviceQueueCreateInfo::default().queue_family_index(family).queue_priorities(&priorities)];
         let mut v13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true);
-        let device_extensions = [khr::swapchain::NAME.as_ptr()];
-        let device = instance
-            .create_device(physical, &vk::DeviceCreateInfo::default().queue_create_infos(&queues).enabled_extension_names(&device_extensions).push_next(&mut v13), None)
-            .expect("dispositivo lógico");
+        // `DYN_ATTACH_PNEXT`: a extensão que define a estrutura encadeada do anexo de cor.
+        let attach_pnext = flag("DYN_ATTACH_PNEXT");
+        let mut local_read = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default().dynamic_rendering_local_read(true);
+        let mut device_extensions = vec![khr::swapchain::NAME.as_ptr()];
+        if attach_pnext {
+            device_extensions.push(c"VK_KHR_dynamic_rendering_local_read".as_ptr());
+        }
+        let mut device_info = vk::DeviceCreateInfo::default().queue_create_infos(&queues).enabled_extension_names(&device_extensions).push_next(&mut v13);
+        if attach_pnext {
+            device_info = device_info.push_next(&mut local_read);
+        }
+        let device = instance.create_device(physical, &device_info, None).expect("dispositivo lógico");
         let queue = device.get_device_queue(family, 0);
         let memory = instance.get_physical_device_memory_properties(physical);
         let swapchain_fn = khr::swapchain::Device::new(&instance, &device);
@@ -76,7 +103,7 @@ unsafe fn run() {
                     .image_color_space(vk::ColorSpaceKHR::SRGB_NONLINEAR)
                     .image_extent(SIZE)
                     .image_array_layers(1)
-                    .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST)
+                    .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST | if flag("DYN_COLOR_DONTCARE") { vk::ImageUsageFlags::TRANSFER_SRC } else { vk::ImageUsageFlags::empty() })
                     .pre_transform(vk::SurfaceTransformFlagsKHR::IDENTITY)
                     .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
                     .present_mode(vk::PresentModeKHR::FIFO)
@@ -148,6 +175,58 @@ unsafe fn run() {
             (vk::Image::null(), vk::DeviceMemory::null(), vk::ImageView::null())
         };
 
+        // Cor transitória (`DYN_COLOR_TRANSIENT`): anexo fora do swapchain, com memória que pode nem existir fora do
+        // passe (tile). O conteúdo não sobrevive ao fim do passe: partir o passe leria lixo, então a layer tem de recusar.
+        let color_transient = flag("DYN_COLOR_TRANSIENT");
+        assert!(!color_transient || !msaa, "DYN_COLOR_TRANSIENT não combina com DYN_MSAA");
+        let (transient_image, transient_memory, transient_view) = if color_transient {
+            let image = device
+                .create_image(
+                    &vk::ImageCreateInfo::default()
+                        .image_type(vk::ImageType::TYPE_2D)
+                        .format(COLOR)
+                        .extent(vk::Extent3D { width: SIZE.width, height: SIZE.height, depth: 1 })
+                        .mip_levels(1)
+                        .array_layers(1)
+                        .samples(vk::SampleCountFlags::TYPE_1)
+                        .tiling(vk::ImageTiling::OPTIMAL)
+                        .usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSIENT_ATTACHMENT)
+                        .initial_layout(vk::ImageLayout::UNDEFINED),
+                    None,
+                )
+                .unwrap();
+            let req = device.get_image_memory_requirements(image);
+            let type_index = (0..memory.memory_type_count)
+                .find(|&i| req.memory_type_bits & (1 << i) != 0 && memory.memory_types[i as usize].property_flags.contains(vk::MemoryPropertyFlags::LAZILY_ALLOCATED))
+                .or_else(|| (0..memory.memory_type_count).find(|&i| req.memory_type_bits & (1 << i) != 0 && memory.memory_types[i as usize].property_flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)))
+                .unwrap_or(0);
+            let mem = device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(type_index), None).unwrap();
+            device.bind_image_memory(image, mem, 0).unwrap();
+            let view = device
+                .create_image_view(&vk::ImageViewCreateInfo::default().image(image).view_type(vk::ImageViewType::TYPE_2D).format(COLOR).subresource_range(vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::COLOR, level_count: 1, layer_count: 1, ..Default::default() }), None)
+                .unwrap();
+            (image, mem, view)
+        } else {
+            (vk::Image::null(), vk::DeviceMemory::null(), vk::ImageView::null())
+        };
+
+        // Readback da cor (`DYN_COLOR_DONTCARE`): copia a imagem do swapchain para um buffer visível à CPU depois do
+        // passe, para conferir o pixel que só os desenhos da primeira metade tocaram.
+        let color_dontcare = flag("DYN_COLOR_DONTCARE");
+        let readback_size = u64::from(SIZE.width) * u64::from(SIZE.height) * 4;
+        let (readback_buffer, readback_memory) = if color_dontcare {
+            let buffer = device.create_buffer(&vk::BufferCreateInfo::default().size(readback_size).usage(vk::BufferUsageFlags::TRANSFER_DST).sharing_mode(vk::SharingMode::EXCLUSIVE), None).unwrap();
+            let req = device.get_buffer_memory_requirements(buffer);
+            let type_index = (0..memory.memory_type_count)
+                .find(|&i| req.memory_type_bits & (1 << i) != 0 && memory.memory_types[i as usize].property_flags.contains(vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT))
+                .expect("memória visível à CPU");
+            let mem = device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(type_index), None).unwrap();
+            device.bind_buffer_memory(buffer, mem, 0).unwrap();
+            (buffer, mem)
+        } else {
+            (vk::Buffer::null(), vk::DeviceMemory::null())
+        };
+
         // Pipeline.
         let vert = device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&spv(include_bytes!("data/tri.vert.spv"))), None).unwrap();
         let frag = device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&spv(include_bytes!("data/tri.frag.spv"))), None).unwrap();
@@ -159,7 +238,11 @@ unsafe fn run() {
         ];
         let blend_attachments = [vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::RGBA)];
         let color_formats = [COLOR];
+        let stencil_dontcare = flag("DYN_STENCIL_DONTCARE");
         let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats).depth_attachment_format(DEPTH);
+        if stencil_dontcare {
+            rendering = rendering.stencil_attachment_format(DEPTH);
+        }
         let dynamic = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
         let pipeline = device
             .create_graphics_pipelines(
@@ -219,20 +302,30 @@ unsafe fn run() {
                 vk::DependencyFlags::empty(),
                 &[],
                 &[],
-                &[barrier(color, vk::ImageAspectFlags::COLOR, vk::ImageLayout::UNDEFINED, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL), barrier(depth_image, vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL, depth_old, vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)],
+                &[barrier(color, vk::ImageAspectFlags::COLOR, vk::ImageLayout::UNDEFINED, if color_transient { vk::ImageLayout::TRANSFER_DST_OPTIMAL } else { vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL }), barrier(depth_image, vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL, depth_old, vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)],
             );
             if msaa {
                 let old = if frame == 0 { vk::ImageLayout::UNDEFINED } else { vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL };
                 device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(msaa_image, vk::ImageAspectFlags::COLOR, old, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)]);
             }
+            if color_transient {
+                // A imagem do swapchain só é apresentada (limpa fora do passe); quem recebe os desenhos é a transitória.
+                device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(transient_image, vk::ImageAspectFlags::COLOR, vk::ImageLayout::UNDEFINED, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)]);
+                device.cmd_clear_color_image(cb, color, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 1.0] }, &[vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::COLOR, level_count: 1, layer_count: 1, ..Default::default() }]);
+            }
+            let color_store = if msaa || color_dontcare || color_transient { vk::AttachmentStoreOp::DONT_CARE } else { vk::AttachmentStoreOp::STORE };
             let mut color_info = vk::RenderingAttachmentInfo::default()
-                .image_view(if msaa { msaa_view } else { color_views[index as usize] })
+                .image_view(if msaa { msaa_view } else if color_transient { transient_view } else { color_views[index as usize] })
                 .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                 .load_op(vk::AttachmentLoadOp::CLEAR)
-                .store_op(if msaa { vk::AttachmentStoreOp::DONT_CARE } else { vk::AttachmentStoreOp::STORE })
+                .store_op(color_store)
                 .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 1.0] } });
             if msaa {
                 color_info = color_info.resolve_mode(vk::ResolveModeFlags::AVERAGE).resolve_image_view(color_views[index as usize]).resolve_image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+            }
+            let attachment_flags = RenderingAttachmentFlagsInfo { s_type: vk::StructureType::from_raw(1_000_232_003), p_next: std::ptr::null(), flags: 0 };
+            if attach_pnext {
+                color_info.p_next = &attachment_flags as *const RenderingAttachmentFlagsInfo as *const std::ffi::c_void;
             }
             let color_attachment = [color_info];
             let depth_attachment = vk::RenderingAttachmentInfo::default()
@@ -244,7 +337,17 @@ unsafe fn run() {
             if let Some(query_pool) = query_pool {
                 device.cmd_reset_query_pool(cb, query_pool, 0, 1);
             }
-            device.cmd_begin_rendering(cb, &vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&color_attachment).depth_attachment(&depth_attachment));
+            let stencil_attachment = vk::RenderingAttachmentInfo::default()
+                .image_view(depth_view)
+                .image_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } });
+            let mut rendering_info = vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&color_attachment).depth_attachment(&depth_attachment);
+            if stencil_dontcare {
+                rendering_info = rendering_info.stencil_attachment(&stencil_attachment);
+            }
+            device.cmd_begin_rendering(cb, &rendering_info);
             device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
             device.cmd_set_viewport(cb, 0, &[viewport]);
             device.cmd_set_scissor(cb, 0, &[area]);
@@ -258,6 +361,11 @@ unsafe fn run() {
                 device.cmd_draw(cb, 3, 1, 0, 0);
             }
             device.cmd_clear_attachments(cb, &clear_depth, &rect);
+            if color_dontcare {
+                // Depois da limpeza escolhida, só um canto é desenhado: o resto da cor final é o que a primeira metade
+                // deixou (e que um `storeOp` DONT_CARE sem preservação apagaria ao partir o passe).
+                device.cmd_set_scissor(cb, 0, &[vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: 16, height: 16 } }]);
+            }
             for _ in 0..3 {
                 device.cmd_draw(cb, 3, 1, 0, 0);
             }
@@ -267,7 +375,21 @@ unsafe fn run() {
                 device.cmd_end_query(cb, query_pool, 0);
             }
             device.cmd_end_rendering(cb);
-            device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(color, vk::ImageAspectFlags::COLOR, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR)]);
+            if color_dontcare {
+                device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(color, vk::ImageAspectFlags::COLOR, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL)]);
+                device.cmd_copy_image_to_buffer(
+                    cb,
+                    color,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    readback_buffer,
+                    &[vk::BufferImageCopy::default()
+                        .image_subresource(vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::COLOR, mip_level: 0, base_array_layer: 0, layer_count: 1 })
+                        .image_extent(vk::Extent3D { width: SIZE.width, height: SIZE.height, depth: 1 })],
+                );
+                device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(color, vk::ImageAspectFlags::COLOR, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR)]);
+            } else {
+                device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(color, vk::ImageAspectFlags::COLOR, if color_transient { vk::ImageLayout::TRANSFER_DST_OPTIMAL } else { vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL }, vk::ImageLayout::PRESENT_SRC_KHR)]);
+            }
             device.end_command_buffer(cb).unwrap();
 
             let waits = [acquire];
@@ -280,6 +402,21 @@ unsafe fn run() {
             let _ = swapchain_fn.queue_present(queue, &vk::PresentInfoKHR::default().wait_semaphores(&signals).swapchains(&swapchains).image_indices(&indices));
             device.wait_for_fences(&[fence], true, u64::MAX).unwrap();
             device.reset_fences(&[fence]).unwrap();
+            if color_dontcare && frame == FRAMES - 1 {
+                let ptr = device.map_memory(readback_memory, 0, readback_size, vk::MemoryMapFlags::empty()).unwrap() as *const u8;
+                let pixel = |x: usize, y: usize| {
+                    let offset = (y * SIZE.width as usize + x) * 4;
+                    [*ptr.add(offset), *ptr.add(offset + 1), *ptr.add(offset + 2), *ptr.add(offset + 3)]
+                };
+                // O triângulo pinta (0.2, 0.6, 0.9): em BGRA, [230, 153, 51, 255]. O canto (200, 200) só foi desenhado
+                // antes da limpeza; o (8, 8) foi desenhado nas duas metades.
+                let (corner, center) = (pixel(200, 200), pixel(8, 8));
+                println!("dynamic_clear: cor final canto BGRA={corner:?} centro BGRA={center:?}");
+                for (name, px) in [("canto", corner), ("centro", center)] {
+                    assert!(px[0].abs_diff(230) <= 2 && px[1].abs_diff(153) <= 2 && px[2].abs_diff(51) <= 2 && px[3] == 255, "cor final do {name} errada: {px:?}");
+                }
+                device.unmap_memory(readback_memory);
+            }
         }
         device.device_wait_idle().unwrap();
         if let Some(query_pool) = query_pool {
@@ -301,6 +438,15 @@ unsafe fn run() {
             device.destroy_image_view(msaa_view, None);
             device.destroy_image(msaa_image, None);
             device.free_memory(msaa_memory, None);
+        }
+        if color_transient {
+            device.destroy_image_view(transient_view, None);
+            device.destroy_image(transient_image, None);
+            device.free_memory(transient_memory, None);
+        }
+        if color_dontcare {
+            device.destroy_buffer(readback_buffer, None);
+            device.free_memory(readback_memory, None);
         }
         device.destroy_image_view(depth_view, None);
         device.destroy_image(depth_image, None);

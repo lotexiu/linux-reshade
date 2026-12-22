@@ -698,6 +698,30 @@ cmd_smoke_dynamic() {
   check "MSAA: o app terminou os quadros" 'grep -q "dynamic_clear: 150 quadros" <<<"$out2"'
   check "MSAA: a profundidade resolvida foi gravada" 'grep -q "foto da profundidade gravada" "$tmp2/log.txt"'
   check "MSAA: a validation layer não reclamou de nada" '! grep -q "VUID" <<<"$out2"'
+  # Cor com `storeOp` DONT_CARE: partir o passe reabre com `LOAD`, então a layer força `STORE` nos anexos de cor do
+  # passe observado; o app confere (readback) o pixel que só a primeira metade desenhou.
+  local tc outc; tc="$(mktemp -d)"
+  outc="$(DYN_COLOR_DONTCARE=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tc" LINUX_RESHADE_LOG="$tc/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "cor DONT_CARE: o passe foi partido, a cor final confere e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$tc/log.txt" && grep -q "cor final canto BGRA=\[230, 153, 51, 255\]" <<<"$outc" && ! grep -q "VUID" <<<"$outc"'
+  # Anexo de cor com estrutura encadeada (`VkRenderingAttachmentFlagsInfoKHR`): a layer não sabe reconstruí-la, então
+  # não parte o passe e a regra cai na limpeza do começo do quadro. A validation layer desta máquina (header 275) ainda
+  # não conhece a estrutura e reclama do próprio app; o que se confere é que ela não reclama de mais nada.
+  local tp outp; tp="$(mktemp -d)"
+  outp="$(DYN_ATTACH_PNEXT=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tp" LINUX_RESHADE_LOG="$tp/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "pNext de anexo: o passe não foi partido e a foto caiu na limpeza 1" 'grep -q "passe não partido: um anexo tem estrutura encadeada" "$tp/log.txt" && grep -q "foto da profundidade gravada antes da limpeza 1" "$tp/log.txt" && ! grep -q "antes da limpeza 2" "$tp/log.txt"'
+  check "pNext de anexo: a validation layer só reclamou da estrutura que ela não conhece" '! grep "VUID" <<<"$outp" | grep -qvE "VUID-VkRenderingAttachmentInfo-pNext-pNext|VUID-VkDeviceCreateInfo-pNext-pNext"'
+  # Cor transitória: o conteúdo não sobrevive ao fim do passe e forçar `STORE` não preserva; não partir.
+  local tt outt; tt="$(mktemp -d)"
+  outt="$(DYN_COLOR_TRANSIENT=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tt" LINUX_RESHADE_LOG="$tt/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "cor transitória: o passe não foi partido, a foto caiu na limpeza 1 e a validation layer não reclamou" 'grep -q "passe não partido: um anexo é transitório" "$tt/log.txt" && grep -q "foto da profundidade gravada antes da limpeza 1" "$tt/log.txt" && ! grep -q "VUID" <<<"$outt"'
+  # Estêncil em anexo separado com `storeOp` DONT_CARE: vira `STORE` junto com a profundidade e o passe parte.
+  local ts outs; ts="$(mktemp -d)"
+  outs="$(DYN_STENCIL_DONTCARE=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$ts" LINUX_RESHADE_LOG="$ts/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "estêncil DONT_CARE: o passe foi partido e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$ts/log.txt" && ! grep -q "VUID" <<<"$outs"'
+  # Sem foto (`LINUX_RESHADE_DEPTH_NO_SNAPSHOT`): nenhuma cópia aconteceria, então nenhum passe é partido.
+  local tn outn; tn="$(mktemp -d)"
+  outn="$(LINUX_RESHADE_DEPTH_NO_SNAPSHOT=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tn" LINUX_RESHADE_LOG="$tn/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "sem foto: nenhum passe partido e a validation layer não reclamou" '! grep -q "foto da profundidade gravada antes da limpeza" "$tn/log.txt" && grep -q "passes partidos/pulados: 0/0" "$tn/log.txt" && ! grep -q "VUID" <<<"$outn"'
   [ "$ok" = 1 ] && say "smoke (renderização dinâmica): passou" || { warn "smoke (renderização dinâmica): falhou ($tmp)"; echo "$out" | head -10; exit 1; }
 }
 
