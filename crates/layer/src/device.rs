@@ -211,10 +211,32 @@ pub unsafe extern "system" fn destroy_device(device: vk::Device, p_allocator: *c
                 std::mem::forget(data);
                 return;
             }
-            let _ = data.device.device_wait_idle();
+            // Sem o dispositivo ocioso confirmado, nada é destruído: com device perdido as
+            // destruições são inúteis no mínimo, e com trabalho pendente seriam uso em execução.
+            // O dispositivo vaza inteiro (contado), junto com o que ele ainda segura.
+            let idle = data.device.device_wait_idle();
             let drained: Vec<_> = data.swapchains.lock().unwrap().drain().collect();
+            if let Err(e) = idle {
+                crate::effect::note_leak(&format!("dispositivo {:#x}: device_wait_idle falhou (erro {})", device.as_raw(), e.as_raw()));
+                for (handle, _) in drained {
+                    crate::status::remove(handle);
+                }
+                crate::effect::leak_retired_chains(device.as_raw());
+                std::mem::forget(data);
+                return;
+            }
             for (_, fx) in drained {
                 fx.lock().unwrap().destroy(&data.device);
+            }
+            // O destroy de um swapchain pode ter entregue criação lenta à limpeza; e cadeias
+            // aposentadas por fence agora sinalizam (dispositivo ocioso): destrói todas.
+            let clean = crate::effect::wait_cleanups(device.as_raw(), std::time::Duration::from_secs(10));
+            let remaining = crate::effect::reap_retired_chains(&data.device, true);
+            if !clean || remaining > 0 {
+                crate::effect::note_leak(&format!("dispositivo {:#x} com limpeza pendente ou {remaining} cadeia(s) aposentada(s)", device.as_raw()));
+                crate::effect::leak_retired_chains(device.as_raw());
+                std::mem::forget(data);
+                return;
             }
             crate::effect::reap_semaphores(&data.device, true);
             crate::depth::destroy(&data);

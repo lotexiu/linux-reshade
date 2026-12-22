@@ -55,23 +55,25 @@ pub fn wait_cleanups(device: u64, timeout: std::time::Duration) -> bool {
 ///
 /// # Safety
 /// `device` válido e nenhum trabalho da GPU usando o resultado.
-pub(super) unsafe fn destroy_output(out: SendOut, device: &ash::Device, owner: u64) {
+pub(super) unsafe fn destroy_output(out: SendOut, device: &ash::Device, owner: u64) -> DestroyOutcome {
     unsafe {
         match out {
             SendOut(Ok(Output::Full(built))) => {
                 let mut dead = Fx::Ready(built);
-                SwapchainFx::destroy_fx(&mut dead, device, owner);
+                SwapchainFx::destroy_fx(&mut dead, device, owner)
             }
             SendOut(Ok(Output::Partial(mut partial))) => {
                 for effect in partial.effects.iter_mut().flatten() {
                     effect.destroy(device);
                 }
                 partial.shared.destroy(device);
+                DestroyOutcome::Done
             }
             SendOut(Err(mut failure)) => {
                 if let Some(shared) = failure.shared.as_mut() {
                     shared.destroy(device);
                 }
+                DestroyOutcome::Done
             }
         }
     }
@@ -122,10 +124,94 @@ pub(super) fn discard_parts(thread: Option<std::thread::JoinHandle<()>>, result:
 /// `device` válido durante toda a espera (quem destrói o dispositivo espera as limpezas, ou vaza ele).
 unsafe fn finish_discard(thread: std::thread::JoinHandle<()>, result: std::sync::mpsc::Receiver<SendOut>, device: &ash::Device, owner: u64) {
     match result.recv() {
-        Ok(out) => unsafe { destroy_output(out, device, owner) },
+        Ok(out) => { unsafe { destroy_output(out, device, owner) }; }
         Err(_) => log!("a thread de criação da cadeia morreu sem entregar resultado"),
     }
     let _ = thread.join();
+}
+
+/// Uma cadeia cuja fence não sinalizou a tempo: fica viva, sem ser destruída, até as fences
+/// sinalizarem (conferido a cada present) ou o dispositivo morrer. Destruir no timeout era
+/// destruir imagens/views/pools que a GPU ainda podia estar executando.
+struct RetiredChain {
+    device: u64,
+    /// Handle do swapchain dono (0 se nenhum): destruir esse swapchain com a cadeia aposentada
+    /// vazaria as imagens debaixo das views dela, então ele vaza junto.
+    owner: u64,
+    built: Built,
+}
+
+// SAFETY: como `SwapchainFx`, só handles do Vulkan; o acesso é sob o mutex do registro e a
+// destruição acontece numa thread de present/destroy do mesmo dispositivo.
+unsafe impl Send for RetiredChain {}
+
+static RETIRED_CHAINS: Mutex<Vec<RetiredChain>> = Mutex::new(Vec::new());
+
+/// A espera de fence autoriza destruir? Só com sinalização confirmada: timeout e device perdido
+/// significam "a GPU ainda pode usar", e o destino é aposentar, não destruir.
+pub(super) fn may_destroy(wait: Result<(), vk::Result>) -> bool {
+    wait.is_ok()
+}
+
+/// Aposenta a cadeia em vez de destruí-la (ver [`RetiredChain`]).
+pub(super) fn retire_built(device: &ash::Device, owner: u64, built: Built, why: &str) {
+    let mut retired = RETIRED_CHAINS.lock().unwrap();
+    retired.push(RetiredChain { device: device.handle().as_raw(), owner, built });
+    log!("cadeia aposentada sem destruir ({why}): {} aguardando as fences sinalizarem", retired.len());
+}
+
+fn fences_signaled(device: &ash::Device, built: &Built) -> bool {
+    built.fences.is_empty() || may_destroy(unsafe { device.wait_for_fences(&built.fences, true, 0) })
+}
+
+/// Destrói as cadeias aposentadas deste dispositivo cujas fences já sinalizaram (todas, com
+/// `all` — só com o dispositivo ocioso confirmado) e devolve quantas restam dele.
+///
+/// # Safety
+/// `device` válido; com `all`, a GPU não pode estar executando trabalho dele.
+pub unsafe fn reap_retired_chains(device: &ash::Device, all: bool) -> usize {
+    let key = device.handle().as_raw();
+    let (to_destroy, remaining) = {
+        let mut retired = RETIRED_CHAINS.lock().unwrap();
+        let (mut mine, mut keep) = (Vec::new(), Vec::new());
+        for chain in retired.drain(..) {
+            if chain.device == key && (all || fences_signaled(device, &chain.built)) {
+                mine.push(chain.built);
+            } else {
+                keep.push(chain);
+            }
+        }
+        let remaining = keep.iter().filter(|chain| chain.device == key).count();
+        *retired = keep;
+        (mine, remaining)
+    };
+    for built in to_destroy {
+        unsafe { SwapchainFx::destroy_built_now(built, device) };
+    }
+    remaining
+}
+
+/// Quantas cadeias aposentadas deste dispositivo ainda referenciam o swapchain `owner` ou a
+/// imagem de profundidade `depth_image` (o que for `Some`): destruir esse objeto agora deixaria
+/// views da cadeia apontando para imagem destruída.
+pub fn retired_chains_touching(device: u64, owner: Option<u64>, depth_image: Option<u64>) -> usize {
+    RETIRED_CHAINS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|chain| chain.device == device && (owner.is_some_and(|o| o != 0 && chain.owner == o) || depth_image.is_some_and(|image| chain.built.depth_key.is_some_and(|key| key.0 == image))))
+        .count()
+}
+
+/// Vaza de propósito as cadeias aposentadas deste dispositivo (ele vai vazar junto, ou já se
+/// perdeu): devolve quantas eram.
+pub fn leak_retired_chains(device: u64) -> usize {
+    let mut retired = RETIRED_CHAINS.lock().unwrap();
+    let (mine, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut *retired).into_iter().partition(|chain| chain.device == device);
+    *retired = keep;
+    let count = mine.len();
+    std::mem::forget(mine);
+    count
 }
 
 pub(crate) fn retire_semaphores(device: &ash::Device, semaphores: impl Iterator<Item = vk::Semaphore>) {
@@ -164,5 +250,57 @@ mod tests {
         assert!(!wait_cleanups(mine, std::time::Duration::from_millis(20)), "com limpeza pendente, desiste e avisa");
         cleanup_finished(mine);
         assert!(wait_cleanups(mine, std::time::Duration::from_millis(20)));
+    }
+    #[test]
+    fn only_a_signaled_fence_authorizes_destroying() {
+        assert!(may_destroy(Ok(())));
+        assert!(!may_destroy(Err(vk::Result::TIMEOUT)), "timeout: a GPU ainda pode usar");
+        assert!(!may_destroy(Err(vk::Result::ERROR_DEVICE_LOST)));
+    }
+
+    /// Com Vulkan de verdade (lavapipe no ambiente de teste): uma cadeia cuja fence nunca
+    /// sinaliza é aposentada sem destruir nada, continua aposentada nas conferências seguintes e
+    /// só é destruída depois que a fence sinaliza. Sem dispositivo Vulkan, o teste se pula.
+    #[test]
+    fn a_chain_whose_fence_never_signals_is_retired_not_destroyed() {
+        let Ok(entry) = (unsafe { ash::Entry::load() }) else {
+            eprintln!("sem loader Vulkan: teste pulado");
+            return;
+        };
+        // Validation ligada quando disponível: destruir a cadeia aposentada fora de ordem acusaria aqui.
+        let validation = unsafe { entry.enumerate_instance_layer_properties() }.is_ok_and(|layers| layers.iter().any(|layer| layer.layer_name_as_c_str().is_ok_and(|name| name == c"VK_LAYER_KHRONOS_validation")));
+        let layer_names: Vec<*const std::ffi::c_char> = if validation { vec![c"VK_LAYER_KHRONOS_validation".as_ptr()] } else { Vec::new() };
+        let Ok(instance) = (unsafe { entry.create_instance(&vk::InstanceCreateInfo::default().enabled_layer_names(&layer_names), None) }) else {
+            eprintln!("sem instância Vulkan: teste pulado");
+            return;
+        };
+        let physical = unsafe { instance.enumerate_physical_devices() }.ok().and_then(|devices| devices.into_iter().next());
+        let Some(physical) = physical else {
+            eprintln!("sem dispositivo Vulkan: teste pulado");
+            unsafe { instance.destroy_instance(None) };
+            return;
+        };
+        unsafe {
+            let priorities = [1.0];
+            let queues = [vk::DeviceQueueCreateInfo::default().queue_family_index(0).queue_priorities(&priorities)];
+            let device = instance.create_device(physical, &vk::DeviceCreateInfo::default().queue_create_infos(&queues), None).expect("dispositivo");
+            let queue = device.get_device_queue(0, 0);
+            // Fence que ninguém sinaliza: é o timeout do destroy, sem esperar os 5 s.
+            let fence = device.create_fence(&vk::FenceCreateInfo::default(), None).expect("fence");
+            assert!(!may_destroy(device.wait_for_fences(&[fence], true, 50_000_000)), "fence sem sinalizar não autoriza destruir");
+            let owner = 0xFE11_CE00;
+            let built = Built { chain: Chain::default(), signature: Vec::new(), origin: Vec::new(), depth_key: Some((0xDEAD, 0)), skipped: Vec::new(), params: Vec::new(), semaphores: Vec::new(), fences: vec![fence], gpu: None };
+            retire_built(&device, owner, built, "teste");
+            assert_eq!(retired_chains_touching(device.handle().as_raw(), Some(owner), None), 1);
+            assert_eq!(retired_chains_touching(device.handle().as_raw(), None, Some(0xDEAD)), 1);
+            assert_eq!(reap_retired_chains(&device, false), 1, "sem sinalizar, nada é destruído e o fluxo segue");
+            // Um envio vazio sinaliza a fence: agora a aposentadoria pode ser destruída.
+            device.queue_submit(queue, &[vk::SubmitInfo::default()], fence).expect("envio vazio");
+            device.wait_for_fences(&[fence], true, 5_000_000_000).expect("fence sinaliza");
+            assert_eq!(reap_retired_chains(&device, false), 0, "sinalizou: a cadeia aposentada é destruída");
+            assert_eq!(retired_chains_touching(device.handle().as_raw(), Some(owner), None), 0);
+            device.destroy_device(None);
+            instance.destroy_instance(None);
+        }
     }
 }

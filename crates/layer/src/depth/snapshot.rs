@@ -79,8 +79,14 @@ pub(super) unsafe fn ensure(data: &DeviceData, format: vk::Format, width: u32, h
         if let Some(old) = old {
             // Os efeitos construídos com a foto antiga têm uma view dela: saem antes. Command buffers
             // do jogo já gravados com a foto antiga ainda podem ir à fila: ela só é destruída bem depois (`retire`).
-            crate::effect::on_depth_image_destroyed(data, old.image.as_raw());
-            data.depth.retired.lock().unwrap().push((old, RETIRED_FRAMES));
+            if crate::effect::on_depth_image_destroyed(data, old.image.as_raw()) == crate::effect::DestroyOutcome::Retired {
+                // Uma cadeia aposentada ainda tem view da foto: ela vaza em vez de ser destruída
+                // daqui a alguns quadros debaixo da view.
+                crate::effect::note_leak(&format!("foto de profundidade {:#x} ainda referenciada por cadeia aposentada", old.image.as_raw()));
+                std::mem::forget(old);
+            } else {
+                data.depth.retired.lock().unwrap().push((old, RETIRED_FRAMES));
+            }
         }
         let Some(snapshot) = (unsafe { create(data, format, width, height, msaa) }) else {
             return None;

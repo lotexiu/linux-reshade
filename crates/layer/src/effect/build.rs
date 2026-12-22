@@ -58,7 +58,7 @@ pub(super) fn build_partial(a: BuildArgs, reuse: Vec<Option<usize>>, mut shared:
 
 /// Junta os efeitos reaproveitados da cadeia aposentada com os novos, na ordem das etapas. A cadeia aposentada deixa de existir
 /// (o que sobrou dela é destruído); as fences e os semáforos dela passam para a nova.
-pub(super) fn assemble_partial(old: Option<Built>, partial: Partial, steps: &[ResolvedStep], depth_key: Option<(u64, i32)>, device: &ash::Device) -> Result<Built, (String, Option<postfx::shared::Shared>)> {
+pub(super) fn assemble_partial(old: Option<Built>, partial: Partial, steps: &[ResolvedStep], depth_key: Option<(u64, i32)>, device: &ash::Device, owner: u64) -> Result<Built, (String, Option<postfx::shared::Shared>)> {
     let Partial { effects: mut new_effects, skipped, shared, reuse } = partial;
     let Some(old) = old else {
         for effect in new_effects.iter_mut().flatten() {
@@ -66,10 +66,19 @@ pub(super) fn assemble_partial(old: Option<Built>, partial: Partial, steps: &[Re
         }
         return Err(("the previous chain vanished before the update finished".into(), Some(shared)));
     };
-    unsafe {
-        if !old.fences.is_empty() {
-            let _ = device.wait_for_fences(&old.fences, true, 5_000_000_000);
+    // Reaproveitar efeitos/fences da cadeia aposentada exige que a GPU tenha terminado com ela.
+    // Se as fences não sinalizarem, nada é desmontado nem destruído: os efeitos novos (nunca
+    // enviados) saem, as texturas compartilhadas voltam para a cadeia antiga e ela é aposentada
+    // inteira, como no destroy.
+    let wait = if old.fences.is_empty() { Ok(()) } else { unsafe { device.wait_for_fences(&old.fences, true, DESTROY_FENCE_TIMEOUT_NS) } };
+    if !may_destroy(wait) {
+        for effect in new_effects.iter_mut().flatten() {
+            unsafe { effect.destroy(device) };
         }
+        let mut old = old;
+        *old.chain.shared_mut() = shared;
+        retire_built(device, owner, old, "fence não sinalizou na montagem incremental");
+        return Err(("the previous chain is still running on the GPU".into(), None));
     }
     let Built { chain, params: old_params, semaphores, fences, gpu, .. } = old;
     if let Some(mut timer) = gpu {
