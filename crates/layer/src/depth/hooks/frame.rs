@@ -45,7 +45,7 @@ pub(super) unsafe extern "system" fn queue_submit(queue: vk::Queue, count: u32, 
         // Classe submit: a observação é guardada; se panicar, a profundidade morre e o submit
         // original do jogo segue (fora do guard, uma vez só).
         if guarded(|| {
-            if data.depth.is_on() && !p_submits.is_null() {
+            if !data.is_dead() && data.depth.is_on() && !p_submits.is_null() {
                 for submit in std::slice::from_raw_parts(p_submits, count as usize) {
                     if !submit.p_command_buffers.is_null() {
                         merge_submitted(&data, std::slice::from_raw_parts(submit.p_command_buffers, submit.command_buffer_count as usize));
@@ -69,7 +69,7 @@ pub(super) unsafe extern "system" fn queue_submit2(queue: vk::Queue, count: u32,
         };
         let Some(next) = data.depth.next.queue_submit2 else { return vk::Result::ERROR_EXTENSION_NOT_PRESENT };
         if guarded(|| {
-            if data.depth.is_on() && !p_submits.is_null() {
+            if !data.is_dead() && data.depth.is_on() && !p_submits.is_null() {
                 for submit in std::slice::from_raw_parts(p_submits, count as usize) {
                     if !submit.p_command_buffer_infos.is_null() {
                         let buffers: Vec<vk::CommandBuffer> = std::slice::from_raw_parts(submit.p_command_buffer_infos, submit.command_buffer_info_count as usize).iter().map(|i| i.command_buffer).collect();
