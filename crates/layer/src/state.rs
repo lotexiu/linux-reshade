@@ -56,3 +56,43 @@ pub static DEVICES: LazyLock<Registry<DeviceData>> = LazyLock::new(Registry::new
 
 /// Sobe a cada device criado ou destruído: invalida os caches de dispositivo das threads (ver `depth::hooks::data_of`).
 pub static DEVICES_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// As funções do próximo elo vistas nas criações de instance/device, para repassar chamadas de
+/// objetos que esta layer não registrou (criados antes de ela entrar, ou registro perdido):
+/// sem repassar, um `vkDestroyInstance`/`vkDestroyDevice` válido simplesmente não destruía
+/// nada, e um present devolvia `VK_ERROR_DEVICE_LOST` para um jogo saudável. Só vale enquanto
+/// todos os ponteiros vistos para o mesmo comando forem o mesmo; com ponteiros diferentes
+/// (duas cadeias no processo) repassar poderia chamar a layer errada, então vira ambíguo e
+/// nada é repassado.
+enum Remembered {
+    One(usize),
+    Ambiguous,
+}
+
+static NEXT_FUNCTIONS: Mutex<Option<HashMap<&'static str, Remembered>>> = Mutex::new(None);
+
+/// Anota a função `name` do próximo elo (obtida do `vkGet*ProcAddr` dele num objeto registrado).
+pub fn remember_next_function(name: &'static str, function: vk::PFN_vkVoidFunction) {
+    let Some(function) = function else { return };
+    let function = function as usize;
+    let mut all = NEXT_FUNCTIONS.lock().unwrap();
+    let all = all.get_or_insert_with(HashMap::new);
+    match all.get(name) {
+        None => {
+            all.insert(name, Remembered::One(function));
+        }
+        Some(Remembered::One(previous)) if *previous == function => {}
+        Some(_) => {
+            all.insert(name, Remembered::Ambiguous);
+        }
+    }
+}
+
+/// A função `name` do próximo elo, se conhecida sem ambiguidade. Quem chama transmuta para o
+/// tipo do comando e repassa os argumentos como vieram.
+pub fn next_function(name: &str) -> Option<usize> {
+    match NEXT_FUNCTIONS.lock().unwrap().as_ref()?.get(name) {
+        Some(Remembered::One(function)) => Some(*function),
+        _ => None,
+    }
+}
