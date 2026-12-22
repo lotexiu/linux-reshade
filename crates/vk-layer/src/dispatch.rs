@@ -5,6 +5,7 @@
 //! ponteiro, então ele serve de chave: o `PhysicalDevice` acha o dado do `Instance`, e a
 //! `Queue`/`CommandBuffer` acha o do `Device`.
 
+use crate::guard::RwLockRecover as _;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
@@ -35,16 +36,16 @@ impl<T> Registry<T> {
 
     pub fn insert(&self, key: usize, value: T) -> Arc<T> {
         let value = Arc::new(value);
-        self.map.write().unwrap().insert(key, value.clone());
+        self.map.write_recover().insert(key, value.clone());
         value
     }
 
     pub fn get(&self, key: usize) -> Option<Arc<T>> {
-        self.map.read().unwrap().get(&key).cloned()
+        self.map.read_recover().get(&key).cloned()
     }
 
     pub fn remove(&self, key: usize) -> Option<Arc<T>> {
-        self.map.write().unwrap().remove(&key)
+        self.map.write_recover().remove(&key)
     }
 }
 
