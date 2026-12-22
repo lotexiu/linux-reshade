@@ -3,7 +3,16 @@
 # (fx2spv) e os efeitos que vêm com o programa. Usa o linuxdeploy (com o plugin do GTK) para juntar as bibliotecas e o appimagetool para
 # empacotar; baixa os dois em dist/tools na primeira vez.
 #
-# Uso: scripts/appimage.sh [--appdir-only]   (--appdir-only monta só a pasta AppDir, sem baixar nada nem empacotar: serve para testar o AppRun)
+# Uso: scripts/appimage.sh [--appdir-only] [--strict]
+#   --appdir-only  monta só a pasta AppDir, sem baixar nada nem empacotar (testar o AppRun)
+#   --strict       conteúdo fixo de release: exige spirv-opt/spirv-val e os reshade-shaders nos
+#                  commits fixados (tools/fx2spv/deps.sh); sem eles, falha em vez de montar um
+#                  AppImage diferente do de outra máquina. Sem --strict, a ausência é avisada e
+#                  registrada no CONTEUDO.txt dentro do AppImage.
+# As ferramentas de empacotamento são fixadas por versão+sha256 (scripts/appimage-tools.sh) e a
+# arquitetura vem da máquina. Os carimbos de tempo do AppDir são normalizados para
+# SOURCE_DATE_EPOCH (padrão: data do commit HEAD) e a lista de conteúdo vai ordenada no
+# CONTEUDO.txt; o .sha256 do artefato é gerado ao lado (scripts/release-checksum.sh).
 # A distribuição que roda o AppImage precisa ter a glibc pelo menos tão nova quanto a da máquina que o montou.
 # Os tetos são conferidos abaixo (scripts/check-glibc.sh): a layer falha acima de
 # LINUX_RESHADE_LAYER_GLIBC_MAX (padrão 2.34, o runtime soldier da Steam) e avisa acima de 2.31
@@ -18,6 +27,17 @@ export PATH="$HOME/.cargo/bin:$PATH"
 say() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
 
+# shellcheck source=appimage-tools.sh
+. "$ROOT/scripts/appimage-tools.sh"
+ARCH="$(appimage_arch)"
+STRICT=0; APPDIR_ONLY=0
+for arg in "$@"; do
+  case "$arg" in
+    --strict) STRICT=1 ;;
+    --appdir-only) APPDIR_ONLY=1 ;;
+    *) echo "uso: $0 [--appdir-only] [--strict]" >&2; exit 2 ;;
+  esac
+done
 VERSION="$(awk -F'"' '/^version/{print $2; exit}' Cargo.toml)"
 DIST="$ROOT/dist"; APPDIR="$DIST/AppDir"; TOOLS="$DIST/tools"
 mkdir -p "$TOOLS"
@@ -32,15 +52,60 @@ mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/share/linux-reshade/ef
 install -m755 target/release/lrpanel target/release/lrctl "$APPDIR/usr/bin/"
 install -m755 build/fx2spv/fx2spv "$APPDIR/usr/bin/fx2spv"
 install -m755 "target/release/liblinux_reshade_layer.so" "$APPDIR/usr/lib/"
-# O otimizador de SPIR-V é opcional (deixa a GPU de 5 a 10% mais rápida); entra se existe na máquina.
-for tool in spirv-opt spirv-val; do command -v "$tool" >/dev/null && install -m755 "$(command -v "$tool")" "$APPDIR/usr/bin/"; done || true
+# Conteúdo que antes dependia da máquina: spirv-opt (otimização) e os reshade-shaders de
+# third_party/ (fora do git). No modo --strict os dois são obrigatórios e os shaders têm de
+# estar nos commits fixados; fora dele, a ausência é avisada e anotada no CONTEUDO.txt.
+CONTENT_NOTES=()
+for tool in spirv-opt spirv-val; do
+  if command -v "$tool" >/dev/null; then
+    install -m755 "$(command -v "$tool")" "$APPDIR/usr/bin/"
+    CONTENT_NOTES+=("$tool: presente ($("$tool" --version 2>/dev/null | head -n 1))")
+  elif [ "$STRICT" -eq 1 ]; then
+    echo "appimage --strict: falta $tool na máquina (instale spirv-tools)" >&2; exit 1
+  else
+    warn "sem $tool: este AppImage difere do de uma máquina com spirv-tools (use --strict para release)"
+    CONTENT_NOTES+=("$tool: AUSENTE")
+  fi
+done
 cp -r effects/. "$APPDIR/usr/share/linux-reshade/effects/"
+# shellcheck source=../tools/fx2spv/deps.sh
+. "$ROOT/tools/fx2spv/deps.sh"
+# head_commit <pasta>: commit do checkout lendo .git/HEAD direto (sem rodar git num
+# third_party que pode ter hooks de quem baixou).
+head_commit() {
+  local head; head="$(cat "$1/.git/HEAD" 2>/dev/null || true)"
+  case "$head" in
+    "ref: "*) cat "$1/.git/${head#ref: }" 2>/dev/null || true ;;
+    *) printf '%s' "$head" ;;
+  esac
+}
 for branch in slim legacy; do
   src="third_party/reshade-shaders-$branch"
-  [ -d "$src" ] || continue
+  pinned="$SHADERS_SLIM_COMMIT"; [ "$branch" = legacy ] && pinned="$SHADERS_LEGACY_COMMIT"
+  if [ ! -d "$src/Shaders" ]; then
+    if [ "$STRICT" -eq 1 ]; then
+      echo "appimage --strict: falta $src (baixe os reshade-shaders no commit $pinned)" >&2; exit 1
+    fi
+    warn "sem $src: AppImage sem os efeitos da comunidade (use --strict para release)"
+    CONTENT_NOTES+=("reshade-shaders-$branch: AUSENTE")
+    continue
+  fi
+  actual="$(head_commit "$src")"
+  if [ "$actual" != "$pinned" ] && [ "$STRICT" -eq 1 ]; then
+    echo "appimage --strict: $src está em ${actual:-?}, o fixado é $pinned" >&2; exit 1
+  fi
+  [ "$actual" = "$pinned" ] || warn "$src em ${actual:-commit desconhecido}, diferente do fixado $pinned"
+  CONTENT_NOTES+=("reshade-shaders-$branch: ${actual:-desconhecido}")
   mkdir -p "$APPDIR/usr/share/linux-reshade/$src"
   for part in Shaders Textures; do [ -d "$src/$part" ] && cp -r "$src/$part" "$APPDIR/usr/share/linux-reshade/$src/"; done
 done
+# Lista de conteúdo ordenada e determinística (sem o próprio arquivo na lista de hashes).
+{
+  echo "linux-reshade $VERSION $ARCH"
+  printf '%s\n' "${CONTENT_NOTES[@]}"
+  echo "linuxdeploy $LINUXDEPLOY_VERSION, appimagetool $APPIMAGETOOL_VERSION, plugin-gtk $LINUXDEPLOY_PLUGIN_GTK_COMMIT"
+  (cd "$APPDIR" && find . -type f ! -name CONTEUDO.txt -print | LC_ALL=C sort)
+} >"$APPDIR/usr/share/linux-reshade/CONTEUDO.txt"
 install -m644 packaging/linux-reshade.desktop "$APPDIR/usr/share/applications/linux-reshade.desktop"
 install -m644 packaging/linux-reshade.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/linux-reshade.svg"
 
@@ -55,20 +120,24 @@ else
   say "sem LINUX_RESHADE_GLIBC_MAX: o AppImage só abre em distro com glibc >= os máximos acima"
 fi
 
-if [ "${1:-}" = "--appdir-only" ]; then
+# Carimbos normalizados: mesmo conteúdo, mesmos tempos, em qualquer máquina.
+SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || echo 0)}"
+export SOURCE_DATE_EPOCH
+find "$APPDIR" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+
+if [ "$APPDIR_ONLY" -eq 1 ]; then
   rm -f "$APPDIR/AppRun"; install -m755 packaging/AppRun "$APPDIR/AppRun"
   say "AppDir pronto em $APPDIR (sem as bibliotecas do GTK: usa as do sistema)"
   exit 0
 fi
 
-fetch() { [ -f "$TOOLS/$1" ] || { say "baixando $1"; curl -fsSL -o "$TOOLS/$1" "$2"; chmod +x "$TOOLS/$1"; }; }
-fetch linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-fetch linuxdeploy-plugin-gtk.sh https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/master/linuxdeploy-plugin-gtk.sh
-fetch appimagetool-x86_64.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+LINUXDEPLOY="$(fetch_pinned linuxdeploy "$ARCH" "$TOOLS")"
+fetch_pinned linuxdeploy-plugin-gtk "$ARCH" "$TOOLS" >/dev/null
+APPIMAGETOOL="$(fetch_pinned appimagetool "$ARCH" "$TOOLS")"
 
 say "juntando as bibliotecas (linuxdeploy + GTK)"
 export APPIMAGE_EXTRACT_AND_RUN=1 DEPLOY_GTK_VERSION=4 NO_STRIP=1 PATH="$TOOLS:$PATH"
-"$TOOLS/linuxdeploy-x86_64.AppImage" --appdir "$APPDIR" \
+"$LINUXDEPLOY" --appdir "$APPDIR" \
   --executable "$APPDIR/usr/bin/lrpanel" --executable "$APPDIR/usr/bin/lrctl" --executable "$APPDIR/usr/bin/fx2spv" \
   --library "$APPDIR/usr/lib/liblinux_reshade_layer.so" \
   --desktop-file "$APPDIR/usr/share/applications/linux-reshade.desktop" --icon-file packaging/linux-reshade.svg --plugin gtk
@@ -78,9 +147,11 @@ rm -f "$APPDIR/AppRun"
 install -m755 packaging/AppRun "$APPDIR/AppRun"
 
 say "empacotando"
-OUT="$DIST/linux-reshade-$VERSION-x86_64.AppImage"
+OUT="$DIST/linux-reshade-$VERSION-$ARCH.AppImage"
 # Um AppImage anterior no mesmo caminho é trocado: sem isto o empacotador pode deixar o arquivo velho (e o painel, ao abrir, só
 # troca o daemon e a camada de quem roda a build nova se o arquivo for mesmo o novo).
 rm -f "$OUT"
-ARCH=x86_64 "$TOOLS/appimagetool-x86_64.AppImage" --no-appstream "$APPDIR" "$OUT"
+find "$APPDIR" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+ARCH="$ARCH" "$APPIMAGETOOL" --no-appstream "$APPDIR" "$OUT"
+scripts/release-checksum.sh "$OUT"
 say "pronto: $OUT ($(du -h "$OUT" | cut -f1))"
