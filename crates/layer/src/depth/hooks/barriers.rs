@@ -36,7 +36,13 @@ pub(super) unsafe extern "system" fn cmd_pipeline_barrier(
     p_image: *const vk::ImageMemoryBarrier<'_>,
 ) {
     unsafe {
-        let Some(data) = data_of(cmd.as_raw()) else { return };
+        let Some(data) = data_of(cmd.as_raw()) else {
+            // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier") {
+                next(cmd, src_stage, dst_stage, dependency, memory_count, p_memory, buffer_count, p_buffer, image_count, p_image);
+            }
+            return;
+        };
         if data.depth.is_on() && !p_image.is_null() {
             for b in std::slice::from_raw_parts(p_image, image_count as usize) {
                 note_layout(&data, cmd, b.image, b.new_layout);
@@ -48,7 +54,13 @@ pub(super) unsafe extern "system" fn cmd_pipeline_barrier(
 
 pub(super) unsafe extern "system" fn cmd_pipeline_barrier2(cmd: vk::CommandBuffer, p_info: *const vk::DependencyInfo<'_>) {
     unsafe {
-        let Some(data) = data_of(cmd.as_raw()) else { return };
+        let Some(data) = data_of(cmd.as_raw()) else {
+            // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdPipelineBarrier2>("vkCmdPipelineBarrier2") {
+                next(cmd, p_info);
+            }
+            return;
+        };
         let Some(next) = data.depth.next.cmd_pipeline_barrier2 else { return };
         if data.depth.is_on() && !p_info.is_null() {
             let info = &*p_info;
@@ -64,7 +76,13 @@ pub(super) unsafe extern "system" fn cmd_pipeline_barrier2(cmd: vk::CommandBuffe
 
 pub(super) unsafe extern "system" fn cmd_set_depth_compare_op(cmd: vk::CommandBuffer, op: vk::CompareOp) {
     unsafe {
-        let Some(data) = data_of(cmd.as_raw()) else { return };
+        let Some(data) = data_of(cmd.as_raw()) else {
+            // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdSetDepthCompareOp>("vkCmdSetDepthCompareOp") {
+                next(cmd, op);
+            }
+            return;
+        };
         let Some(next) = data.depth.next.cmd_set_depth_compare_op else { return };
         if data.depth.is_on()
             && let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw())
@@ -77,7 +95,13 @@ pub(super) unsafe extern "system" fn cmd_set_depth_compare_op(cmd: vk::CommandBu
 
 pub(super) unsafe extern "system" fn cmd_execute_commands(cmd: vk::CommandBuffer, count: u32, p_buffers: *const vk::CommandBuffer) {
     unsafe {
-        let Some(data) = data_of(cmd.as_raw()) else { return };
+        let Some(data) = data_of(cmd.as_raw()) else {
+            // Command buffer de dispositivo não registrado: grava pelo próximo elo, sem anotar.
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdExecuteCommands>("vkCmdExecuteCommands") {
+                next(cmd, count, p_buffers);
+            }
+            return;
+        };
         // Os command buffers secundários não são seguidos: contam como desenhos indiretos do passe em gravação
         // (o ReShade faz o mesmo), para a imagem aparecer nas candidatas.
         if data.depth.is_on()
