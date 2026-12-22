@@ -106,9 +106,13 @@ impl Screen {
         self.frame.lock_recover().extend(passes);
     }
 
-    /// Os passes do quadro que acabou, num resumo de uma linha (`vazio` se nenhum desenhou na tela).
-    pub fn take_summary(&self) -> String {
-        let passes = std::mem::take(&mut *self.frame.lock_recover());
+    /// Os passes do quadro que acabou (o shadow usa o caminho da cor; o resumo é o log).
+    pub fn take_frame(&self) -> Vec<ScreenPass> {
+        std::mem::take(&mut *self.frame.lock_recover())
+    }
+
+    /// Resumo de uma linha dos passes do quadro.
+    pub fn summary(passes: &[ScreenPass]) -> String {
         passes.iter().enumerate().map(|(i, p)| match p.kind {
                 Kind::Pass => format!("{}:pass {}d {:?}", i + 1, p.draws, p.load),
                 Kind::Blit => format!("{}:blit", i + 1),

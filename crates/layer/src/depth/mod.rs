@@ -13,6 +13,7 @@ mod hooks;
 pub mod observe;
 mod resolve;
 mod screen;
+pub(crate) mod shadow;
 mod snapshot;
 
 pub use hooks::{destroy, end_frame, intercept_name};
@@ -429,6 +430,9 @@ pub struct Depth {
     pub(crate) rule_state: Mutex<RuleState>,
     /// A última decisão registrada no log (log de decisões, não de quadros).
     pub(crate) last_decision: Mutex<String>,
+    /// Decisor novo em shadow mode (fase 5): só loga/publica divergência, não decide nada
+    /// que os efeitos vejam. Ver `shadow.rs`.
+    pub(crate) shadow: Mutex<shadow::ShadowDecider>,
 }
 
 /// Ajustes da profundidade que valem na hora (`lrctl depth policy`).
@@ -565,6 +569,7 @@ impl Depth {
             submits: AtomicU64::new(0),
             rule_state: Mutex::new(RuleState::default()),
             last_decision: Mutex::new(String::new()),
+            shadow: Mutex::new(shadow::ShadowDecider::default()),
         }
     }
 

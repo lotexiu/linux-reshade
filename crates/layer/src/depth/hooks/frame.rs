@@ -165,7 +165,8 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
     let (frame_draws, frame_depth_draws) = (data.depth.frame_draws.swap(0, Ordering::Relaxed), data.depth.frame_depth_draws.swap(0, Ordering::Relaxed));
     let (frame_clear_attachments, frame_clear_images) = (data.depth.frame_clear_attachments.swap(0, Ordering::Relaxed), data.depth.frame_clear_images.swap(0, Ordering::Relaxed));
     let stats = std::mem::take(&mut *data.depth.frame.lock_recover());
-    let screen_summary = data.depth.screen.take_summary();
+    let screen_passes = data.depth.screen.take_frame();
+    let screen_summary = crate::depth::screen::Screen::summary(&screen_passes);
     if stats.is_empty() {
         return;
     }
@@ -497,6 +498,102 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             *last = decision;
         }
     }
+    // Shadow mode (fase 5, passo 1): o decisor novo roda sobre a mesma telemetria e só
+    // loga/publica a divergência contra a cascata. Nada aqui alimenta `chosen`,
+    // `snapshot_clear/pass` ou macros — o comportamento observável é o da cascata.
+    let _shadow_output = {
+        use crate::depth::shadow::{Capture as ShadowCapture, Cascade, CascadeState, Input as ShadowInput};
+        let inputs: Vec<crate::depth::shadow::CandidateInput> = candidates
+            .iter()
+            .take(16)
+            .map(|c| crate::depth::shadow::candidate_input(c, stats.passes_of(c.image), &stats.clears, &stats.transfers))
+            .collect();
+        let path = crate::depth::shadow::color_path(inputs.iter().any(|c| c.color_to_screen), &stats.transfers, &screen_passes);
+        let rule = data.depth.rule_state.lock_recover().clone();
+        let cascade_capture = if data.depth.snapshot_clear.load(Ordering::Relaxed) > 0 {
+            ShadowCapture::Clear(data.depth.snapshot_clear.load(Ordering::Relaxed))
+        } else if data.depth.snapshot_pass.load(Ordering::Relaxed) == ALL_PASSES {
+            ShadowCapture::PassAll
+        } else if data.depth.snapshot_pass.load(Ordering::Relaxed) > 0 {
+            ShadowCapture::Pass(data.depth.snapshot_pass.load(Ordering::Relaxed))
+        } else if chosen.is_some() {
+            ShadowCapture::Live
+        } else {
+            ShadowCapture::None
+        };
+        let cascade = Cascade {
+            chosen: active.as_ref().map(|c| c.signature),
+            capture: cascade_capture,
+            reversed: active.as_ref().and_then(|c| c.reversed),
+            state: match rule.state {
+                "manual" => CascadeState::Manual,
+                "sticky" => CascadeState::Sticky,
+                "automatic" => CascadeState::Automatic,
+                _ => CascadeState::None,
+            },
+            msaa: active.as_ref().is_some_and(|c| c.samples > 1),
+        };
+        let input = ShadowInput {
+            frame,
+            candidates: &inputs,
+            candidates_truncated: candidates.len() > inputs.len(),
+            path,
+            pre_transform: data.depth.pre_transform.load(Ordering::Relaxed),
+            cascade,
+        };
+        let output = data.depth.shadow.lock_recover().step(&input);
+        if output.log_needed {
+            let sig = |s: Option<ipc::DepthSignature>| s.map_or_else(|| "none".to_string(), |s| s.text());
+            let boolean = |b: Option<bool>| match b {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "none",
+            };
+            log!(
+                "depth-shadow v1 frame={frame_now} candidate={} candidate_state={} candidate_margin_milli={} candidate_reason={} cascade_candidate={} cascade_state={} segment={} segment_state={} segment_margin_milli={} segment_reason={} cascade_capture={} reversed={} reversed_state={} reversed_margin_milli={} reversed_reason={} cascade_reversed={} upside={} upside_state={} upside_margin_milli={} upside_reason={} color_path={} candidates_truncated={} diverge_candidate={} diverge_segment={} diverge_reversed={} counters=frames:{},informative:{},candidate_agree:{},candidate_diverge:{},candidate_abstain:{},segment_agree:{},segment_diverge:{},segment_abstain:{},reversed_agree:{},reversed_diverge:{},reversed_abstain:{},upside_decided:{},upside_abstain:{},manual:{}",
+                sig(output.candidate.value),
+                output.candidate.state.text(),
+                output.candidate.margin_milli,
+                output.candidate.reason,
+                sig(cascade.chosen),
+                rule.state,
+                output.segment.value.map_or_else(|| "none".to_string(), |c| c.text()),
+                output.segment.state.text(),
+                output.segment.margin_milli,
+                output.segment.reason,
+                cascade.capture.text(),
+                boolean(output.reversed.value),
+                output.reversed.state.text(),
+                output.reversed.margin_milli,
+                output.reversed.reason,
+                boolean(cascade.reversed),
+                boolean(output.upside.value),
+                output.upside.state.text(),
+                output.upside.margin_milli,
+                output.upside.reason,
+                output.path.text(),
+                output.candidates_truncated,
+                output.candidate_diverges,
+                output.segment_diverges,
+                output.reversed_diverges,
+                output.counters.frames,
+                output.counters.informative,
+                output.counters.candidate_agree,
+                output.counters.candidate_diverge,
+                output.counters.candidate_abstain,
+                output.counters.segment_agree,
+                output.counters.segment_diverge,
+                output.counters.segment_abstain,
+                output.counters.reversed_agree,
+                output.counters.reversed_diverge,
+                output.counters.reversed_abstain,
+                output.counters.upside_decided,
+                output.counters.upside_abstain,
+                output.counters.manual_frames,
+            );
+        }
+        output
+    };
     {
         let rule = data.depth.rule_state.lock_recover().clone();
         let age = data.depth.snapshot_age.load(Ordering::Relaxed);
