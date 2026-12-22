@@ -28,6 +28,49 @@ fn the_depth_pick_text_round_trips_and_rejects_garbage() {
 }
 
 #[test]
+fn the_signature_and_the_full_choice_record_round_trip_and_migrate_the_old_candidate() {
+    use super::*;
+    let sig = DepthSignature { width: 1920, height: 1080, format: 129, samples: 4, usage: 32, mip_levels: 1, array_layers: 1, occurrence: 2 };
+    assert_eq!(sig.text(), "sig1:1920x1080:f129:s4:u32:m1:l1#2");
+    assert_eq!(DepthSignature::parse(&sig.text()), Some(sig));
+    assert_eq!(DepthSignature::parse("sig1:1920x1080:f129:s4:u32:m1:l1").unwrap().occurrence, 1);
+    for bad in ["sig2:1920x1080:f129:s4:u32:m1:l1#1", "sig1:0x1080:f129:s4:u32:m1:l1#1", "sig1:1920x1080:f129:s0:u32:m1:l1#1", "sig1:1920x1080:f129:s4:u32:m1:l1#0", "sig1:1920x1080:f129:s4:u32:m1", "sig1:1920x1080:f129:s4:u32:m1:l1:extra#1"] {
+        assert_eq!(DepthSignature::parse(bad), None, "{bad:?}");
+    }
+    // Registro completo: candidata + ponto de captura + orientação.
+    let record = DepthChoiceRecord { signature: Some(sig), capture: DepthCapture::Clear(2), reversed: Some(true), upside_down: Some(false), legacy_candidate: None };
+    assert_eq!(record.text().as_deref(), Some("v1;sig=sig1:1920x1080:f129:s4:u32:m1:l1#2;capture=clear:2;reversed=yes;upside=no"));
+    assert_eq!(DepthChoiceRecord::parse(&record.text().unwrap()), Some(record));
+    // Formato antigo continua legível e migra sem perder ponto/orientação.
+    let mut old = DepthChoiceRecord::parse("candidate:2").unwrap();
+    assert_eq!(old.legacy_candidate, Some(2));
+    assert!(!old.migrate_legacy(&[sig.base()]), "sem a 2ª candidata publicada, não migra nem perde");
+    assert_eq!(old.text().as_deref(), Some("candidate:2"));
+    assert!(old.migrate_legacy(&[sig.base(), sig]));
+    assert_eq!((old.signature, old.legacy_candidate), (Some(sig), None));
+    assert_eq!(DepthChoiceRecord::parse("pass:3").unwrap().capture, DepthCapture::Pass(3));
+    assert_eq!(DepthChoiceRecord::parse("clear:1").unwrap().text().as_deref(), Some("clear:1"));
+    assert_eq!(DepthChoiceRecord::parse("v1;sig=lixo"), None);
+    assert_eq!(DepthChoiceRecord::parse("v1;desconhecido=1"), None);
+    assert!(DepthChoiceRecord::default().is_auto() && DepthChoiceRecord::default().text().is_none());
+}
+
+#[test]
+fn the_depth_request_file_carries_signature_and_capture_together() {
+    use super::*;
+    let dir = std::env::temp_dir().join(format!("lr-request-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let sig = DepthSignature { width: 1280, height: 720, format: 126, samples: 1, usage: 32, mip_levels: 1, array_layers: 1, occurrence: 1 };
+    let request = DepthRequest { signature: Some(sig), legacy_candidate: None, capture: DepthCapture::Clear(2) };
+    set_depth_request_in(&dir, "layer-1", request).unwrap();
+    assert_eq!(depth_request_in(&dir, "layer-1"), request);
+    assert_eq!(depth_pick_in(&dir, "layer-1"), DepthPick::Signature(sig), "a visão antiga enxerga a assinatura");
+    set_depth_request_in(&dir, "layer-1", DepthRequest::default()).unwrap();
+    assert!(depth_request_in(&dir, "layer-1").is_auto());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_depth_pick_round_trips_through_its_file() {
     use super::*;
     let dir = std::env::temp_dir().join(format!("lr-pick-{}", std::process::id()));
