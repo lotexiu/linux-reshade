@@ -1394,4 +1394,74 @@ mod tests {
         let mut d = ShadowDecider::default();
         assert_eq!(run(&mut d, &menu, 40).candidate.state, State::Abstain);
     }
+    /// Tabela shadow × cascata nos cenários da caracterização (quadro estável, 40 quadros):
+    /// registra decisão/abstenção e margem de cada cenário. Não afirma acerto em jogo real —
+    /// é a rede que mostra o que o shadow faria antes de ele mandar em qualquer coisa.
+    #[test]
+    fn shadow_characterization_table() {
+        let scene_infos = [(1, info(1920, 1080, 129, 1))];
+        let mut rows: Vec<String> = Vec::new();
+        let mut row = |name: &str, out: &Output| {
+            rows.push(format!(
+                "{name}: candidate={:?}/{:?} margin={} segment={:?}/{:?} margin={} reversed={:?}/{:?} margin={} upside={:?}/{:?} margin={} path={:?}",
+                out.candidate.state, out.candidate.value.map(|s| s.text()), out.candidate.margin_milli,
+                out.segment.state, out.segment.value.map(|c| c.text()), out.segment.margin_milli,
+                out.reversed.state, out.reversed.value, out.reversed.margin_milli,
+                out.upside.state, out.upside.value, out.upside.margin_milli, out.path
+            ));
+        };
+        // FSR 50%: cascata rejeita; shadow decide.
+        let c = inputs(&[pass(1, 200, 50_000)], &[(1, info(960, 540, 129, 1))], &[], &[], (1920, 1080));
+        row("fsr50", &run(&mut ShadowDecider::default(), &c, 40));
+        // Atlas 16:9 sem estrutura: cascata escolhe o atlas; shadow abstém.
+        let infos = [(1, info(1920, 1080, 126, 1)), (2, info(1920, 1080, 129, 1))];
+        let c = inputs(&[pass(1, 500, 900_000), pass(2, 200, 100_000)], &infos, &[], &[], (1920, 1080));
+        row("atlas", &run(&mut ShadowDecider::default(), &c, 40));
+        // Deferred imagens separadas sem cor: cascata escolhe o pré-passe; shadow abstém.
+        let infos = [(1, info(1920, 1080, 129, 1)), (2, info(1920, 1080, 129, 1))];
+        let c = inputs(&[pass(1, 300, 200_000), pass(2, 200, 150_000)], &infos, &[], &[], (1920, 1080));
+        row("deferred", &run(&mut ShadowDecider::default(), &c, 40));
+        // Empate de compare: cascata diz normal; shadow abstém reversed.
+        let mut p = pass(1, 100, 10_000);
+        p.greater = 50;
+        p.less = 50;
+        p.clear_depth = Some(0.5);
+        let c = inputs(&[p], &scene_infos, &[], &[], (1920, 1080));
+        row("compare-tie", &run(&mut ShadowDecider::default(), &c, 40));
+        // A Hat in Time / Rocket League / parcial / menu→cena (segmento).
+        let events = [(0, true), (333, true), (2, true), (13, true), (2, true), (2, true), (1143, true)];
+        let c = inputs(&[pass(1, 1500, 100_000)], &scene_infos, &clears_of(1, &events), &[], (1920, 1080));
+        row("a-hat-in-time", &run(&mut ShadowDecider::default(), &c, 40));
+        let c = inputs(&[pass(1, 300, 100_000)], &scene_infos, &clears_of(1, &[(0, true), (276, false)]), &[], (1920, 1080));
+        row("rocket-league", &run(&mut ShadowDecider::default(), &c, 40));
+        let partial = [ClearRecord { image: 1, kind: super::super::observe::ClearKind::Attachments, depth: true, partial: true, counted: true, draws_before: 500, splittable: true, seq: 1, ..Default::default() }];
+        let c = inputs(&[pass(1, 600, 100_000)], &scene_infos, &partial, &[], (1920, 1080));
+        row("partial-clear", &run(&mut ShadowDecider::default(), &c, 40));
+        let mut menu = pass(1, 10, 1000);
+        menu.load = LoadOp::Clear;
+        let mut scene = pass(1, 300, 100_000);
+        scene.load = LoadOp::Clear;
+        let c = inputs(&[menu, scene], &scene_infos, &[], &[], (1920, 1080));
+        row("menu-then-scene", &run(&mut ShadowDecider::default(), &c, 40));
+        // Upside: caminho declarado decide; fullscreen opaco abstém.
+        let c = inputs(&[pass(1, 200, 50_000)], &scene_infos, &[], &[], (1920, 1080));
+        row("upside-direct", &run_with(&mut ShadowDecider::default(), &c, 40, ColorPath::Direct, cascade_none()));
+        row("upside-blit-flip", &run_with(&mut ShadowDecider::default(), &c, 40, ColorPath::BlitFlip, cascade_none()));
+        row("upside-fullscreen", &run_with(&mut ShadowDecider::default(), &c, 40, ColorPath::FullscreenOpaque, cascade_none()));
+        for row in &rows {
+            eprintln!("{row}");
+        }
+        assert_eq!(rows.len(), 11);
+        assert!(rows[0].contains("candidate=Decided"), "{}", rows[0]);
+        assert!(rows[1].contains("candidate=Abstain"), "{}", rows[1]);
+        assert!(rows[2].contains("candidate=Abstain"), "{}", rows[2]);
+        assert!(rows[3].contains("reversed=Abstain"), "{}", rows[3]);
+        assert!(rows[4].contains("segment=Decided/Some(\"clear:2\")"), "{}", rows[4]);
+        assert!(rows[5].contains("segment=Decided/Some(\"clear:1\")"), "{}", rows[5]);
+        assert!(rows[6].contains("segment=Decided/Some(\"live\")"), "{}", rows[6]);
+        assert!(rows[7].contains("segment=Decided/Some(\"live\")"), "{}", rows[7]);
+        assert!(rows[8].contains("upside=Decided/Some(false)"), "{}", rows[8]);
+        assert!(rows[9].contains("upside=Decided/Some(true)"), "{}", rows[9]);
+        assert!(rows[10].contains("upside=Abstain"), "{}", rows[10]);
+    }
 }

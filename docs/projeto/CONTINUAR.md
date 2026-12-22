@@ -45,6 +45,12 @@ um a um com validation limpa (0 barreiras ALL/ALL na cadeia sintética), mipmaps
 CPU do present sem alocações por quadro e uniforms só quando mudam. Ping-pong A/B **não** foi implementado: desenho e gate numérico
 em `docs/arquitetura/eficiencia.md`, à espera do baseline na GPU real. Nenhum ganho em ms foi afirmado sem medição no jogo.
 
+Fase 5, passo 1 (shadow mode, 2026-12-22): decisor novo de depth (candidata/segmento/reversed/upside-down,
+veto só para impossível, sinais limitados, histerese margem+K, abstenção publicada) rodando ao lado da cascata,
+só logando/publicando divergência (`depth-shadow v1`, status/diagnóstico/painel) — comportamento observável
+idêntico e caracterização da fase 4 intocada. Pesos sem calibração de jogo real; arestas e os passos que mandam
+ficam para depois da paridade em shadow. Detalhe em `docs/arquitetura/depth.md`.
+
 Verificado ao fim: `cargo test --workspace --exclude linux-reshade-gui`, e de ponta a ponta `validate`,
 `smoke-auto`, `smoke-layer` e `smoke-preset` (todos passaram). **Não rodados depois das mudanças**: `smoke-steam`
 e `panel-smoke`. Numa cadeia real de 4 a 7 efeitos da pasta do dono, na GPU NVIDIA com a validation layer: sem

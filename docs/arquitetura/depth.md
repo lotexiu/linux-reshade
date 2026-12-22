@@ -280,3 +280,45 @@ desejado marcado para a fase 5 (decisão nova, em shadow mode primeiro).
   (que virou só fallback para layer antiga). O log registra decisões (quando assinatura/
   captura/estado mudam), não quadros. A idade da foto é declarada; degradar por idade ≥ 2 é
   fase 5.
+
+## Fase 5, passo 1 (2026-12-22): decisor novo em shadow mode — a cascata continua mandando
+
+O decisor por evidência (`crates/layer/src/depth/shadow.rs`) roda ao lado da cascata sobre a
+telemetria da fase 4 e **só loga/publica o que decidiria**: candidata em uso, ponto de captura
+e macros continuam saindo da cascata antiga, e a caracterização da fase 4 não mudou. Uma
+máquina só, quatro dimensões (candidata, segmento, reversed, upside-down), cada uma com
+histerese margem+K e **abstenção como estado publicado** (com motivo e margem), nunca chute:
+
+- **Veto só para impossível**: sem desenhos, MSAA sem `SAMPLED`, tamanho zero — e segmento
+  não-partível não pode ser o ponto decidido (o fallback partível anterior pode vencer, como
+  no Rocket League). Proporção/escala são sinal suave: FSR a 50% decide no shadow (margem
+  3,02 no cenário sintético) onde a cascata rejeita.
+- **Sinais limitados**: cada sinal tem teto, o grupo correlacionado {cor na tela, cópia da
+  engine} é limitado a 2,5, o score é clampado e passa por EWMA por assinatura só em quadro
+  informativo (≥32 desenhos). Adoção de candidata: margem ≥1,2 por 8 quadros e score ≥2,6;
+  troca: margem ≥2,0 por 30 quadros. Segmento: adoção/troca 0,25/0,6 por 8 quadros
+  (esquecimento em 600). Reversed: votos com teto 1,5 + clear ±1,0, decide com |score| ≥0,75
+  — empate abstém em vez de virar "normal". Pesos são ponto de partida, **não calibração**:
+  nenhum jogo real rotulou estes números ainda.
+- **Upside-down intrínseco**: o caminho da cor é classificado pelo grafo de anexos/blit/
+  copy/resolve/viewport/`preTransform` (`direct`, `blit_flip`, `copy_to_screen`,
+  `fullscreen_opaque`, `conflict`, ...). Caminho declarado decide sozinho (±3,0); viewport
+  negativo (+0,8) e `preTransform` não-identidade (+0,3) juntos não passam da margem — o
+  caminho fullscreen opaco abstém até a métrica de arestas (passo posterior, não feito).
+- **Divergência estruturada**: log `depth-shadow v1` só quando a chave de decisão muda
+  (margem/contadores fora da chave), contadores de concordância/divergência/abstenção por
+  dimensão só em quadros informativos (escolha manual não conta como divergência), estado no
+  status/diagnóstico (`lrctl depth diag`) e linha no painel ("shadow: X margem Y" /
+  "shadow: abstendo (motivo)").
+
+Nos cenários sintéticos da caracterização (quadro estável): atlas 16:9 sem sinais de
+estrutura abstém (margem 1,15 < 1,2; com viewport por cascata + cor na tela a cena decide),
+deferred de imagens separadas sem cor abstém (0,21), Sober alternando converge para empate e
+abstém (incumbente adotada segura), A Hat in Time decide `clear:2` (1,16), Rocket League
+`clear:1` (0,40), clear parcial não delimita (`live`), menu→cena decide `live` onde a cascata
+copia o menu. Isso **não** afirma acerto em jogo real: a paridade em shadow nos jogos
+conhecidos, com a escolha manual como rótulo, é o que autoriza os passos seguintes (reversed
+com abstenção mandando, candidata/segmento pontuados, arestas). Limites da coleta atual:
+sem nomes debug-utils, sem write/test de pipeline (votos por desenho), sem histograma/arestas,
+anexos de cor sem tamanho, transferências sem ordem no quadro, viewport do passe final não
+coletado.

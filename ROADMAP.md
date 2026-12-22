@@ -33,7 +33,7 @@ Ordem combinada em 08/11/2026:
 
 ## Adiados
 - Ubuntu (visto em um teste: atalhos não funcionaram e as mudanças de efeito só valiam na abertura do jogo): depois do Fedora 45; ver `docs/usuario/instalacao.md`.
-- Seleção automática de profundidade por pontuação e estabilidade: coleta/assinatura/telemetria prontas (fase 4); a decisão nova é a fase 5, em shadow mode primeiro, depois de dados de vários jogos.
+- Seleção automática de profundidade por pontuação e estabilidade: coleta/assinatura/telemetria prontas (fase 4) e decisor novo em **shadow mode** (fase 5, passo 1: só loga/publica divergência e abstenção, a cascata continua mandando); ele só passa a decidir depois de paridade em shadow com dados de vários jogos.
 
 ## Pendente do overlay
 - O ícone de "processando" no jogo existe (marcador `busy-*` na pasta de estado enquanto o vigia compila, e a cadeia sendo montada); falta ver em jogo se aparece nos momentos certos.
