@@ -79,6 +79,28 @@ impl Screen {
         *self.images.lock().unwrap().entry(image).or_insert_with(probe)
     }
 
+    /// A view foi destruída: sai do conjunto, e os framebuffers que a citavam saem junto (um
+    /// framebuffer válido é destruído antes das views, mas um registro velho com o handle da
+    /// view casaria com uma view nova que reusasse o handle).
+    pub fn forget_view(&self, view: u64) {
+        self.views.lock().unwrap().remove(&view);
+        self.framebuffers.lock().unwrap().retain(|_, views| !views.contains(&view));
+    }
+
+    pub fn forget_framebuffer(&self, framebuffer: u64) {
+        self.framebuffers.lock().unwrap().remove(&framebuffer);
+    }
+
+    pub fn forget_render_pass(&self, render_pass: u64) {
+        self.render_pass_loads.lock().unwrap().remove(&render_pass);
+    }
+
+    /// A imagem foi destruída (ou o swapchain dela): a resposta cacheada de "é do swapchain?"
+    /// não pode valer para um handle reusado por outra imagem.
+    pub fn forget_image(&self, image: u64) {
+        self.images.lock().unwrap().remove(&image);
+    }
+
     pub fn push_frame(&self, passes: impl IntoIterator<Item = ScreenPass>) {
         self.frame.lock().unwrap().extend(passes);
     }
@@ -94,5 +116,36 @@ impl Screen {
                 Kind::Clear => format!("{}:clear", i + 1),
                 Kind::Barrier(l) => format!("{}:barreira->{l}", i + 1),
             }).collect::<Vec<_>>().join(" ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn destroyed_objects_do_not_leave_registrations_for_a_reused_handle() {
+        let screen = Screen::default();
+        screen.add_view(10);
+        screen.add_framebuffer(20, &[10, 11]);
+        screen.add_render_pass(30, vec![LoadOp::Clear]);
+        assert!(screen.is_image(40, || true));
+        assert!(screen.is_view(10));
+        assert!(screen.begin_pass(30, 20, None).is_some());
+
+        // Destruir a view derruba também o framebuffer que a citava.
+        screen.forget_view(10);
+        assert!(!screen.is_view(10));
+        assert!(screen.begin_pass(30, 20, None).is_none(), "framebuffer velho não casa com handle reusado");
+
+        screen.forget_render_pass(30);
+        screen.forget_image(40);
+        // O handle reusado pergunta de novo em vez de herdar a resposta velha.
+        assert!(!screen.is_image(40, || false));
+
+        screen.add_view(10);
+        screen.add_framebuffer(20, &[10]);
+        screen.forget_framebuffer(20);
+        assert!(screen.begin_pass(30, 20, None).is_none());
     }
 }

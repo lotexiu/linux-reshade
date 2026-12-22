@@ -25,6 +25,14 @@ pub(super) unsafe extern "system" fn create_image(
             }
         }
         let result = (data.device.fp_v1_0().create_image)(device, forward, p_allocator, p_image);
+        if result == vk::Result::SUCCESS {
+            // Imagem nova (talvez num handle reusado): nenhuma resposta/registro da anterior vale.
+            data.depth.screen.forget_image((*p_image).as_raw());
+            if !is_depth {
+                data.depth.images.lock().unwrap().remove(&(*p_image).as_raw());
+                data.depth.image_layouts.lock().unwrap().remove(&(*p_image).as_raw());
+            }
+        }
         if result == vk::Result::SUCCESS && is_depth {
             let info = ImageInfo {
                 width: c.extent.width,
@@ -67,15 +75,9 @@ pub(super) unsafe fn format_supports(data: &DeviceData, format: vk::Format, tili
 pub(super) unsafe extern "system" fn destroy_image(device: vk::Device, image: vk::Image, p_allocator: *const vk::AllocationCallbacks<'_>) {
     unsafe {
         let Some(data) = data_of(device.as_raw()) else { return };
-        let tracked = data.depth.images.lock().unwrap().remove(&image.as_raw()).is_some();
+        let tracked = data.depth.forget_image(image.as_raw());
         if tracked {
             crate::depth::resolve::forget_image(&data, image.as_raw());
-            data.depth.image_layouts.lock().unwrap().remove(&image.as_raw());
-            let mut chosen = data.depth.chosen.lock().unwrap();
-            if chosen.is_some_and(|c| c.image == image.as_raw()) {
-                *chosen = None;
-            }
-            drop(chosen);
             // Os efeitos construídos com esta imagem têm uma view dela: precisam sair antes de ela ser destruída.
             crate::effect::on_depth_image_destroyed(&data, image.as_raw());
         }
@@ -94,11 +96,16 @@ pub(super) unsafe extern "system" fn create_image_view(
         let result = (data.device.fp_v1_0().create_image_view)(device, p_create_info, p_allocator, p_view);
         if result == vk::Result::SUCCESS {
             let image = (*p_create_info).image.as_raw();
+            let view = (*p_view).as_raw();
             if data.depth.images.lock().unwrap().contains_key(&image) {
-                data.depth.views.lock().unwrap().insert((*p_view).as_raw(), image);
+                data.depth.views.lock().unwrap().insert(view, image);
+            } else {
+                data.depth.views.lock().unwrap().remove(&view);
             }
             if data.depth.is_on() && crate::effect::is_swapchain_image(&data, image) {
-                data.depth.screen.add_view((*p_view).as_raw());
+                data.depth.screen.add_view(view);
+            } else {
+                data.depth.screen.forget_view(view);
             }
         }
         result
@@ -119,11 +126,15 @@ pub(super) unsafe extern "system" fn create_framebuffer(
             // Framebuffer sem imagens (imageless) não tem views aqui: as views vêm em cada início de passe.
             if !c.p_attachments.is_null() && c.attachment_count > 0 {
                 let views: Vec<u64> = std::slice::from_raw_parts(c.p_attachments, c.attachment_count as usize).iter().map(|v| v.as_raw()).collect();
+                data.depth.screen.forget_framebuffer((*p_framebuffer).as_raw());
                 data.depth.screen.add_framebuffer((*p_framebuffer).as_raw(), &views);
                 let depth_views = data.depth.views.lock().unwrap();
                 if views.iter().any(|v| depth_views.contains_key(v)) {
                     drop(depth_views);
                     data.depth.framebuffers.lock().unwrap().insert((*p_framebuffer).as_raw(), views);
+                } else {
+                    drop(depth_views);
+                    data.depth.framebuffers.lock().unwrap().remove(&(*p_framebuffer).as_raw());
                 }
             }
         }
@@ -161,13 +172,16 @@ pub(super) unsafe extern "system" fn create_render_pass(
                 let subpasses = std::slice::from_raw_parts(c.p_subpasses, c.subpass_count as usize);
                 let attachments = std::slice::from_raw_parts(c.p_attachments, c.attachment_count as usize);
                 let found = subpasses.iter().filter(|s| !s.p_depth_stencil_attachment.is_null()).map(|s| (*s.p_depth_stencil_attachment).attachment).find(|a| *a != vk::ATTACHMENT_UNUSED);
-                if let Some(index) = found.filter(|i| (*i as usize) < attachments.len()) {
+                let recorded = found.filter(|i| (*i as usize) < attachments.len()).and_then(|index| {
                     let a = &attachments[index as usize];
-                    if is_depth_format(a.format) {
-                        data.depth.render_passes.lock().unwrap().insert(
-                            (*p_render_pass).as_raw(),
-                            RenderPassInfo { depth_attachment: index, load: load_op(a.load_op), store: store_op(a.store_op), final_layout: a.final_layout.as_raw() },
-                        );
+                    is_depth_format(a.format).then_some(RenderPassInfo { depth_attachment: index, load: load_op(a.load_op), store: store_op(a.store_op), final_layout: a.final_layout.as_raw() })
+                });
+                match recorded {
+                    Some(info) => {
+                        data.depth.render_passes.lock().unwrap().insert((*p_render_pass).as_raw(), info);
+                    }
+                    None => {
+                        data.depth.render_passes.lock().unwrap().remove(&(*p_render_pass).as_raw());
                     }
                 }
             }
@@ -206,13 +220,16 @@ pub(super) unsafe extern "system" fn create_render_pass2(
                 let subpasses = std::slice::from_raw_parts(c.p_subpasses, c.subpass_count as usize);
                 let attachments = std::slice::from_raw_parts(c.p_attachments, c.attachment_count as usize);
                 let found = subpasses.iter().filter(|s| !s.p_depth_stencil_attachment.is_null()).map(|s| (*s.p_depth_stencil_attachment).attachment).find(|a| *a != vk::ATTACHMENT_UNUSED);
-                if let Some(index) = found.filter(|i| (*i as usize) < attachments.len()) {
+                let recorded = found.filter(|i| (*i as usize) < attachments.len()).and_then(|index| {
                     let a = &attachments[index as usize];
-                    if is_depth_format(a.format) {
-                        data.depth.render_passes.lock().unwrap().insert(
-                            (*p_render_pass).as_raw(),
-                            RenderPassInfo { depth_attachment: index, load: load_op(a.load_op), store: store_op(a.store_op), final_layout: a.final_layout.as_raw() },
-                        );
+                    is_depth_format(a.format).then_some(RenderPassInfo { depth_attachment: index, load: load_op(a.load_op), store: store_op(a.store_op), final_layout: a.final_layout.as_raw() })
+                });
+                match recorded {
+                    Some(info) => {
+                        data.depth.render_passes.lock().unwrap().insert((*p_render_pass).as_raw(), info);
+                    }
+                    None => {
+                        data.depth.render_passes.lock().unwrap().remove(&(*p_render_pass).as_raw());
                     }
                 }
             }
@@ -250,9 +267,124 @@ pub(super) unsafe extern "system" fn create_graphics_pipelines(
                 };
                 if compare != Compare::Unknown {
                     map.insert(pipeline.as_raw(), compare);
+                } else {
+                    map.remove(&pipeline.as_raw());
                 }
             }
         }
+        result
+    }
+}
+
+// --- Destruições e ciclo de vida dos command buffers: sem estes ganchos os mapas acima só
+// cresciam, e um handle reusado pelo driver herdava o registro do objeto morto. A limpeza é
+// feita antes de repassar (o objeto ainda é o que o registro descreve) e vale mesmo com a
+// observação desligada: o registro pode ter sido feito quando ela estava ligada.
+
+pub(super) unsafe extern "system" fn destroy_image_view(device: vk::Device, view: vk::ImageView, p_allocator: *const vk::AllocationCallbacks<'_>) {
+    unsafe {
+        let Some(data) = data_of(device.as_raw()) else { return };
+        data.depth.forget_view(view.as_raw());
+        (data.device.fp_v1_0().destroy_image_view)(device, view, p_allocator);
+    }
+}
+
+pub(super) unsafe extern "system" fn destroy_framebuffer(device: vk::Device, framebuffer: vk::Framebuffer, p_allocator: *const vk::AllocationCallbacks<'_>) {
+    unsafe {
+        let Some(data) = data_of(device.as_raw()) else { return };
+        data.depth.forget_framebuffer(framebuffer.as_raw());
+        (data.device.fp_v1_0().destroy_framebuffer)(device, framebuffer, p_allocator);
+    }
+}
+
+pub(super) unsafe extern "system" fn destroy_render_pass(device: vk::Device, render_pass: vk::RenderPass, p_allocator: *const vk::AllocationCallbacks<'_>) {
+    unsafe {
+        let Some(data) = data_of(device.as_raw()) else { return };
+        data.depth.forget_render_pass(render_pass.as_raw());
+        (data.device.fp_v1_0().destroy_render_pass)(device, render_pass, p_allocator);
+    }
+}
+
+pub(super) unsafe extern "system" fn destroy_pipeline(device: vk::Device, pipeline: vk::Pipeline, p_allocator: *const vk::AllocationCallbacks<'_>) {
+    unsafe {
+        let Some(data) = data_of(device.as_raw()) else { return };
+        data.depth.forget_pipeline(pipeline.as_raw());
+        (data.device.fp_v1_0().destroy_pipeline)(device, pipeline, p_allocator);
+    }
+}
+
+pub(super) unsafe extern "system" fn create_command_pool(
+    device: vk::Device,
+    p_create_info: *const vk::CommandPoolCreateInfo<'_>,
+    p_allocator: *const vk::AllocationCallbacks<'_>,
+    p_pool: *mut vk::CommandPool,
+) -> vk::Result {
+    unsafe {
+        let Some(data) = data_of(device.as_raw()) else { return vk::Result::ERROR_DEVICE_LOST };
+        let result = (data.device.fp_v1_0().create_command_pool)(device, p_create_info, p_allocator, p_pool);
+        if result == vk::Result::SUCCESS {
+            // Pool novo num handle reusado não herda os command buffers do pool morto.
+            data.depth.forget_command_pool((*p_pool).as_raw());
+            data.depth.command_pools.track_pool((*p_pool).as_raw());
+        }
+        result
+    }
+}
+
+pub(super) unsafe extern "system" fn destroy_command_pool(device: vk::Device, pool: vk::CommandPool, p_allocator: *const vk::AllocationCallbacks<'_>) {
+    unsafe {
+        let Some(data) = data_of(device.as_raw()) else { return };
+        data.depth.forget_command_pool(pool.as_raw());
+        (data.device.fp_v1_0().destroy_command_pool)(device, pool, p_allocator);
+    }
+}
+
+pub(super) unsafe extern "system" fn reset_command_pool(device: vk::Device, pool: vk::CommandPool, flags: vk::CommandPoolResetFlags) -> vk::Result {
+    unsafe {
+        let Some(data) = data_of(device.as_raw()) else { return vk::Result::ERROR_DEVICE_LOST };
+        let result = (data.device.fp_v1_0().reset_command_pool)(device, pool, flags);
+        // Mesmo se o reset falhar, a gravação anterior não é mais confiável.
+        data.depth.reset_command_pool(pool.as_raw());
+        result
+    }
+}
+
+pub(super) unsafe extern "system" fn allocate_command_buffers(
+    device: vk::Device,
+    p_allocate_info: *const vk::CommandBufferAllocateInfo<'_>,
+    p_command_buffers: *mut vk::CommandBuffer,
+) -> vk::Result {
+    unsafe {
+        let Some(data) = data_of(device.as_raw()) else { return vk::Result::ERROR_DEVICE_LOST };
+        let result = (data.device.fp_v1_0().allocate_command_buffers)(device, p_allocate_info, p_command_buffers);
+        if result == vk::Result::SUCCESS && !p_allocate_info.is_null() && !p_command_buffers.is_null() {
+            let info = &*p_allocate_info;
+            let buffers: Vec<u64> = std::slice::from_raw_parts(p_command_buffers, info.command_buffer_count as usize).iter().map(|b| b.as_raw()).collect();
+            for &cmd in &buffers {
+                data.depth.forget_command_buffer(cmd);
+            }
+            data.depth.command_pools.track_buffers(info.command_pool.as_raw(), &buffers);
+        }
+        result
+    }
+}
+
+pub(super) unsafe extern "system" fn free_command_buffers(device: vk::Device, pool: vk::CommandPool, count: u32, p_command_buffers: *const vk::CommandBuffer) {
+    unsafe {
+        let Some(data) = data_of(device.as_raw()) else { return };
+        if !p_command_buffers.is_null() {
+            let buffers: Vec<u64> = std::slice::from_raw_parts(p_command_buffers, count as usize).iter().map(|b| b.as_raw()).collect();
+            data.depth.forget_command_buffers(pool.as_raw(), &buffers);
+        }
+        (data.device.fp_v1_0().free_command_buffers)(device, pool, count, p_command_buffers);
+    }
+}
+
+pub(super) unsafe extern "system" fn reset_command_buffer(cmd: vk::CommandBuffer, flags: vk::CommandBufferResetFlags) -> vk::Result {
+    unsafe {
+        let Some(data) = data_of(cmd.as_raw()) else { return vk::Result::ERROR_DEVICE_LOST };
+        let result = (data.device.fp_v1_0().reset_command_buffer)(cmd, flags);
+        data.depth.forget_command_buffer(cmd.as_raw());
         result
     }
 }

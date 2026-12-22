@@ -63,6 +63,50 @@ impl CmdMap {
     pub(crate) fn lock(&self, cmd: u64) -> std::sync::MutexGuard<'_, FastMap<u64, CmdState>> {
         self.shards[((cmd >> 4) ^ (cmd >> 11)) as usize % CMD_SHARDS].lock().unwrap()
     }
+
+    /// O command buffer foi liberado/resetado: o estado gravado não vale mais (e um handle
+    /// reusado não pode herdar passes de outro command buffer).
+    pub(crate) fn remove(&self, cmd: u64) {
+        self.lock(cmd).remove(&cmd);
+    }
+}
+
+/// Quais command buffers nasceram de cada pool. Sem isto, `vkDestroyCommandPool` e
+/// `vkResetCommandPool` não têm como saber quais estados de gravação apagar — os command
+/// buffers somem sem passar por `vkFreeCommandBuffers`.
+#[derive(Default)]
+pub(crate) struct CommandPools {
+    pools: Mutex<HashMap<u64, std::collections::HashSet<u64>>>,
+}
+
+impl CommandPools {
+    pub(crate) fn track_pool(&self, pool: u64) {
+        self.pools.lock().unwrap().entry(pool).or_default();
+    }
+
+    pub(crate) fn track_buffers(&self, pool: u64, buffers: &[u64]) {
+        self.pools.lock().unwrap().entry(pool).or_default().extend(buffers.iter().copied());
+    }
+
+    /// Os command buffers do pool (para resetar o estado de todos sem esquecer o pool).
+    pub(crate) fn buffers_of(&self, pool: u64) -> Vec<u64> {
+        self.pools.lock().unwrap().get(&pool).map(|b| b.iter().copied().collect()).unwrap_or_default()
+    }
+
+    /// Command buffers liberados: saem do pool. Devolve os que estavam anotados (os demais
+    /// também têm o estado apagado por quem chama: liberar é liberar).
+    pub(crate) fn forget_buffers(&self, pool: u64, buffers: &[u64]) {
+        if let Some(known) = self.pools.lock().unwrap().get_mut(&pool) {
+            for buffer in buffers {
+                known.remove(buffer);
+            }
+        }
+    }
+
+    /// O pool foi destruído: devolve os command buffers que morriam com ele.
+    pub(crate) fn forget_pool(&self, pool: u64) -> Vec<u64> {
+        self.pools.lock().unwrap().remove(&pool).map(|b| b.into_iter().collect()).unwrap_or_default()
+    }
 }
 
 /// Como os pipelines gráficos comparam a profundidade.
@@ -204,6 +248,7 @@ pub struct Depth {
     pub(crate) pipelines: std::sync::RwLock<FastMap<u64, Compare>>,
     pub(crate) screen: screen::Screen,
     pub(crate) cmds: CmdMap,
+    pub(crate) command_pools: CommandPools,
     pub(crate) frame: Mutex<FrameStats>,
     /// A última lista publicada (para só avisar quando muda).
     pub(crate) last_published: Mutex<Vec<observe::Candidate>>,
@@ -360,6 +405,7 @@ impl Depth {
             pipelines: std::sync::RwLock::new(FastMap::default()),
             screen: screen::Screen::default(),
             cmds: CmdMap::new(),
+            command_pools: CommandPools::default(),
             frame: Mutex::new(FrameStats::default()),
             last_published: Mutex::new(Vec::new()),
             chosen: Mutex::new(None),
@@ -446,6 +492,89 @@ impl Depth {
     pub fn chosen(&self) -> Option<Chosen> {
         *self.chosen.lock().unwrap()
     }
+
+    // --- Destruições: nenhum mapa pode guardar registro de objeto morto. Handle reusado pelo
+    // driver é comum (resize, recompilação de shader, troca de cena) e herdaria o registro
+    // velho: view associada à imagem errada, pipeline ao `compare` errado, e assim por diante.
+
+    /// `vkDestroyImageView`: sai dos mapas de profundidade e de tela, com os framebuffers que a citavam.
+    pub(crate) fn forget_view(&self, view: u64) {
+        self.views.lock().unwrap().remove(&view);
+        self.framebuffers.lock().unwrap().retain(|_, views| !views.contains(&view));
+        self.screen.forget_view(view);
+    }
+
+    /// `vkDestroyFramebuffer`.
+    pub(crate) fn forget_framebuffer(&self, framebuffer: u64) {
+        self.framebuffers.lock().unwrap().remove(&framebuffer);
+        self.screen.forget_framebuffer(framebuffer);
+    }
+
+    /// `vkDestroyRenderPass`.
+    pub(crate) fn forget_render_pass(&self, render_pass: u64) {
+        self.render_passes.lock().unwrap().remove(&render_pass);
+        self.screen.forget_render_pass(render_pass);
+    }
+
+    /// `vkDestroyPipeline`.
+    pub(crate) fn forget_pipeline(&self, pipeline: u64) {
+        self.pipelines.write().unwrap().remove(&pipeline);
+    }
+
+    /// `vkResetCommandBuffer`: a gravação anterior não vale mais.
+    pub(crate) fn forget_command_buffer(&self, cmd: u64) {
+        self.cmds.remove(cmd);
+    }
+
+    /// `vkFreeCommandBuffers`.
+    pub(crate) fn forget_command_buffers(&self, pool: u64, buffers: &[u64]) {
+        self.command_pools.forget_buffers(pool, buffers);
+        for &cmd in buffers {
+            self.cmds.remove(cmd);
+        }
+    }
+
+    /// `vkResetCommandPool`: todos os command buffers do pool voltam ao estado inicial, mas
+    /// continuam existindo (o pool continua anotado).
+    pub(crate) fn reset_command_pool(&self, pool: u64) {
+        for cmd in self.command_pools.buffers_of(pool) {
+            self.cmds.remove(cmd);
+        }
+    }
+
+    /// `vkDestroyCommandPool`: os command buffers do pool morrem com ele.
+    pub(crate) fn forget_command_pool(&self, pool: u64) {
+        for cmd in self.command_pools.forget_pool(pool) {
+            self.cmds.remove(cmd);
+        }
+    }
+
+    /// `vkDestroyImage` de uma imagem qualquer: limpa o que a citava. Devolve `true` se era uma
+    /// imagem de profundidade anotada (quem chama ainda precisa avisar os efeitos).
+    pub(crate) fn forget_image(&self, image: u64) -> bool {
+        let tracked = self.images.lock().unwrap().remove(&image).is_some();
+        self.image_layouts.lock().unwrap().remove(&image);
+        self.views.lock().unwrap().retain(|_, owner| *owner != image);
+        self.screen.forget_image(image);
+        // A cópia da hora dos efeitos não pode ler de uma imagem destruída (nem de um handle
+        // reusado por outra imagem): `live`, a escolhida e a observada saem junto.
+        {
+            let mut live = self.live.lock().unwrap();
+            if live.is_some_and(|l| l.image == image) {
+                *live = None;
+            }
+        }
+        {
+            let mut chosen = self.chosen.lock().unwrap();
+            if chosen.is_some_and(|c| c.image == image) {
+                *chosen = None;
+            }
+        }
+        if self.watched_image.load(Ordering::Relaxed) == image {
+            self.watched_image.store(0, Ordering::Relaxed);
+        }
+        tracked
+    }
 }
 
 /// `VkFormat` de profundidade (com ou sem estêncil)?
@@ -483,5 +612,84 @@ pub(crate) fn compare_of(op: vk::CompareOp) -> Compare {
         vk::CompareOp::GREATER | vk::CompareOp::GREATER_OR_EQUAL => Compare::Greater,
         vk::CompareOp::LESS | vk::CompareOp::LESS_OR_EQUAL => Compare::Less,
         _ => Compare::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn depth() -> Depth {
+        unsafe extern "system" fn no_next(_: vk::Device, _: *const std::ffi::c_char) -> vk::PFN_vkVoidFunction {
+            None
+        }
+        Depth::new(no_next, vk::Device::null())
+    }
+
+    /// Criar, destruir e reusar o mesmo handle: o objeto novo não herda registro nenhum do velho.
+    #[test]
+    fn destroyed_objects_do_not_leave_registrations_for_a_reused_handle() {
+        let depth = depth();
+        // Uma imagem de profundidade com view, framebuffer, render pass e pipeline anotados.
+        depth.images.lock().unwrap().insert(100, ImageInfo { width: 8, height: 4, format: 0, samples: 1, sampled: true });
+        depth.views.lock().unwrap().insert(101, 100);
+        depth.framebuffers.lock().unwrap().insert(102, vec![101]);
+        depth.render_passes.lock().unwrap().insert(103, RenderPassInfo { depth_attachment: 0, load: LoadOp::Clear, store: StoreOp::Store, final_layout: 0 });
+        depth.pipelines.write().unwrap().insert(104, Compare::Greater);
+        depth.screen.add_view(101);
+        depth.screen.add_framebuffer(102, &[101]);
+        depth.screen.add_render_pass(103, vec![LoadOp::Clear]);
+        assert!(depth.screen.is_image(100, || true));
+        *depth.live.lock().unwrap() = Some(Live { image: 100, format: 0, width: 8, height: 4 });
+        *depth.chosen.lock().unwrap() = Some(Chosen { image: 100, format: 0, layout: 1, width: 8, height: 4, linear: false });
+        depth.watched_image.store(100, Ordering::Relaxed);
+
+        depth.forget_view(101);
+        assert!(depth.views.lock().unwrap().is_empty());
+        assert!(depth.framebuffers.lock().unwrap().is_empty(), "framebuffer que citava a view sai junto");
+        assert!(!depth.screen.is_view(101));
+
+        depth.forget_framebuffer(102);
+        depth.forget_render_pass(103);
+        depth.forget_pipeline(104);
+        assert!(depth.render_passes.lock().unwrap().is_empty());
+        assert!(depth.pipelines.read().unwrap().is_empty());
+
+        assert!(depth.forget_image(100), "era imagem de profundidade anotada");
+        assert!(depth.images.lock().unwrap().is_empty());
+        assert!(depth.live.lock().unwrap().is_none(), "a cópia do present não lê imagem destruída");
+        assert!(depth.chosen().is_none());
+        assert_eq!(depth.watched_image.load(Ordering::Relaxed), 0);
+        assert!(!depth.screen.is_image(100, || false), "handle reusado pergunta de novo");
+        assert!(!depth.forget_image(100), "segunda vez não é mais anotada");
+    }
+
+    #[test]
+    fn command_pool_lifecycle_clears_recording_state() {
+        let depth = depth();
+        depth.command_pools.track_pool(200);
+        depth.command_pools.track_buffers(200, &[201, 202, 203]);
+        for cmd in [201, 202, 203] {
+            depth.cmds.lock(cmd).insert(cmd, CmdState::default());
+        }
+        // Reset de um command buffer: só ele perde o estado.
+        depth.forget_command_buffer(201);
+        assert!(!depth.cmds.lock(201).contains_key(&201));
+        assert!(depth.cmds.lock(202).contains_key(&202));
+        // Reset do pool: todos perdem o estado, mas o pool continua conhecido.
+        depth.cmds.lock(201).insert(201, CmdState::default());
+        depth.reset_command_pool(200);
+        for cmd in [201, 202, 203] {
+            assert!(!depth.cmds.lock(cmd).contains_key(&cmd));
+        }
+        assert_eq!(depth.command_pools.buffers_of(200).len(), 3);
+        // Liberar um e destruir o pool: o resto morre com o pool.
+        depth.cmds.lock(202).insert(202, CmdState::default());
+        depth.cmds.lock(203).insert(203, CmdState::default());
+        depth.forget_command_buffers(200, &[202]);
+        assert!(!depth.cmds.lock(202).contains_key(&202));
+        depth.forget_command_pool(200);
+        assert!(!depth.cmds.lock(203).contains_key(&203), "command buffer do pool destruído não deixa estado");
+        assert!(depth.command_pools.buffers_of(200).is_empty());
     }
 }
