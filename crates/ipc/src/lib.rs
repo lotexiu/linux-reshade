@@ -195,6 +195,45 @@ pub(crate) fn open_private_read(path: &std::path::Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Grava um arquivo de controle/marcador sem seguir symlink e sem truncar um alvo plantado: abre
+/// com `O_NOFOLLOW` (link vira erro), confere regular/UID e só então trunca o próprio arquivo.
+pub(crate) fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(path)?;
+    let meta = file.metadata()?;
+    check_private_file(path, &meta)?;
+    if meta.mode() & 0o077 != 0 {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    file.set_len(0)?;
+    file.write_all(bytes)
+}
+
+/// Um marcador só vale se é arquivo regular do próprio usuário (symlink plantado não liga nada).
+pub(crate) fn private_file_exists(path: &std::path::Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.uid() == rustix::process::getuid().as_raw())
+}
+
+/// Lê um arquivo de controle pequeno com limite, sem seguir symlink e sem bloquear em FIFO: é a
+/// leitura que a layer faz dentro do jogo, onde arquivo enorme/infinito travaria o present.
+/// `None` se não existe, não é confiável, passa de `max` bytes ou não é UTF-8.
+pub fn read_control_file(path: &std::path::Path, max: usize) -> Option<String> {
+    use std::io::Read;
+    let file = open_private_read(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(max as u64 + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > max {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 fn check_private_file(path: &std::path::Path, meta: &fs::Metadata) -> io::Result<()> {
     if !meta.is_file() {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, fmt("{} is not a regular file", &[&path.display()])));

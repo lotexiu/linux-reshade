@@ -71,11 +71,11 @@ pub(super) fn poll_pick(data: &DeviceData) {
         return;
     }
     let Some(id) = crate::status::id() else { return };
-    let text = std::fs::read_to_string(ipc::state_dir().join(format!("depth-pick-{id}"))).unwrap_or_default();
+    let text = ipc::read_control_file(&ipc::state_dir().join(format!("depth-pick-{id}")), 1024).unwrap_or_default();
     let number = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')?.trim().parse::<u32>().ok()).filter(|n| *n > 0);
     let pick = crate::depth::Pick { candidate: number("candidate"), pass: number("pass"), clear: number("clear") };
     // Os ajustes de política (`lrctl depth policy`) valem na hora.
-    let policy_text = std::fs::read_to_string(ipc::state_dir().join(format!("depth-policy-{id}"))).unwrap_or_default();
+    let policy_text = ipc::read_control_file(&ipc::state_dir().join(format!("depth-policy-{id}")), 4096).unwrap_or_default();
     let flag = |key: &str| policy_text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=').map(|v| v.trim() == "on").filter(|_| matches!(l.split_once('=').map(|(_, v)| v.trim()), Some("on" | "off"))));
     let policy = crate::depth::Policy { split: flag("split"), copy: flag("copy"), snapshot: flag("snapshot"), resignal: flag("resignal") };
     {
