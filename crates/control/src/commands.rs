@@ -128,7 +128,7 @@ fn config_command(init: bool, dir: Option<PathBuf>) -> ExitCode {
 }
 
 fn describe_bundle(bundle: &Bundle) -> String {
-    let t = bundle.manifest.target;
+    let t = &bundle.manifest.target;
     let names: Vec<&str> = bundle.manifest.techniques.iter().map(|t| t.name.as_str()).collect();
     fmt("{} ({}x{}, technique(s): {})", &[&bundle.manifest.source, &t.width, &t.height, &names.join(", ")])
 }

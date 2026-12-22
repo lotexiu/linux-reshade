@@ -10,6 +10,29 @@ pub const MAX_UNIFORM_BYTES: u32 = 16384;
 /// Máximo de anexos de cor por passe.
 pub const MAX_RENDER_TARGETS: usize = 8;
 
+// Tetos de contagem do manifesto: um bundle corrompido/malicioso de 4 MiB não pode declarar
+// milhares de itens para o runtime alocar/compilar/ler dentro do processo do jogo. Os tetos são
+// folgados para efeitos reais (os maiores da comunidade ficam bem abaixo) e só barram abuso.
+const MAX_ENTRY_POINTS: usize = 256;
+const MAX_TEXTURES: usize = 256;
+const MAX_SAMPLERS: usize = 512;
+const MAX_STORAGES: usize = 256;
+const MAX_UNIFORMS: usize = 1024;
+const MAX_TECHNIQUES: usize = 64;
+const MAX_PASSES_PER_TECHNIQUE: usize = 256;
+const MAX_TOTAL_PASSES: usize = 1024;
+const MAX_BINDINGS_PER_PASS: usize = 128;
+const MAX_BLEND_STATES: usize = 64;
+const MAX_ANNOTATIONS: usize = 512;
+const MAX_DEFINES: usize = 512;
+
+fn check_count(what: &str, len: usize, max: usize) -> Result<(), Error> {
+    if len > max {
+        return Err(invalid(fmt("{} {} (maximum {})", &[&len, &what, &max])));
+    }
+    Ok(())
+}
+
 fn invalid(why: impl Into<String>) -> Error {
     Error::Invalid(why.into())
 }
@@ -42,6 +65,18 @@ impl Manifest {
         if self.target.width == 0 || self.target.height == 0 {
             return Err(invalid(tr("target with zero width or height")));
         }
+        match self.target.color_space.as_deref() {
+            None | Some("srgb") => {}
+            Some(other) => return Err(unsupported(fmt("color_space {} (only srgb is compiled and applied)", &[&format!("{other:?}")]))),
+        }
+        check_count("entry points", self.entry_points.len(), MAX_ENTRY_POINTS)?;
+        check_count("textures", self.textures.len(), MAX_TEXTURES)?;
+        check_count("samplers", self.samplers.len(), MAX_SAMPLERS)?;
+        check_count("storages", self.storages.len(), MAX_STORAGES)?;
+        check_count("uniforms", self.uniforms.len(), MAX_UNIFORMS)?;
+        check_count("techniques", self.techniques.len(), MAX_TECHNIQUES)?;
+        check_count("defines", self.defines.len(), MAX_DEFINES)?;
+        check_count("passes", self.techniques.iter().map(|t| t.passes.len()).sum(), MAX_TOTAL_PASSES)?;
         if self.total_uniform_size > MAX_UNIFORM_BYTES {
             return Err(unsupported(fmt("uniform buffer of {} bytes (maximum {})", &[&self.total_uniform_size, &MAX_UNIFORM_BYTES])));
         }
@@ -77,6 +112,7 @@ impl Manifest {
             if t.levels == 0 {
                 return Err(invalid(fmt("texture {} with 0 levels", &[&format!("{:?}", t.name)])));
             }
+            check_count("annotations", t.annotations.len(), MAX_ANNOTATIONS)?;
         }
 
         for st in &self.storages {
@@ -87,6 +123,10 @@ impl Manifest {
         for s in &self.samplers {
             if !textures.contains(s.texture.as_str()) {
                 return Err(invalid(format!("sampler {:?} usa a textura inexistente {:?}", s.name, s.texture)));
+            }
+            // NaN/inf (um `1e999` no JSON vira inf no f32) não pode ir ao VkSampler.
+            if !s.min_lod.is_finite() || !s.max_lod.is_finite() || !s.lod_bias.is_finite() {
+                return Err(invalid(fmt("sampler {} with non-finite LOD values", &[&format!("{:?}", s.name)])));
             }
         }
 
@@ -105,12 +145,15 @@ impl Manifest {
             if end > self.total_uniform_size {
                 return Err(invalid(fmt("uniform {} ends at {}, beyond total_uniform_size", &[&format!("{:?}", u.name), &end])));
             }
+            check_count("annotations", u.annotations.len(), MAX_ANNOTATIONS)?;
         }
 
         if self.techniques.is_empty() {
             return Err(invalid(tr("bundle without any technique")));
         }
         for tech in &self.techniques {
+            check_count("passes", tech.passes.len(), MAX_PASSES_PER_TECHNIQUE)?;
+            check_count("annotations", tech.annotations.len(), MAX_ANNOTATIONS)?;
             if tech.passes.is_empty() {
                 return Err(invalid(fmt("technique {} without passes", &[&format!("{:?}", tech.name)])));
             }
@@ -127,6 +170,9 @@ impl Manifest {
 
     fn validate_pass(&self, tech: &str, index: usize, pass: &Pass, entries: &HashSet<&str>) -> Result<(), Error> {
         let at = fmt("technique {}, pass {}", &[&format!("{:?}", tech), &index]);
+        check_count("sampler bindings", pass.samplers.len(), MAX_BINDINGS_PER_PASS)?;
+        check_count("storage bindings", pass.storages.len(), MAX_BINDINGS_PER_PASS)?;
+        check_count("blend states", pass.blend.len(), MAX_BLEND_STATES)?;
         if pass.compute_entry.is_some() {
             return self.validate_compute_pass(&at, pass, entries);
         }
@@ -151,7 +197,9 @@ impl Manifest {
             if !tex.render_target {
                 return Err(invalid(fmt("{}: texture {} is not a render target", &[&at, &format!("{:?}", rt)])));
             }
-            targets.insert(rt.as_str());
+            if !targets.insert(rt.as_str()) {
+                return Err(invalid(fmt("{}: render target {} used twice in the same pass", &[&at, &format!("{:?}", rt)])));
+            }
         }
         if pass.blend.len() < pass.render_targets.len().max(1) {
             return Err(invalid(fmt("{}: blend states are missing", &[&at])));
