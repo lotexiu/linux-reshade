@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Utilitário de desenvolvimento. Idempotente; serve para trocar de máquina sem esforço.
-# Uso: scripts/dev.sh <setup|doctor|build|install|uninstall|run|smoke|validate|smoke-steam|smoke-auto|smoke-layer|smoke-preset|smoke-depth|smoke-depth-effect|smoke-compute|smoke-dynamic|flatpak-layer|daemon|panel|panel-smoke|ui-smoke|hotkey|game-options|fx-tool|fx-compile|fx-test|fx-survey|fx-golden|xid|xid-watch|placement|logs> [args]
+# Uso: scripts/dev.sh <setup|doctor|build|install|uninstall|run|smoke|validate|smoke-steam|smoke-auto|smoke-layer|smoke-preset|smoke-depth|smoke-depth-effect|smoke-compute|smoke-dynamic|smoke-resize|flatpak-layer|daemon|panel|panel-smoke|ui-smoke|hotkey|game-options|fx-tool|fx-compile|fx-test|fx-survey|fx-golden|xid|xid-watch|placement|logs> [args]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -740,6 +740,42 @@ cmd_smoke_dynamic() {
   [ "$ok" = 1 ] && say "smoke (renderização dinâmica): passou" || { warn "smoke (renderização dinâmica): falhou ($tmp)"; echo "$out" | head -10; exit 1; }
 }
 
+# Teste do resize durante a criação da cadeia: um app headless recria o swapchain (com
+# `oldSwapchain`) enquanto a thread `lr-build` ainda cria a cadeia do antigo — o cenário do
+# segfault na RTX 3060. O atraso de teste (`LINUX_RESHADE_TEST_BUILD_DELAY_MS`) segura a
+# criação para a recriação cair no meio dela em toda volta; a conferência é a ordem no log:
+# nenhuma recriação pode aposentar um swapchain cuja criação ainda não terminou.
+cmd_smoke_resize() {
+  say "smoke (resize durante a criação): recria o swapchain com a cadeia do antigo ainda sendo criada"
+  cmd_install
+  cmd_build -p linux-reshade-control
+  cargo build --release -p linux-reshade-layer --example resize_during_build >/dev/null 2>&1 || { warn "não compilei o exemplo"; exit 1; }
+  prepare_smoke_bundle
+  local lrctl="$ROOT/target/release/lrctl" tmp out; tmp="$(mktemp -d)"
+  export LINUX_RESHADE_STATE_DIR="$tmp/state"
+  trap smoke_cleanup EXIT
+  "$lrctl" off >/dev/null; "$lrctl" use none >/dev/null; "$lrctl" on >/dev/null
+  out="$(LINUX_RESHADE=1 LINUX_RESHADE_BUNDLE="$ROOT/build/bundles/Sepia-{W}x{H}" LINUX_RESHADE_TEST_BUILD_DELAY_MS=250 \
+    LINUX_RESHADE_LOG="$tmp/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' RESIZE_ITERS=20 \
+    timeout 120 "$ROOT/target/release/examples/resize_during_build" 2>&1)" || { warn "smoke (resize): o app falhou"; echo "$out" | head -10; exit 1; }
+  "$lrctl" off >/dev/null
+  local ok=1
+  check() { if eval "$2"; then printf '  ok     %s\n' "$1"; else printf '  FALHOU %s\n' "$1"; ok=0; fi; }
+  check "o app terminou as recriações" 'grep -q "resize_during_build: 20 recriações" <<<"$out"'
+  check "a validation layer não reclamou de nada" '! grep -q "VUID" <<<"$out"'
+  check "a cadeia foi criada e instalada" 'grep -q "efeito criado" "$tmp/log.txt"'
+  # A ordem no log: uma criação começada e não terminada não pode ser aposentada por um resize.
+  local overlap
+  overlap="$(awk '
+    /criação da cadeia iniciada/ { if (match($0, /swapchain=0x[0-9a-f]+/)) building[substr($0, RSTART + 10, RLENGTH - 10)] = 1 }
+    /criação da cadeia terminou/ { if (match($0, /swapchain=0x[0-9a-f]+/)) delete building[substr($0, RSTART + 10, RLENGTH - 10)] }
+    /vkCreateSwapchainKHR pedido:/ { if (match($0, /antigo=0x[0-9a-f]+/)) { old = substr($0, RSTART + 7, RLENGTH - 7); if (old in building) n++ } }
+    END { print n + 0 }' "$tmp/log.txt")"
+  printf '  recriações com a criação do antigo em andamento: %s\n' "$overlap"
+  check "nenhum resize aposentou swapchain com criação em andamento" '[ "$overlap" = 0 ]'
+  [ "$ok" = 1 ] && say "smoke (resize durante a criação): passou" || { warn "smoke (resize durante a criação): falhou ($tmp)"; exit 1; }
+}
+
 # Garante um daemon desta build: o `lrctl daemon-ensure` compara o carimbo do executável que o daemon em execução publicou na trava
 # com o do `target/release/lrctl` e troca o que sobrou de outra build (inclusive o de um AppImage antigo, que mora noutro caminho).
 ensure_daemon() {
@@ -962,6 +998,7 @@ case "${1:-}" in
   smoke-depth-effect) cmd_smoke_depth_effect ;;
   smoke-compute) cmd_smoke_compute ;;
   smoke-dynamic) cmd_smoke_dynamic ;;
+  smoke-resize) cmd_smoke_resize ;;
   flatpak-layer) shift; cmd_flatpak_layer "$@" ;;
   daemon)    cmd_daemon ;;
   panel)     shift; cmd_panel "$@" ;;

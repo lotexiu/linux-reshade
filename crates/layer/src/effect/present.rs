@@ -3,6 +3,12 @@
 use super::*;
 use vk_layer::guard::MutexRecover as _;
 
+/// Atraso de teste da thread de criação (ver o uso em `process`); lido uma vez só.
+fn test_build_delay() -> Option<std::time::Duration> {
+    static DELAY: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
+    *DELAY.get_or_init(|| std::env::var("LINUX_RESHADE_TEST_BUILD_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()).filter(|ms| *ms > 0).map(std::time::Duration::from_millis))
+}
+
 /// Trata um present: atualiza o estado do efeito do swapchain (sempre) e, com os efeitos ligados,
 /// aplica o efeito. Devolve o semáforo que o present deve esperar no lugar dos originais; `None`
 /// significa "apresente como o jogo pediu".
@@ -125,11 +131,22 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
             let incremental = plan.is_some();
             let steps_for_job = fx.steps.clone();
             let (result_tx, result_rx) = std::sync::mpsc::channel();
+            let owner = swapchain.as_raw();
             let work = move || {
+                // Teste do resize durante a criação (`scripts/dev.sh smoke-resize`):
+                // `LINUX_RESHADE_TEST_BUILD_DELAY_MS` segura a thread de criação antes de ela
+                // tocar nas imagens, para a recriação do swapchain cair no meio da criação
+                // de forma determinística, sem depender do tempo de compilação do driver.
+                if let Some(delay) = test_build_delay() {
+                    std::thread::sleep(delay);
+                }
                 let out = SendOut(match plan {
                     Some(SendPlan(reuse, shared)) => build_partial(args, reuse, shared),
                     None => build_chain(args).map(Output::Full).map_err(|why| Failure { why, shared: None }),
                 });
+                // Antes de entregar: quem espera o resultado (present, destroy, resize) só
+                // acorda depois desta linha, e o log separa "ainda criando" de "terminou".
+                log!("criação da cadeia terminou (swapchain={owner:#x})");
                 let _ = result_tx.send(out);
             };
             match std::thread::Builder::new().name("lr-build".into()).spawn(work) {
