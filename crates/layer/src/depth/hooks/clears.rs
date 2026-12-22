@@ -221,7 +221,6 @@ pub(super) unsafe extern "system" fn cmd_clear_attachments(cmd: vk::CommandBuffe
         };
         observe(&data, "vkCmdClearAttachments", || {
         if data.depth.is_on() && !p_attachments.is_null() && std::slice::from_raw_parts(p_attachments, count as usize).iter().any(|a| a.aspect_mask.intersects(vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL)) {
-            data.depth.frame_clear_attachments.fetch_add(1, Ordering::Relaxed);
             // A limpeza é dentro do passe em gravação: se é sobre a imagem observada, é uma limpeza dela.
             let (image, copy, scopes) = match data.depth.cmds.lock(cmd.as_raw()).get(&cmd.as_raw()) {
                 Some(state) => (state.current.map_or(0, |p| p.image), state.rendering.clone(), state.open_scopes),
@@ -250,7 +249,7 @@ pub(super) unsafe extern "system" fn cmd_clear_attachments(cmd: vk::CommandBuffe
                             base_layer: rect.map_or(0, |r| r.base_array_layer),
                             layer_count: rect.map_or(0, |r| r.layer_count),
                             partial,
-                            splittable: copy.is_some(),
+                            splittable: scopes == 0 && copy.as_ref().is_some_and(|c| c.blocked.is_none()),
                             counted: true,
                             ..Default::default()
                         });
@@ -308,7 +307,6 @@ pub(super) unsafe extern "system" fn cmd_clear_depth_stencil_image(
         };
         observe(&data, "vkCmdClearDepthStencilImage", || {
             if data.depth.is_on() && data.depth.images.lock_recover().contains_key(&image.as_raw()) {
-                data.depth.frame_clear_images.fetch_add(1, Ordering::Relaxed);
                 // Evento certo por sub-recurso: aspecto e camadas/mips dizem se é parcial ou só-estêncil.
                 let info = data.depth.images.lock_recover().get(&image.as_raw()).copied();
                 if !p_ranges.is_null() {
