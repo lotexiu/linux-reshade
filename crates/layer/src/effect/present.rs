@@ -67,7 +67,7 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
                 fx.retire(&data.device);
                 data.depth.chain_rebuilds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 *data.depth.last_key_change.lock_recover() = format!("{old:x?} -> {now:x?}");
-                log!("profundidade para os efeitos mudou: cadeia será reconstruída");
+                log!("cadeia: reconstrução pedida (motivo=profundidade escolhida mudou {old:x?} -> {now:x?}, swapchain={:#x})", fx.handle);
             }
         }
 
@@ -134,7 +134,7 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
             };
             match std::thread::Builder::new().name("lr-build".into()).spawn(work) {
                 Ok(thread) => {
-                    log!("criação da cadeia iniciada noutra thread ({} etapa(s){})", fx.steps.len(), if incremental { ", só as que mudaram" } else { "" });
+                    log!("criação da cadeia iniciada noutra thread ({} etapa(s){}, epoch={epoch}, swapchain={:#x} {}x{}, profundidade={:?})", fx.steps.len(), if incremental { ", só as que mudaram" } else { "" }, swapchain.as_raw(), fx.extent.width, fx.extent.height, depth.map(|d| d.image));
                     fx.fx = Fx::Building(Job { thread: Some(thread), result: Some(result_rx), steps: steps_for_job, incremental, signature, depth_image: depth.map(|d| d.image), depth_key: depth_key_now, started: Instant::now() });
                 }
                 Err(e) => {
@@ -249,7 +249,7 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
         // A execução anterior desta imagem precisa ter terminado antes de reenviar o mesmo buffer.
         let fence = built.fences[index];
         if data.device.wait_for_fences(&[fence], true, FENCE_TIMEOUT_NS).is_err() || data.device.reset_fences(&[fence]).is_err() {
-            log!("efeito pulado: a execução anterior da imagem {index} não terminou");
+            log!("efeito pulado: a execução anterior da imagem {index} não terminou (fence não sinalizou em {} ms)", FENCE_TIMEOUT_NS / 1_000_000);
             return None;
         }
 

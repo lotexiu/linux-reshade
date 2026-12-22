@@ -46,7 +46,12 @@ pub fn wait_cleanups(device: u64, timeout: std::time::Duration) -> bool {
     while pending_cleanups(device) > 0 && started.elapsed() < timeout {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    pending_cleanups(device) == 0
+    let done = pending_cleanups(device) == 0;
+    // Evento, não quadro: só registra quando esperou de verdade ou estourou o prazo.
+    if started.elapsed() >= std::time::Duration::from_millis(10) || !done {
+        log!("espera das limpezas em segundo plano do dispositivo {device:#x}: {} ms ({})", started.elapsed().as_millis(), if done { "terminaram" } else { "prazo estourado" });
+    }
+    done
 }
 
 /// Destrói o resultado de uma criação de cadeia que nunca foi enviada à GPU: a cadeia inteira, os
