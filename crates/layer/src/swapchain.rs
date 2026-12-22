@@ -95,6 +95,11 @@ pub unsafe extern "system" fn destroy_swapchain(
         crate::effect::wait_cleanups(std::time::Duration::from_secs(10));
         let removed = data.swapchains.lock().unwrap().remove(&swapchain.as_raw());
         if let Some(mut fx) = removed {
+            // As imagens morrem com o swapchain: a resposta cacheada de "é imagem de swapchain?"
+            // não pode valer para um handle reusado depois.
+            for image in fx.image_handles() {
+                data.depth.screen.forget_image(image);
+            }
             // Um present anterior pode ainda estar executando o efeito: `destroy` espera as fences da cadeia.
             fx.destroy(&data.device);
         }

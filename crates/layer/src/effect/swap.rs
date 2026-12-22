@@ -10,6 +10,11 @@ impl SwapchainFx {
         fx
     }
 
+    /// As imagens do swapchain (handles brutos), para esquecer registros delas na destruição.
+    pub fn image_handles(&self) -> Vec<u64> {
+        self.images.iter().map(|i| i.as_raw()).collect()
+    }
+
     pub(super) fn status(&self) -> SwapchainStatus {
         SwapchainStatus {
             width: self.extent.width,
