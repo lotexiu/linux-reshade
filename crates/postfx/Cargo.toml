@@ -3,6 +3,7 @@ name = "postfx"
 description = "Passes de pós-processamento em Vulkan sobre as imagens de um swapchain (ou de qualquer alvo)"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]

@@ -3,6 +3,7 @@ name = "shortcuts-portal"
 description = "Backend de atalhos globais via org.freedesktop.portal.GlobalShortcuts (Wayland/GNOME/KDE)"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]

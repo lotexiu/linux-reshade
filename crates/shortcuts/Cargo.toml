@@ -3,6 +3,7 @@ name = "shortcuts"
 description = "Modelo de atalhos, regra de scopes e trait de backend (só depende do i18n, para as mensagens)"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
