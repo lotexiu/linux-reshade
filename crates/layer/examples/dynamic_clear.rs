@@ -5,7 +5,8 @@
 //!
 //! Variantes (variáveis de ambiente): `DYN_QUERY` (consulta aberta: não partir), `DYN_DONTCARE` (profundidade
 //! `DONT_CARE`), `DYN_MSAA=N`, `DYN_COLOR_DONTCARE` (cor `DONT_CARE` + readback do pixel que só a primeira metade
-//! desenha), `DYN_ATTACH_PNEXT` (estrutura encadeada no anexo de cor: não partir), `DYN_STENCIL_DONTCARE` (anexo de
+//! desenha), `DYN_ATTACH_PNEXT` (estrutura encadeada que a layer não conhece no anexo de cor: não partir), `DYN_FEEDBACK_LOOP`
+//! (`VkAttachmentFeedbackLoopInfoEXT` em todos os anexos, como o DXVK 3: partir e repeti-la), `DYN_STENCIL_DONTCARE` (anexo de
 //! estêncil separado `DONT_CARE`), `DYN_COLOR_TRANSIENT` (cor transitória `DONT_CARE`: não dá para preservar, não partir), `DYN_DEPTH_FORMAT=d24|d16`
 //! (formato da profundidade; com `DYN_MSAA`, a foto resolvida da layer é D32 e o formato publicado tem de ser o dela) e
 //! `DYN_RECREATE=N` (um passe só, sem limpezas no meio, e a profundidade destruída e recriada a cada N quadros, depois de um quadro sem cena).
@@ -45,15 +46,25 @@ fn recreate_every() -> Option<usize> {
     std::env::var("DYN_RECREATE").ok().and_then(|v| v.parse().ok()).filter(|&n| n > 0)
 }
 
-/// `VkRenderingAttachmentFlagsInfoKHR` (de `VK_KHR_dynamic_rendering_local_read`), que o `ash` desta versão ainda não
-/// expõe: uma estrutura encadeada de verdade no `pNext` de um anexo, para a layer recusar partir o passe em vez de a
-/// descartar em silêncio ao reabri-lo.
+/// Uma estrutura encadeada no `pNext` de um anexo: um cabeçalho e um inteiro. Com um `sType` que ninguém conhece (`DYN_ATTACH_PNEXT`), a
+/// layer tem de recusar partir o passe em vez de a descartar em silêncio ao reabri-lo; com o de `VkAttachmentFeedbackLoopInfoEXT`
+/// (`DYN_FEEDBACK_LOOP`), tem de repeti-la. O `ash` desta versão não expõe nenhuma das duas.
 #[repr(C)]
-struct RenderingAttachmentFlagsInfo {
+struct AttachmentStruct {
     s_type: vk::StructureType,
     p_next: *const std::ffi::c_void,
-    flags: u32,
+    value: u32,
 }
+
+/// `VkPhysicalDeviceUnifiedImageLayoutsFeaturesKHR`: a extensão que define `VkAttachmentFeedbackLoopInfoEXT`.
+#[repr(C)]
+struct UnifiedImageLayoutsFeatures {
+    s_type: vk::StructureType,
+    p_next: *mut std::ffi::c_void,
+    unified_image_layouts: vk::Bool32,
+    unified_image_layouts_video: vk::Bool32,
+}
+unsafe impl vk::ExtendsDeviceCreateInfo for UnifiedImageLayoutsFeatures {}
 
 fn spv(bytes: &[u8]) -> Vec<u32> {
     ash::util::read_spv(&mut std::io::Cursor::new(bytes)).expect("SPIR-V")
@@ -98,9 +109,18 @@ unsafe fn run() {
         if attach_pnext {
             device_extensions.push(c"VK_KHR_dynamic_rendering_local_read".as_ptr());
         }
+        let feedback_loop = flag("DYN_FEEDBACK_LOOP");
+        assert!(!feedback_loop || !attach_pnext, "DYN_FEEDBACK_LOOP não combina com DYN_ATTACH_PNEXT");
+        let mut unified = UnifiedImageLayoutsFeatures { s_type: vk::StructureType::from_raw(1_000_527_000), p_next: std::ptr::null_mut(), unified_image_layouts: vk::TRUE, unified_image_layouts_video: vk::FALSE };
+        if feedback_loop {
+            device_extensions.push(c"VK_KHR_unified_image_layouts".as_ptr());
+        }
         let mut device_info = vk::DeviceCreateInfo::default().queue_create_infos(&queues).enabled_extension_names(&device_extensions).push_next(&mut v13);
         if attach_pnext {
             device_info = device_info.push_next(&mut local_read);
+        }
+        if feedback_loop {
+            device_info = device_info.push_next(&mut unified);
         }
         let device = instance.create_device(physical, &device_info, None).expect("dispositivo lógico");
         let queue = device.get_device_queue(family, 0);
@@ -354,17 +374,21 @@ unsafe fn run() {
             if msaa {
                 color_info = color_info.resolve_mode(vk::ResolveModeFlags::AVERAGE).resolve_image_view(color_views[index as usize]).resolve_image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
             }
-            let attachment_flags = RenderingAttachmentFlagsInfo { s_type: vk::StructureType::from_raw(1_000_232_003), p_next: std::ptr::null(), flags: 0 };
-            if attach_pnext {
-                color_info.p_next = &attachment_flags as *const RenderingAttachmentFlagsInfo as *const std::ffi::c_void;
+            let chained = AttachmentStruct { s_type: vk::StructureType::from_raw(if feedback_loop { 1_000_527_001 } else { 1_000_232_003 }), p_next: std::ptr::null(), value: 0 };
+            let chained: *const std::ffi::c_void = std::ptr::from_ref(&chained).cast();
+            if attach_pnext || feedback_loop {
+                color_info.p_next = chained;
             }
             let color_attachment = [color_info];
-            let depth_attachment = vk::RenderingAttachmentInfo::default()
+            let mut depth_attachment = vk::RenderingAttachmentInfo::default()
                 .image_view(depth_view)
                 .image_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
                 .load_op(vk::AttachmentLoadOp::CLEAR)
                 .store_op(if std::env::var_os("DYN_DONTCARE").is_some_and(|v| v != "0") { vk::AttachmentStoreOp::DONT_CARE } else { vk::AttachmentStoreOp::STORE })
                 .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } });
+            if feedback_loop {
+                depth_attachment.p_next = chained;
+            }
             if let Some(query_pool) = query_pool {
                 device.cmd_reset_query_pool(cb, query_pool, 0, 1);
             }
