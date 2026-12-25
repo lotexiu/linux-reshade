@@ -1,6 +1,6 @@
 //! Executa uma técnica de um bundle (passes de pós-processamento) sobre as imagens de um alvo.
 //!
-//! Visão geral de um frame, por imagem do alvo (um command buffer por imagem, regravado a cada quadro por quem apresenta):
+//! Visão geral de um frame, por imagem do alvo (command buffers por imagem, gravados a cada quadro por quem apresenta):
 //! barreira global -> (se algum passe amostra `COLOR`) copia o frame para uma imagem amostrável ->
 //! passes em ordem, cada um num render pass próprio -> frame de volta ao layout de repouso.
 //!
@@ -193,8 +193,13 @@ pub struct Effect {
     /// View do aspecto de profundidade da imagem do jogo (nula se nenhum passe a amostra).
     depth_view: vk::ImageView,
     command_pool: vk::CommandPool,
-    command_buffers: Vec<vk::CommandBuffer>,
-    /// O que os command buffers processam: fica guardado para gravá-los de novo a cada quadro.
+    /// Dois por imagem do alvo, que se revezam: um vai no envio, o outro é gravado para o envio seguinte (ver [`Effect::record_next`]).
+    command_buffers: Vec<[vk::CommandBuffer; 2]>,
+    /// Qual dos dois de cada imagem vai no próximo envio.
+    turn: Vec<usize>,
+    /// O da vez já foi enviado e a gravação do outro falhou: não pode ser enviado de novo.
+    spent: Vec<bool>,
+    /// O que os command buffers processam: fica guardado para gravá-los a cada quadro.
     kept: KeptTarget,
     /// Uniforms alimentados pelo runtime (`source = "timer"` etc.).
     sources: Sources,
@@ -344,25 +349,41 @@ impl Effect {
     ///
     /// Submissão (feita por quem usa): espere o semáforo do renderizador em `ALL_COMMANDS`.
     pub fn command_buffer(&self, index: usize) -> vk::CommandBuffer {
-        self.command_buffers[index]
+        self.command_buffers[index][self.turn[index]]
     }
 
-    /// Grava de novo o command buffer da imagem `index`, para um envio só. A layer chama isto a cada quadro, depois da fence da
-    /// imagem. Com os buffers gravados uma vez na criação da cadeia e reenviados por centenas de quadros, o driver da NVIDIA derruba a
-    /// GPU de vez em quando (Xid 69, `c797/2158/9e04c002`) 1 a 2,5 s depois de uma cadeia nova ficar pronta, sempre dentro de um desses
-    /// buffers, ao ligar o pipeline de um passe. Medições e o que foi descartado: "Xid 69" em `docs/arquitetura/depth.md`.
+    /// Depois de enviar o command buffer da imagem `index`: grava o outro par dela, que passa a ser o do próximo envio. Cada gravação vai
+    /// para a GPU uma vez só, e a CPU grava enquanto a GPU já trabalha neste quadro (gravar antes do envio atrasava o quadro pelo tempo
+    /// inteiro da gravação).
     ///
-    /// Se falhar, o command buffer não pode ser enviado (a próxima chamada o recupera).
+    /// Existe por causa do driver da NVIDIA: com os buffers gravados uma vez na criação da cadeia e reenviados por centenas de quadros,
+    /// ele derruba a GPU de vez em quando (Xid 69, `c797/2158/9e04c002`) 1 a 2,5 s depois de uma cadeia nova ficar pronta, sempre dentro
+    /// de um desses buffers, ao ligar o pipeline de um passe. Medições e o que foi descartado: "Xid 69" em `docs/arquitetura/depth.md`.
+    ///
+    /// Se falhar, o próximo envio dessa imagem depende de [`Effect::ensure_recorded`].
     ///
     /// # Safety
-    /// A GPU não pode estar executando o command buffer dessa imagem (espere a fence dela); as imagens do alvo continuam válidas.
-    pub unsafe fn record_frame(&self, device: &ash::Device, index: usize) -> Result<(), vk::Result> {
-        unsafe { self.record_image(device, index, vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT) }.map(|_| ())
+    /// O penúltimo envio dessa imagem já terminou na GPU (espere a fence dela antes de cada envio); as imagens do alvo continuam válidas.
+    pub unsafe fn record_next(&mut self, device: &ash::Device, index: usize) -> Result<(), vk::Result> {
+        let next = 1 - self.turn[index];
+        self.spent[index] = true;
+        unsafe { self.record_image(device, index, next, vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT) }?;
+        self.turn[index] = next;
+        self.spent[index] = false;
+        Ok(())
+    }
+
+    /// Antes de enviar a imagem `index`: se a gravação depois do envio anterior falhou, tenta de novo. Com erro, não envie.
+    ///
+    /// # Safety
+    /// As mesmas de [`Effect::record_next`].
+    pub unsafe fn ensure_recorded(&mut self, device: &ash::Device, index: usize) -> Result<(), vk::Result> {
+        if self.spent[index] { unsafe { self.record_next(device, index) } } else { Ok(()) }
     }
 
     /// # Safety
-    /// As mesmas de [`Effect::record_frame`].
-    unsafe fn record_image(&self, device: &ash::Device, index: usize, usage: vk::CommandBufferUsageFlags) -> Result<FrameCounts, vk::Result> {
+    /// As mesmas de [`Effect::record_next`].
+    unsafe fn record_image(&self, device: &ash::Device, index: usize, which: usize, usage: vk::CommandBufferUsageFlags) -> Result<FrameCounts, vk::Result> {
         let present = |image: vk::Image| (image != vk::Image::null()).then_some(image);
         let rec = record::Recording {
             device,
@@ -378,7 +399,7 @@ impl Effect {
             set0: self.sets0.get(index).copied(),
             profile: self.profile.as_ref().map(|p| p.pool),
         };
-        unsafe { record::record(&rec, self.command_buffers[index], index, usage) }
+        unsafe { record::record(&rec, self.command_buffers[index][which], index, usage) }
     }
 
     /// Escreve `bytes` no buffer de uniforms da imagem `index`, a partir de `offset`. Sem efeito se o

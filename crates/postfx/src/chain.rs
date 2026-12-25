@@ -225,13 +225,21 @@ impl Chain {
         self.effects.is_empty()
     }
 
-    /// Grava de novo os command buffers da imagem `index` (ver [`Effect::record_frame`]). Se falhar, a cadeia não pode ser enviada
-    /// neste quadro.
+    /// Depois de enviar a imagem `index`: grava os command buffers do próximo envio dela (ver [`Effect::record_next`]).
     ///
     /// # Safety
-    /// As mesmas de [`Effect::record_frame`].
-    pub unsafe fn record_frame(&self, device: &ash::Device, index: usize) -> Result<(), vk::Result> {
-        self.effects.iter().try_for_each(|e| unsafe { e.record_frame(device, index) })
+    /// As mesmas de [`Effect::record_next`].
+    pub unsafe fn record_next(&mut self, device: &ash::Device, index: usize) -> Result<(), vk::Result> {
+        // Todas as etapas, mesmo que uma falhe: a que ficar sem gravação se acerta em `ensure_recorded`, e nenhuma repete um buffer já enviado.
+        self.effects.iter_mut().map(|e| unsafe { e.record_next(device, index) }).fold(Ok(()), Result::and)
+    }
+
+    /// Antes de enviar a imagem `index`: refaz a gravação que tenha falhado depois do envio anterior. Com erro, não envie.
+    ///
+    /// # Safety
+    /// As mesmas de [`Effect::record_next`].
+    pub unsafe fn ensure_recorded(&mut self, device: &ash::Device, index: usize) -> Result<(), vk::Result> {
+        self.effects.iter_mut().try_for_each(|e| unsafe { e.ensure_recorded(device, index) })
     }
 
     /// Os command buffers que processam a imagem `index`, na ordem de execução. Submeta todos de uma vez

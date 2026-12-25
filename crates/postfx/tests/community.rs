@@ -275,6 +275,12 @@ fn a_chain_of_compiled_bundles_runs() {
                     }
                 }
                 eprintln!("{frames} quadros executados");
+                // O que a layer faz na CPU a cada quadro: gravar de novo os comandos da cadeia. Nada disto é enviado.
+                let started = std::time::Instant::now();
+                for _ in 0..200 {
+                    chain.record_next(&gpu.device, 0).expect("gravar o quadro");
+                }
+                eprintln!("gravar os comandos de um quadro: {:.0} µs de CPU (média de 200)", started.elapsed().as_secs_f64() * 1e6 / 200.0);
                 // Diagnóstico: o que há em cada textura compartilhada pedida (`LINUX_RESHADE_CHAIN_DUMP=nome1,nome2`).
                 if let Ok(names) = std::env::var("LINUX_RESHADE_CHAIN_DUMP") {
                     for name in names.split(',').filter(|n| !n.is_empty()) {

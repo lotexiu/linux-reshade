@@ -309,12 +309,9 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
         built.chain.set_active_control(active_control().as_deref());
         built.chain.update_sources(index, &frame_info(now, previous, data.presents.load(std::sync::atomic::Ordering::Relaxed)));
 
-        // Os command buffers dos efeitos são gravados de novo a cada quadro, como faz o ReShade: reenviar os da criação da cadeia
-        // derruba a GPU no driver da NVIDIA (ver `Effect::record_frame`). Vem antes da cópia de profundidade porque ela marca a foto
-        // como escrita e, se a gravação falhar, nada deste quadro é enviado.
-        if !static_commands()
-            && let Err(e) = built.chain.record_frame(&data.device, index)
-        {
+        // Os comandos deste quadro foram gravados depois do envio anterior desta imagem (ver o fim desta função). Se aquilo falhou, tenta
+        // de novo; vem antes da cópia de profundidade, que marca a foto como escrita, porque sem comandos nada deste quadro é enviado.
+        if let Err(e) = built.chain.ensure_recorded(&data.device, index) {
             log!("efeito pulado: a gravação dos comandos da imagem {index} falhou: erro {}", e.as_raw());
             // A fence já foi resetada: um lote vazio a sinaliza de novo.
             let _ = crate::queue_lock::with(queue.as_raw(), || data.device.queue_submit(queue, &[vk::SubmitInfo::default()], fence));
@@ -380,6 +377,12 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
                 // nada aqui pode panicar, senão o present original esperaria semáforo gasto.
                 if timed && let Some(timer) = built.gpu.as_mut() && let Some(written) = timer.written.get_mut(index) {
                     *written = true;
+                }
+                // Com a GPU já trabalhando neste quadro, grava os comandos do próximo uso desta imagem: cada gravação é enviada uma vez só,
+                // como faz o ReShade, porque reenviar as da criação da cadeia derruba a GPU no driver da NVIDIA (ver `Effect::record_next`).
+                // O erro não se perde: `ensure_recorded` tenta de novo antes do próximo envio.
+                if !static_commands() {
+                    let _ = built.chain.record_next(&data.device, index);
                 }
                 if resignal {
                     data.depth.resignal_applied.store(true, std::sync::atomic::Ordering::Relaxed);
