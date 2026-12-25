@@ -420,24 +420,27 @@ impl Effect {
         }
 
         // ---- Command buffers ----
-        // Regravados um a um a cada quadro (ver `Effect::record_frame`).
+        // Dois por imagem, gravados um a um a cada quadro (ver `Effect::record_next`).
         self.command_pool = unsafe {
             device.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(target.queue_family).flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER), None)?
         };
         self.kept = KeptTarget { images: target.images.to_vec(), extent: target.extent, rest_layout: target.rest_layout };
-        self.command_buffers = unsafe {
+        let buffers = unsafe {
             device.allocate_command_buffers(
                 &vk::CommandBufferAllocateInfo::default()
                     .command_pool(self.command_pool)
                     .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(count as u32),
+                    .command_buffer_count(2 * count as u32),
             )?
         };
         if let Some(init) = target.init_command_buffer {
-            for &cb in &self.command_buffers {
+            for &cb in &buffers {
                 init(cb)?;
             }
         }
+        self.command_buffers = buffers.chunks_exact(2).map(|pair| [pair[0], pair[1]]).collect();
+        self.turn = vec![0; count];
+        self.spent = vec![false; count];
 
         self.pending_init = unsafe { self.initialize_textures(device, memory, bundle, target, queue)? };
 
@@ -449,9 +452,9 @@ impl Effect {
                 self.profile = Some(PassProfile { pool, labels });
             }
         }
-        // A gravação da criação mostra já aqui um erro do driver, conta o trabalho do quadro e serve a quem usa o efeito sem regravar.
+        // A do primeiro envio de cada imagem. Sem `ONE_TIME_SUBMIT`: serve também a quem reenvia sempre a mesma (`record_next` nunca chamado).
         for i in 0..count {
-            self.counts = unsafe { self.record_image(device, i, vk::CommandBufferUsageFlags::empty())? };
+            self.counts = unsafe { self.record_image(device, i, 0, vk::CommandBufferUsageFlags::empty())? };
         }
         Ok(())
     }

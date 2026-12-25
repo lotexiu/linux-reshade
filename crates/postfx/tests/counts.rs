@@ -138,7 +138,7 @@ fn cpu_do_present_benchmark() {
         // Regravar os command buffers, que a layer faz a cada quadro (o driver de software não diz quanto custa no da NVIDIA).
         let started = std::time::Instant::now();
         for _ in 0..n {
-            chain.record_frame(&gpu.device, 0).expect("regravar o quadro");
+            chain.record_next(&gpu.device, 0).expect("gravar o próximo quadro");
         }
         println!("cpu_do_present: {} ns/quadro para regravar as 9 etapas", started.elapsed().as_nanos() / u128::from(n));
         chain.destroy(&gpu.device);

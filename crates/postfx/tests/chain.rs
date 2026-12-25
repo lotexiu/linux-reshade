@@ -87,9 +87,10 @@ fn the_same_effect_twice_composes() {
     }
 }
 
-/// Regravar os command buffers a cada quadro (o que a layer faz: ver `Effect::record_frame`) dá a mesma imagem que reenviar os da
-/// criação, quadro após quadro, em todos os caminhos de gravação: um passe, textura intermediária, uniforms, mipmaps, compute, textura
-/// que guarda o quadro anterior e alvo sRGB. Com a validation layer ligada também confere o reuso do pool.
+/// Gravar os comandos de cada quadro depois do envio anterior (o que a layer faz: ver `Effect::record_next`) dá a mesma imagem que reenviar
+/// os da criação, quadro após quadro, em todos os caminhos de gravação: um passe, textura intermediária, uniforms, mipmaps, compute, textura
+/// que guarda o quadro anterior e alvo sRGB. Com a validation layer ligada também confere o reuso do pool e que nenhum buffer de um envio só
+/// é enviado duas vezes.
 #[test]
 fn recording_again_every_frame_gives_the_same_images_as_the_first_recording() {
     let gpu = gpu_or_skip!();
@@ -103,10 +104,13 @@ fn recording_again_every_frame_gives_the_same_images_as_the_first_recording() {
                 let mut out = Vec::new();
                 for frame in 0..6 {
                     let index = frame % 2;
+                    chain.ensure_recorded(&gpu.device, index).expect("a gravação de antes valeu");
+                    let sent = chain.command_buffers(index);
+                    gpu.submit_all(&sent);
                     if again {
-                        chain.record_frame(&gpu.device, index).expect("regravar o quadro");
+                        chain.record_next(&gpu.device, index).expect("gravar o próximo quadro");
+                        assert!(chain.command_buffers(index).iter().zip(&sent).all(|(next, sent)| next != sent), "o buffer enviado não volta no envio seguinte");
                     }
-                    gpu.submit_all(&chain.command_buffers(index));
                     out.push(gpu.read(targets.images[index]));
                 }
                 chain.destroy(&gpu.device);
