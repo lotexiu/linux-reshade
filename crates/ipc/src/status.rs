@@ -141,7 +141,16 @@ pub struct LayerStatus {
 }
 
 fn one_line(text: &str, max: usize) -> String {
-    text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(max).collect()
+    // `max` é orçamento de BYTES (o limite do status é em bytes), não de caracteres.
+    let mut out = String::new();
+    for c in text.chars() {
+        let c = if c.is_control() { ' ' } else { c };
+        if out.len() + c.len_utf8() > max {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 impl LayerStatus {
@@ -207,7 +216,17 @@ impl LayerStatus {
                 };
                 text.push_str(&format!("swapchain={}x{} {} {} {state} {detail}\n", s.width, s.height, s.format, s.images));
             }
-            if text.len() <= MAX_STATUS_BYTES || swapchains.is_empty() {
+            if text.len() <= MAX_STATUS_BYTES {
+                return text;
+            }
+            if swapchains.is_empty() {
+                // Sem swapchains para descartar, corta na fronteira de caractere: o parser
+                // ignora a última linha incompleta, e o limite de bytes é respeitado.
+                let mut end = MAX_STATUS_BYTES;
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                text.truncate(end);
                 return text;
             }
             swapchains.remove(0);
