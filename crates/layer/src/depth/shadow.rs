@@ -546,10 +546,20 @@ pub(crate) struct Input<'a> {
     pub frame: (u32, u32),
     pub candidates: &'a [CandidateInput],
     pub candidates_truncated: bool,
+    /// O caminho da cor até a tela para uma cena que **não** desenha direto nela, e o de uma que desenha (ver `path_of`).
     pub path: ColorPath,
+    pub direct_path: ColorPath,
     /// `VkSurfaceTransformFlagBitsKHR` (1 = IDENTITY, 0 = não sei).
     pub pre_transform: u32,
     pub cascade: Cascade,
+}
+
+impl Input<'_> {
+    /// Desenhar direto na tela só prova a orientação da candidata que faz isso. No Haste quem desenha na tela é a interface, com uma
+    /// profundidade própria: valendo para todas, ela "provava" que a cena (invertida no caminho) não estava de cabeça para baixo.
+    fn path_of(&self, candidate: Option<&CandidateInput>) -> ColorPath {
+        if candidate.is_some_and(|c| c.color_to_screen) { self.direct_path } else { self.path }
+    }
 }
 
 /// Score de uma candidata com os componentes (para o diagnóstico calibrar depois).
@@ -829,7 +839,7 @@ impl ShadowDecider {
             reversed: reversed_dim.value,
             upside_state: upside_dim.state,
             upside: upside_dim.value,
-            path: input.path,
+            path: input.path_of(decided_input),
             cascade_chosen: input.cascade.chosen,
             cascade_capture: input.cascade.capture,
             cascade_reversed: input.cascade.reversed,
@@ -842,7 +852,7 @@ impl ShadowDecider {
             segment: segment_dim,
             reversed: reversed_dim,
             upside: upside_dim,
-            path: input.path,
+            path: input.path_of(decided_input),
             scores,
             score_count: candidates.len(),
             counters: self.counters,
@@ -1061,10 +1071,11 @@ fn reversed_score(c: &CandidateInput) -> f32 {
 /// (+0,3, fraco em desktop) juntos **não** passam da margem: sem prova geométrica, abstém
 /// até a métrica de arestas (passo posterior).
 fn upside_score(c: &CandidateInput, input: &Input<'_>) -> (f32, &'static str) {
-    if let Some(upside) = input.path.proof() {
+    let path = input.path_of(Some(c));
+    if let Some(upside) = path.proof() {
         return (if upside { 3.0 } else { -3.0 }, "declared_color_path");
     }
-    if input.path == ColorPath::Conflict {
+    if path == ColorPath::Conflict {
         return (0.0, "conflicting_color_path");
     }
     let mut score = 0.0;
@@ -1074,7 +1085,7 @@ fn upside_score(c: &CandidateInput, input: &Input<'_>) -> (f32, &'static str) {
     if input.pre_transform != 0 && input.pre_transform != 1 {
         score += 0.3;
     }
-    let reason = match input.path {
+    let reason = match path {
         ColorPath::FullscreenOpaque => "opaque_fullscreen_path",
         _ => "weak_evidence",
     };
@@ -1121,7 +1132,7 @@ mod tests {
     fn run_with(decider: &mut ShadowDecider, candidates: &[CandidateInput], frames: u32, path: ColorPath, cascade: Cascade) -> Output {
         let mut out = None;
         for _ in 0..frames {
-            out = Some(decider.step(&Input { frame: (1920, 1080), candidates, candidates_truncated: false, path, pre_transform: 1, cascade }));
+            out = Some(decider.step(&Input { frame: (1920, 1080), candidates, candidates_truncated: false, path, direct_path: path, pre_transform: 1, cascade }));
         }
         out.expect("ao menos um quadro")
     }
@@ -1319,6 +1330,29 @@ mod tests {
         let out = run_with(&mut d, &c, 40, ColorPath::Conflict, cascade_none());
         assert_eq!(out.upside.state, State::Abstain);
         assert_eq!(out.upside.reason, "conflicting_color_path");
+    }
+
+    /// Haste: a cena vai para uma imagem intermediária e a interface, com outra profundidade, desenha direto na tela.
+    #[test]
+    fn the_interface_on_screen_does_not_prove_the_orientation_of_the_scene() {
+        let (mut scene, mut ui) = (pass(1, 350, 1_500_000), pass(2, 20, 500));
+        scene.colors[0] = ColorAttachment { format: 97, load: LoadOp::DontCare, store: super::super::observe::StoreOp::Store, to_screen: false, resolve: false };
+        scene.color_count = 1;
+        ui.colors[0] = ColorAttachment { format: 50, load: LoadOp::Load, store: super::super::observe::StoreOp::Store, to_screen: true, resolve: false };
+        ui.color_count = 1;
+        // A Unity copia a profundidade da cena para os próprios efeitos.
+        let engine_copy = TransferRecord { kind: "copy", src: 1, dst: 9, src_is_depth: true, ..Default::default() };
+        let c = inputs(&[scene, ui], &[(1, info(1920, 1080, 130, 1)), (2, info(1920, 1080, 130, 1))], &[], &[engine_copy], (1920, 1080));
+        assert!(c.iter().any(|c| c.color_to_screen), "a interface está na tela");
+        let mut d = ShadowDecider::default();
+        let mut out = None;
+        for _ in 0..40 {
+            out = Some(d.step(&Input { frame: (1920, 1080), candidates: &c, candidates_truncated: false, path: ColorPath::FullscreenOpaque, direct_path: ColorPath::Direct, pre_transform: 1, cascade: cascade_none() }));
+        }
+        let out = out.expect("rodou");
+        let chosen = c.iter().find(|x| Some(x.signature) == out.candidate.decided()).unwrap_or_else(|| panic!("a cena devia ser decidida: {out:?}"));
+        assert!(!chosen.color_to_screen, "{out:?}");
+        assert_eq!((out.upside.state, out.upside.reason, out.path), (State::Abstain, "opaque_fullscreen_path", ColorPath::FullscreenOpaque), "{out:?}");
     }
 
     #[test]

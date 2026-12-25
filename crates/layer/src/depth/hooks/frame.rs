@@ -508,7 +508,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             .take(16)
             .map(|c| crate::depth::shadow::candidate_input(c, stats.passes_of(c.image), &stats.clears, &stats.transfers))
             .collect();
-        let path = crate::depth::shadow::color_path(inputs.iter().any(|c| c.color_to_screen), &stats.transfers, &screen_passes);
+        let [path, direct_path] = [false, true].map(|direct| crate::depth::shadow::color_path(direct, &stats.transfers, &screen_passes));
         let rule = data.depth.rule_state.lock_recover().clone();
         let cascade_capture = if data.depth.snapshot_clear.load(Ordering::Relaxed) > 0 {
             ShadowCapture::Clear(data.depth.snapshot_clear.load(Ordering::Relaxed))
@@ -538,6 +538,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             candidates: &inputs,
             candidates_truncated: candidates.len() > inputs.len(),
             path,
+            direct_path,
             pre_transform: data.depth.pre_transform.load(Ordering::Relaxed),
             cascade,
         };
