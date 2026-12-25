@@ -216,8 +216,9 @@ pub(crate) struct FrameCopier {
 pub enum PresentCopy {
     /// Não precisa (já houve cópia no ponto de uma limpeza ou passe, ou o modo é o da imagem original).
     NotNeeded,
-    /// Gravada neste command buffer: vai à frente dos efeitos no mesmo envio.
-    Recorded(vk::CommandBuffer),
+    /// Gravada neste command buffer, a partir desta imagem do jogo: vai à frente dos efeitos no mesmo envio. O jogo não sabe desta
+    /// leitura: a imagem só pode ser destruída depois que o envio terminar (ver `Built::depth_sources`).
+    Recorded(vk::CommandBuffer, u64),
     /// Não deu (a imagem do jogo está sem layout conhecido, ou sumiu).
     Unavailable,
 }
@@ -295,7 +296,7 @@ pub(crate) unsafe fn copy_for_present(data: &DeviceData, family: u32, index: usi
         data.depth.snapshot_written.store(true, std::sync::atomic::Ordering::Relaxed);
         data.depth.copied_frame.store(true, std::sync::atomic::Ordering::Relaxed);
         data.depth.snapshot_stamp.store(data.depth.frame_seq.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
-        PresentCopy::Recorded(cb)
+        PresentCopy::Recorded(cb, live.image)
     }
 }
 

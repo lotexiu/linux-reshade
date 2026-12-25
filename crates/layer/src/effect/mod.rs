@@ -101,10 +101,20 @@ struct Built {
     /// Uma fence por imagem, sinalizada quando o command buffer dela termina. Garante que o buffer
     /// não é reenviado enquanto ainda executa (o que o swapchain sugere, mas não garante).
     fences: Vec<vk::Fence>,
+    /// A imagem do jogo que a cópia de profundidade do último envio de cada imagem do swapchain leu (0 = nenhuma). O jogo só espera os
+    /// envios dele: sem isto, destruía a imagem com a nossa cópia ainda na fila da GPU (Xid 13 no ATLYSS, ao trocar de cena).
+    depth_sources: Vec<u64>,
     /// Os carimbos de tempo da GPU (só com a medição de desempenho ligada); criados na primeira medição.
     gpu: Option<GpuTimer>,
     /// Listas reaproveitadas do envio de cada present (sem alocar por quadro).
     scratch: PresentScratch,
+}
+
+impl Built {
+    /// As fences dos envios cuja cópia de profundidade leu `image`.
+    fn fences_reading(&self, image: u64) -> Vec<vk::Fence> {
+        self.depth_sources.iter().zip(&self.fences).filter(|(source, _)| **source == image).map(|(_, fence)| *fence).collect()
+    }
 }
 
 /// As listas do envio dos efeitos, guardadas entre presents.

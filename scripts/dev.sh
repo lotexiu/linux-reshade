@@ -753,6 +753,18 @@ cmd_smoke_dynamic() {
     outf="$(DYN_MSAA=4 DYN_DEPTH_FORMAT=$fmt LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tf" LINUX_RESHADE_LOG="$tf/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
     check "MSAA $fmt: quadros, foto resolvida e validation limpa" 'grep -q "dynamic_clear: 150 quadros" <<<"$outf" && grep -q "foto da profundidade gravada" "$tf/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outf"'
   done
+  # O jogo destrói a profundidade ao trocar de cena esperando só os envios dele; a cópia que a layer faz no present vai depois. Sem
+  # esperar por ela, a GPU lia uma imagem já liberada (Xid 13 no ATLYSS). A cópia só existe com um efeito que leia a profundidade.
+  cmd_build -p linux-reshade-control
+  [ -x "$ROOT/build/fx2spv/fx2spv" ] || cmd_fx_tool >&2
+  "$ROOT/tools/fx2spv/compile.sh" "$ROOT/effects/DepthView.fx" 256 256 >/dev/null
+  local samples
+  for samples in 1 4; do
+    local tr outr; tr="$(mktemp -d)"
+    LINUX_RESHADE_STATE_DIR="$tr" "$ROOT/target/release/lrctl" on >/dev/null
+    outr="$(DYN_RECREATE=5 DYN_MSAA=$samples LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_BUNDLE="$ROOT/build/bundles/DepthView-{W}x{H}" LINUX_RESHADE_STATE_DIR="$tr" LINUX_RESHADE_LOG="$tr/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+    check "profundidade destruída e recriada ($samples amostra(s)): a layer esperou a cópia dela e a validation layer não reclamou" 'grep -q "dynamic_clear: 150 quadros" <<<"$outr" && grep -q "destruída pelo jogo: [0-9]* cópia(s) dela na fila da GPU" "$tr/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outr"'
+  done
   [ "$ok" = 1 ] && say "smoke (renderização dinâmica): passou" || { warn "smoke (renderização dinâmica): falhou ($tmp)"; echo "$out" | head -10; exit 1; }
 }
 

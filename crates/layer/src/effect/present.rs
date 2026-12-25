@@ -324,12 +324,13 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
         // A profundidade que a cadeia lê é a foto: se nenhuma regra copiou neste quadro, copia agora (como o ReShade faz na hora dos
         // efeitos), com o layout de agora, no mesmo envio e antes dos efeitos.
         let mut depth_copy = None;
+        let mut depth_source = 0;
         if let (Some(key), Some(snapshot)) = (built.depth_key, data.depth.snapshot_raw())
             && key.0 == snapshot
         {
             let family = data.queues.lock_recover().get(&queue.as_raw()).copied().unwrap_or(0);
             match crate::depth::copy_for_present(data, family, index) {
-                crate::depth::PresentCopy::Recorded(cb) => depth_copy = Some(cb),
+                crate::depth::PresentCopy::Recorded(cb, source) => (depth_copy, depth_source) = (Some(cb), source),
                 crate::depth::PresentCopy::NotNeeded => {}
                 crate::depth::PresentCopy::Unavailable => {
                     // Sem cópia nunca gravada a foto está sem layout: não dá para os efeitos a lerem. A fence já foi resetada: um lote
@@ -394,6 +395,9 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
                 if timed && let Some(timer) = built.gpu.as_mut() && let Some(written) = timer.written.get_mut(index) {
                     *written = true;
                 }
+                if let Some(source) = built.depth_sources.get_mut(index) {
+                    *source = depth_source;
+                }
                 // Com a GPU já trabalhando neste quadro, grava os comandos do próximo uso desta imagem: cada gravação é enviada uma vez só,
                 // como faz o ReShade, porque reenviar as da criação da cadeia derruba a GPU no driver da NVIDIA (ver `Effect::record_next`).
                 // O erro não se perde: `ensure_recorded` tenta de novo antes do próximo envio.
@@ -429,8 +433,9 @@ pub(super) fn steps_need_depth(steps: &[ResolvedStep]) -> bool {
 }
 
 /// O jogo vai destruir uma imagem de profundidade: os efeitos que a usam saem antes (têm uma view
-/// dela). `Retired` = alguma cadeia ficou aposentada/pendente referenciando a imagem: quem ia
-/// destruí-la vaza ela em vez de destruir debaixo da view.
+/// dela) e as cópias de profundidade em andamento que a leem terminam antes. `Retired` = alguma
+/// cadeia ficou aposentada/pendente referenciando a imagem: quem ia destruí-la vaza ela em vez de
+/// destruir debaixo da view ou da cópia.
 pub fn on_depth_image_destroyed(data: &DeviceData, image: u64) -> DestroyOutcome {
     // Sem o mutex do mapa (e quem chama nunca segura o `snapshot`: ver a ordem em `state.rs`):
     // cada swapchain é travado por vez, e um present de outro swapchain não espera este aviso.
@@ -439,6 +444,7 @@ pub fn on_depth_image_destroyed(data: &DeviceData, image: u64) -> DestroyOutcome
     for fx_arc in swapchains {
         let mut fx_guard = fx_arc.lock_recover();
         let fx = &mut *fx_guard;
+        outcome = outcome.and(unsafe { fx.finish_depth_copies(&data.device, image) });
         if fx.retiring.as_ref().is_some_and(|b| b.depth_key.is_some_and(|k| k.0 == image)) {
             outcome = outcome.and(unsafe { fx.drop_retiring(&data.device) });
         }
