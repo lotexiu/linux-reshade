@@ -323,7 +323,11 @@ cmd_validate() { SMOKE_VALIDATE=1 smoke_with "host + validation" 1 60 vkcube --w
 smoke_isolate() { # smoke_isolate <pasta temporária>
   local legacy="$ROOT/third_party/reshade-shaders-legacy/Shaders" slim="$ROOT/third_party/reshade-shaders-slim/Shaders"
   [ -d "$legacy" ] || cmd_fx_tool
-  mkdir -p "$1/Presets"
+  mkdir -p "$1/Presets" "$1/config/linux-reshade" "$1/dados"
+  # A configuração também é do teste: com o contador de FPS ligado no config.ini de quem roda, cada plano ganhava uma etapa a mais e
+  # as conferências de "cadeia de N etapa(s)" reprovavam (smoke-preset, smoke-depth-effect e smoke-compute).
+  printf 'data_dir=%s\n' "$1/dados" >"$1/config/linux-reshade/location.ini"
+  export XDG_CONFIG_HOME="$1/config"
   # Estado compartilhado só deste teste: o daemon do usuário (se estiver rodando) não enxerga nem mexe nos jogos dele.
   export LINUX_RESHADE_STATE_DIR="$1/state"
   export LINUX_RESHADE_CACHE="$1/cache" LINUX_RESHADE_PRESETS="$1/Presets"
