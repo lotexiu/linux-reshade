@@ -142,18 +142,18 @@ pub fn redact(text: &str, home: Option<&Path>, user: Option<&str>) -> (String, V
             applied.push("user name");
         }
     }
-    // pid na coluna PID da tabela de `lrctl layers`, dentro de id de layer (`layer-4321-998`) e em `(pid 4321)`. Sai pela posição, e não
-    // trocando todo número igual: dentro de um contêiner (Flatpak, Steam) o pid pode ser 2 ou 42, e o resto do relato ficaria ilegível.
+    // pid na coluna PID da tabela de `lrctl layers`, dentro de id de layer (`layer-4321-998`), em `(pid 4321)` e em `pid=4321` (linhas de Xid
+    // do kernel). Sai pela posição, e não trocando todo número igual: dentro de um contêiner (Flatpak, Steam) o pid pode ser 2 ou 42, e o
+    // resto do relato ficaria ilegível.
     let table = redact_pid_column(&out);
     let mut pid_redacted = table != out;
     out = table;
     let mut redacted = String::with_capacity(out.len());
     let mut rest = out.as_str();
     // O que vier primeiro no texto: procurando `layer-` antes, um `(pid N)` anterior a ele passava sem redação.
-    while let Some(at) = [rest.find("layer-"), rest.find("(pid ")].into_iter().flatten().min() {
+    while let Some((at, prefix_len)) = ["layer-", "(pid ", "pid="].iter().filter_map(|p| rest.find(p).map(|at| (at, p.len()))).min() {
         let (head, tail) = rest.split_at(at);
         redacted.push_str(head);
-        let prefix_len = if tail.starts_with("layer-") { 6 } else { 5 };
         let digits: usize = tail[prefix_len..]
             .chars()
             .take_while(|c| c.is_ascii_digit())
@@ -265,10 +265,10 @@ fn loader_present() -> bool {
         || std::env::var_os("LD_LIBRARY_PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join("libvulkan.so.1").exists()))
 }
 
-/// Xid recentes do kernel, se o journal for legível: `(linhas, legível)`.
+/// Xid recentes do kernel, se o journal for legível: `(linhas, legível)`. Sem o nome do computador, que costuma levar o nome da pessoa.
 fn recent_xid() -> (Vec<String>, bool) {
     let output = std::process::Command::new("journalctl")
-        .args(["-k", "--since", "-60min", "--no-pager", "-q"])
+        .args(["-k", "--since", "-60min", "--no-pager", "-q", "--no-hostname"])
         .output();
     match output {
         Ok(out) if out.status.success() => {
@@ -623,6 +623,10 @@ mod tests {
         let table = "JOGO  PID  RESOLUÇÃO\nJogo 2.exe  42  1920x1080  B8G8R8A8_UNORM  pronto\n\nchain of Jogo 2.exe (pid 42):\n  42. Efeito 1920x1080 aplicada\nlayer-42-7\n";
         let (out, applied) = redact(table, None, None);
         assert_eq!(out, "JOGO  PID  RESOLUÇÃO\nJogo 2.exe  <pid>  1920x1080  B8G8R8A8_UNORM  pronto\n\nchain of Jogo 2.exe (pid <pid>):\n  42. Efeito 1920x1080 aplicada\nlayer-<pid>-7\n");
+        assert_eq!(applied, ["process id"]);
+        // A linha de Xid do driver traz o pid do jogo; `pid=` sem número fica como está.
+        let (out, applied) = redact("NVRM: Xid (PCI:0000:03:00): 69, pid=4321, name=Jogo.exe, Class Error\npid=? pid=42.", None, None);
+        assert_eq!(out, "NVRM: Xid (PCI:0000:03:00): 69, pid=<pid>, name=Jogo.exe, Class Error\npid=? pid=<pid>.");
         assert_eq!(applied, ["process id"]);
         // Usuário fora do caminho de casa também some.
         let (out, applied) = redact("cache /mnt/dados/aleph/cache", None, Some("aleph"));
