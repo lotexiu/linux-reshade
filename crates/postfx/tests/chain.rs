@@ -87,6 +87,37 @@ fn the_same_effect_twice_composes() {
     }
 }
 
+/// Regravar os command buffers a cada quadro (o que a layer faz: ver `Effect::record_frame`) dá a mesma imagem que reenviar os da
+/// criação, quadro após quadro, em todos os caminhos de gravação: um passe, textura intermediária, uniforms, mipmaps, compute, textura
+/// que guarda o quadro anterior e alvo sRGB. Com a validation layer ligada também confere o reuso do pool.
+#[test]
+fn recording_again_every_frame_gives_the_same_images_as_the_first_recording() {
+    let gpu = gpu_or_skip!();
+    for format in [FORMAT, vk::Format::R8G8B8A8_SRGB] {
+        for name in ["Invert", "Sepia", "TwoPass", "Mip", "Compute", "Volume", "Ipc", "Ipc2", "Discard"] {
+            let (fx, invert_fx) = (bundle(name), bundle("Invert"));
+            let steps = [Step { bundle: &fx, technique: 0 }, Step::named(&invert_fx, "Invert").unwrap()];
+            let frames = |again: bool| unsafe {
+                let targets = gpu.targets_in(format, 2, input);
+                let mut chain = Chain::new(&gpu.device, &gpu.memory, &steps, &Target { format, ..target(&targets.images, &gpu) }, gpu.queue).expect("criar a cadeia");
+                let mut out = Vec::new();
+                for frame in 0..6 {
+                    let index = frame % 2;
+                    if again {
+                        chain.record_frame(&gpu.device, index).expect("regravar o quadro");
+                    }
+                    gpu.submit_all(&chain.command_buffers(index));
+                    out.push(gpu.read(targets.images[index]));
+                }
+                chain.destroy(&gpu.device);
+                gpu.destroy_targets(targets);
+                out
+            };
+            assert_eq!(frames(false), frames(true), "{name} em {format:?}");
+        }
+    }
+}
+
 #[test]
 fn an_empty_chain_leaves_the_image_alone() {
     let gpu = gpu_or_skip!();

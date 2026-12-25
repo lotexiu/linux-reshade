@@ -312,6 +312,18 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
         built.chain.set_active_control(active_control().as_deref());
         built.chain.update_sources(index, &frame_info(now, previous, data.presents.load(std::sync::atomic::Ordering::Relaxed)));
 
+        // Os command buffers dos efeitos são gravados de novo a cada quadro, como faz o ReShade: reenviar os da criação da cadeia
+        // derruba a GPU no driver da NVIDIA (ver `Effect::record_frame`). Vem antes da cópia de profundidade porque ela marca a foto
+        // como escrita e, se a gravação falhar, nada deste quadro é enviado.
+        if !static_commands()
+            && let Err(e) = built.chain.record_frame(&data.device, index)
+        {
+            log!("efeito pulado: a gravação dos comandos da imagem {index} falhou: erro {}", e.as_raw());
+            // A fence já foi resetada: um lote vazio a sinaliza de novo.
+            let _ = crate::queue_lock::with(queue.as_raw(), || data.device.queue_submit(queue, &[vk::SubmitInfo::default()], fence));
+            return None;
+        }
+
         // A profundidade que a cadeia lê é a foto: se nenhuma regra copiou neste quadro, copia agora (como o ReShade faz na hora dos
         // efeitos), com o layout de agora, no mesmo envio e antes dos efeitos.
         let mut depth_copy = None;

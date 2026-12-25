@@ -135,6 +135,12 @@ fn cpu_do_present_benchmark() {
         }
         let ns = started.elapsed().as_nanos() / u128::from(n);
         println!("cpu_do_present: {ns} ns/quadro (9 etapas Timer, uniforms do plano + sources + command_buffers; sink={sink})");
+        // Regravar os command buffers, que a layer faz a cada quadro (o driver de software não diz quanto custa no da NVIDIA).
+        let started = std::time::Instant::now();
+        for _ in 0..n {
+            chain.record_frame(&gpu.device, 0).expect("regravar o quadro");
+        }
+        println!("cpu_do_present: {} ns/quadro para regravar as 9 etapas", started.elapsed().as_nanos() / u128::from(n));
         chain.destroy(&gpu.device);
         gpu.destroy_targets(targets);
     }

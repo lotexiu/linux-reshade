@@ -75,6 +75,13 @@ pub(crate) fn quiet_swap() -> bool {
     *ON.get_or_init(|| std::env::var_os("LINUX_RESHADE_QUIET_SWAP").is_some_and(|v| v != "0"))
 }
 
+/// `LINUX_RESHADE_STATIC_COMMANDS=1`: envia sempre os command buffers gravados na criação da cadeia, sem regravar a cada quadro (como era
+/// até 25/12/2026). Só para medir o custo e para a bisseção do Xid 69, que volta com isto ligado.
+pub(crate) fn static_commands() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LINUX_RESHADE_STATIC_COMMANDS").is_some_and(|v| v != "0"))
+}
+
 /// Recursos que só existem depois do primeiro present com os efeitos ligados.
 struct Built {
     chain: Chain,
