@@ -678,7 +678,8 @@ no snapshot yet	sem foto ainda
 snapshot age {} frame(s)	idade da foto: {} quadro(s)
 Rule: {}; capture {}; margin {} draws; {}.	Regra: {}; captura {}; margem de {} desenhos; {}.
 usage: lrctl depth diag [--json]  (--layer <game> optional)	uso: lrctl depth diag [--json]  (--layer <jogo> opcional)
-    depth copy (at present): {}\n	    cópia da profundidade (no present): {}\nusage: lrctl stats export [--csv|--json] [--seconds N]  (N from 1 to 3600)	uso: lrctl stats export [--csv|--json] [--seconds N]  (N de 1 a 3600)
+    depth copy (at present): {}\n	    cópia da profundidade (no present): {}\n
+usage: lrctl stats export [--csv|--json] [--seconds N]  (N from 1 to 3600)	uso: lrctl stats export [--csv|--json] [--seconds N]  (N de 1 a 3600)
 usage: lrctl stats on|off|export [--csv|--json] [--seconds N]	uso: lrctl stats on|off|export [--csv|--json] [--seconds N]
 no measurement to export: turn it on with 'lrctl stats on' and open a game with effects	sem medição para exportar: ligue com 'lrctl stats on' e abra um jogo com efeitos
 To compare before and after (same preset, same scene), export the series in a terminal: lrctl stats export --seconds 30 > series.csv (or --json).	Para comparar antes e depois (mesmo preset, mesma cena), exporte a série num terminal: lrctl stats export --seconds 30 > serie.csv (ou --json).

@@ -305,6 +305,9 @@ mod tests {
         for l in languages() {
             let lines = l.catalog.lines().filter(|x| !x.is_empty() && !x.starts_with('#')).count();
             assert_eq!(lines, parse(l.catalog).len(), "{}: linha sem tab ou chave repetida", l.code);
+            // Dois textos na mesma linha (faltou a quebra entre eles) deixam um terceiro campo: a tradução sai com o outro texto grudado.
+            let joined = l.catalog.lines().find(|x| !x.starts_with('#') && x.matches('\t').count() > 1);
+            assert_eq!(joined, None, "{}: duas entradas na mesma linha", l.code);
         }
     }
 }
