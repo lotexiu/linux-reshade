@@ -30,6 +30,22 @@ pub fn forget(ids: &[&str]) -> usize {
 /// Guarda as teclas de cada atalho enquanto ele está solto (ver `set_grabbed`).
 static RELEASED: std::sync::Mutex<Vec<(String, Vec<i32>)>> = std::sync::Mutex::new(Vec::new());
 
+/// As teclas que este processo soltou e ainda não retomou, para anotar em disco: o KDE guarda o atalho solto como "sem tecla", e se o
+/// processo terminar assim só esta anotação sabe qual era.
+pub fn released() -> Vec<(String, Vec<i32>)> {
+    RELEASED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Assume as teclas soltas por um processo anterior (ver `released`): o próximo `set_grabbed(.., true)` as devolve.
+pub fn resume_released(keys: Vec<(String, Vec<i32>)>) {
+    let mut released = RELEASED.lock().unwrap_or_else(|e| e.into_inner());
+    for (id, keys) in keys {
+        if !keys.is_empty() && !released.iter().any(|(known, _)| *known == id) {
+            released.push((id, keys));
+        }
+    }
+}
+
 /// Solta ou retoma as teclas (`grabbed = false` solta) dos atalhos `ids` do componente `component` SEM esquecê-los: continuam registrados e
 /// confirmados, mas o KDE deixa de tomar a tecla dos outros programas. Devolve se conseguiu (sem o KDE, `false`).
 pub fn set_grabbed(component: &str, ids: &[&str], grabbed: bool) -> bool {
