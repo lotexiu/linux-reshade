@@ -454,6 +454,9 @@ pub fn live_layers() -> io::Result<Vec<LiveLayer>> {
     live_layers_in(&state_dir(), YOUNG)
 }
 
+/// Quanto esperar por um status que está sendo escrito agora: o mesmo prazo em que `blob.rs` dá um escritor como parado.
+const MID_WRITE_WAIT: Duration = Duration::from_millis(50);
+
 pub fn live_layers_in(dir: &Path, young: Duration) -> io::Result<Vec<LiveLayer>> {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
@@ -491,7 +494,17 @@ pub fn live_layers_in(dir: &Path, young: Duration) -> io::Result<Vec<LiveLayer>>
             continue;
         }
         let mut buf = vec![0u8; MAX_STATUS_BYTES];
-        if let Snapshot::Consistent { len } = f.text.snapshot(TAG, &mut buf) {
+        // O dono segura o arquivo: o jogo está aberto. Pego no meio de uma escrita, espera ela acabar; pular o jogo nesta olhada fazia o
+        // vigia tratá-lo como fechado e aberto de novo (plano republicado, detecção refeita, pendente do modo seguro apagado).
+        let started = std::time::Instant::now();
+        let read = loop {
+            let read = f.text.snapshot(TAG, &mut buf);
+            if !matches!(read, Snapshot::Torn) || started.elapsed() >= MID_WRITE_WAIT {
+                break read;
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        };
+        if let Snapshot::Consistent { len } = read {
             let status = LayerStatus::parse(&String::from_utf8_lossy(&buf[..len]));
             layers.push(LiveLayer { id: name, status });
         }
@@ -594,6 +607,30 @@ mod tests {
         let back = LayerStatus::parse(&s.encode());
         assert_eq!(back.swapchains.len(), 1, "o nome do jogo não injetou um swapchain");
         assert!(matches!(&back.swapchains[0].effect, EffectState::Failed(m) if !m.contains('\n')));
+    }
+
+    #[test]
+    fn a_game_caught_in_the_middle_of_a_write_is_still_open() {
+        let d = dir("mid-write");
+        let writer = StatusWriter::create_in(&d).unwrap();
+        let status = |app: &str| LayerStatus { app: app.into(), swapchains: vec![swapchain(1920, 1080, EffectState::Ready)], ..Default::default() };
+        writer.publish(&status("antes")).unwrap();
+        // O leitor começa com a escrita pela metade, e ela só termina 10 ms depois (a thread do jogo perdeu a CPU).
+        let (start, started) = std::sync::mpsc::channel::<()>();
+        let reader = std::thread::spawn({
+            let d = d.clone();
+            move || {
+                started.recv().unwrap();
+                live_layers_in(&d, Duration::ZERO).unwrap()
+            }
+        });
+        let mut pause = || {
+            start.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        writer.map.get().text.publish_hooked(TAG, status("depois").encode().as_bytes(), &mut pause).unwrap();
+        let live = reader.join().unwrap();
+        assert_eq!(live.iter().map(|l| l.status.app.as_str()).collect::<Vec<_>>(), ["depois"]);
     }
 
     #[test]
