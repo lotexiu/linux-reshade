@@ -333,6 +333,14 @@ int main(int argc, char **argv)
 		"#define tex2Dgather0 tex2DgatherR\n#define tex2Dgather1 tex2DgatherG\n"
 		"#define tex2Dgather2 tex2DgatherB\n#define tex2Dgather3 tex2DgatherA\n");
 
+	// Sem isto, arquivo inexistente falha calado (o pré-processador não registra erro) e diretório
+	// vira um bundle vazio que o fx-bundle recusa depois ("bundle sem nenhuma técnica").
+	std::error_code input_ec;
+	if (!fs::is_regular_file(opt.input, input_ec))
+	{
+		std::cerr << "erro: não consegui ler '" << opt.input.string() << "'\n";
+		return 1;
+	}
 	const bool preprocessed = pp.append_file(opt.input);
 	if (!pp.errors().empty()) std::cerr << pp.errors();
 	if (!preprocessed) return 1;
@@ -345,6 +353,11 @@ int main(int argc, char **argv)
 	if (!compiled) return 1;
 
 	const effect_module &m = backend->module();
+	if (m.techniques.empty())
+	{
+		std::cerr << "erro: '" << opt.input.string() << "' não define nenhuma técnica\n";
+		return 1;
+	}
 
 	// O gerador de SPIR-V para Vulkan produz um módulo por entry point (com os bindings dos samplers
 	// renumerados para aquele entry point). É assim que o runtime do ReShade também os usa.
