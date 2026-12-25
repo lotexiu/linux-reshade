@@ -163,9 +163,9 @@ fn tool_of_path(path: &str) -> Option<(Kind, String)> {
 fn is_ge_name(lower: &str) -> bool {
     if let Some(rest) = lower.strip_prefix("ge-proton") {
         // Depois do prefixo, só versão: dígitos, ponto, hífen (e um sufixo de arquitetura).
-        let version: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
-        return version.chars().next().is_some_and(|c| c.is_ascii_digit())
-            && (version.len() == rest.len() || rest[version.len()..].starts_with("-x86_64") || rest[version.len()..].starts_with("_x86_64"));
+        // O sufixo sai antes: contando o hífen de `11-7-x86_64` como parte da versão, o nome das builds de hoje nunca casava.
+        let version = ["-x86_64", "_x86_64"].iter().find_map(|suffix| rest.strip_suffix(suffix)).unwrap_or(rest);
+        return version.starts_with(|c: char| c.is_ascii_digit()) && version.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-');
     }
     // Proton-6.21-GE-2: começa com proton-, tem -ge- e o resto é versão.
     lower.starts_with("proton-") && lower.contains("-ge-") && lower.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
@@ -390,6 +390,10 @@ mod tests {
     fn ge_from_compatibilitytools_maps_and_old_name() {
         let d = classify(Some("SteamGameId=1\0"), Some("Jogo.exe\0"), Some(GE_MAPS));
         assert_eq!((d.kind, d.confidence, d.detail.as_str()), (Kind::Ge, Confidence::High, "GE-Proton11-7"));
+        // O nome real da pasta hoje, com a arquitetura, ao lado do runtime da Steam (visto no Slime Rancher 2).
+        let arch = classify(Some("STEAM_COMPAT_TOOL_PATHS=/x/compatibilitytools.d/GE-Proton11-7-x86_64:/x/common/SteamLinuxRuntime_4\0"), None, None);
+        assert_eq!((arch.kind, arch.detail.as_str()), (Kind::Ge, "GE-Proton11-7-x86_64"), "{arch:?}");
+        assert!(is_ge_name("ge-proton9-20_x86_64") && !is_ge_name("ge-proton11-7-dxvk-exp") && !is_ge_name("ge-proton-x86_64"));
         let old = classify(Some("STEAM_COMPAT_TOOL_PATHS=/x/compatibilitytools.d/Proton-6.21-GE-2\0"), None, None);
         assert_eq!((old.kind, old.confidence), (Kind::Ge, Confidence::Medium));
     }
