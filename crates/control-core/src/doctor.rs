@@ -142,11 +142,15 @@ pub fn redact(text: &str, home: Option<&Path>, user: Option<&str>) -> (String, V
             applied.push("user name");
         }
     }
-    // pid dentro de id de layer (`layer-4321-998`) e `(pid 4321)`.
+    // pid na coluna PID da tabela de `lrctl layers`, dentro de id de layer (`layer-4321-998`) e em `(pid 4321)`. Sai pela posição, e não
+    // trocando todo número igual: dentro de um contêiner (Flatpak, Steam) o pid pode ser 2 ou 42, e o resto do relato ficaria ilegível.
+    let table = redact_pid_column(&out);
+    let mut pid_redacted = table != out;
+    out = table;
     let mut redacted = String::with_capacity(out.len());
     let mut rest = out.as_str();
-    let mut pid_redacted = false;
-    while let Some(at) = rest.find("layer-").or_else(|| rest.find("(pid ")) {
+    // O que vier primeiro no texto: procurando `layer-` antes, um `(pid N)` anterior a ele passava sem redação.
+    while let Some(at) = [rest.find("layer-"), rest.find("(pid ")].into_iter().flatten().min() {
         let (head, tail) = rest.split_at(at);
         redacted.push_str(head);
         let prefix_len = if tail.starts_with("layer-") { 6 } else { 5 };
@@ -194,6 +198,35 @@ pub fn redact(text: &str, home: Option<&Path>, user: Option<&str>) -> (String, V
         applied.push("long numeric id");
     }
     (out, applied)
+}
+
+/// Troca por `<pid>` o número que vem logo antes da resolução numa linha da tabela de jogos (`nome  4321  1920x1080  formato  estado`).
+fn redact_pid_column(text: &str) -> String {
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let mut result = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let mut words = line.split_whitespace();
+        let mut pid = None;
+        let mut previous = words.next();
+        // O nome do jogo é a primeira coluna e pode ter espaços e números: vale o último número antes da primeira resolução.
+        for word in words {
+            if word.split_once('x').is_some_and(|(w, h)| digits(w) && digits(h)) {
+                pid = previous.filter(|w| digits(w));
+                break;
+            }
+            previous = Some(word);
+        }
+        match pid {
+            Some(pid) => {
+                let at = pid.as_ptr() as usize - line.as_ptr() as usize;
+                result.push_str(&line[..at]);
+                result.push_str("<pid>");
+                result.push_str(&line[at + pid.len()..]);
+            }
+            None => result.push_str(line),
+        }
+    }
+    result
 }
 
 fn count_icds() -> usize {
@@ -586,6 +619,11 @@ mod tests {
             "número curto fica: {out}"
         );
         assert_eq!(applied, ["home path", "process id", "long numeric id"]);
+        // A coluna PID da tabela de jogos, e um `(pid N)` que vem antes de um `layer-N`.
+        let table = "JOGO  PID  RESOLUÇÃO\nJogo 2.exe  42  1920x1080  B8G8R8A8_UNORM  pronto\n\nchain of Jogo 2.exe (pid 42):\n  42. Efeito 1920x1080 aplicada\nlayer-42-7\n";
+        let (out, applied) = redact(table, None, None);
+        assert_eq!(out, "JOGO  PID  RESOLUÇÃO\nJogo 2.exe  <pid>  1920x1080  B8G8R8A8_UNORM  pronto\n\nchain of Jogo 2.exe (pid <pid>):\n  42. Efeito 1920x1080 aplicada\nlayer-<pid>-7\n");
+        assert_eq!(applied, ["process id"]);
         // Usuário fora do caminho de casa também some.
         let (out, applied) = redact("cache /mnt/dados/aleph/cache", None, Some("aleph"));
         assert_eq!(out, "cache /mnt/dados/<user>/cache");
