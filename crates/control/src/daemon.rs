@@ -34,6 +34,25 @@ fn forget_changed(previous: &[(String, String)], wanted: &[(String, String)]) ->
     shortcuts_portal::forget(&ids)
 }
 
+/// As teclas soltas que ficaram anotadas (ver `shortcuts_portal::released`), só dos atalhos que não mudaram de tecla desde então: os que
+/// mudaram foram esquecidos por `forget_changed`, e devolver a tecla antiga desfaria a troca.
+fn read_released(file: &std::path::Path, previous: &[(String, String)], wanted: &[(String, String)]) -> Vec<(String, Vec<i32>)> {
+    let Ok(ini) = ini::Ini::load(file) else { return Vec::new() };
+    ini.entries("released")
+        .into_iter()
+        .filter(|(id, _)| wanted.iter().any(|w| w.0 == *id && previous.contains(w)))
+        .map(|(id, keys)| (id.to_string(), keys.split(',').filter_map(|k| k.trim().parse().ok()).collect()))
+        .collect()
+}
+
+fn write_released(file: &std::path::Path, released: &[(String, Vec<i32>)]) {
+    let mut note = ini::Ini::new();
+    for (id, keys) in released {
+        note.set("released", id, &keys.iter().map(i32::to_string).collect::<Vec<_>>().join(","));
+    }
+    let _ = note.save(file);
+}
+
 /// Código de saída de `lrctl keys` quando a pessoa recusou o registro dos atalhos na janela do sistema.
 pub const KEYS_DENIED: u8 = 42;
 
@@ -229,11 +248,21 @@ pub fn run_keys(state: &ipc::Writer) -> Result<(), Error> {
     let wanted = bindings::wanted(&config, &techs);
     let dispatcher = bindings::dispatcher(&wanted, &techs)?;
     let registered = registered_file(&config);
-    let forgotten = forget_changed(&read_registered(&registered), &wanted);
+    let previous = read_registered(&registered);
+    let forgotten = forget_changed(&previous, &wanted);
     if forgotten > 0 {
         control_core::logln!("{}", fmt("{} shortcut(s) with a new key or no key forgotten by the system", &[&forgotten]));
     }
     control_core::install::ensure_desktop_entry();
+    // O processo anterior pode ter terminado com as teclas soltas (nenhum jogo aberto): o KDE as guarda como "sem tecla". Sem devolvê-las
+    // antes de registrar, os atalhos voltavam sem tecla, eram esquecidos e a janela de confirmação do sistema abria a cada partida.
+    let released_file = registered.with_file_name("shortcuts-released.ini");
+    let left = read_released(&released_file, &previous, &wanted);
+    if !left.is_empty() {
+        let ids: Vec<String> = left.iter().map(|(id, _)| id.clone()).collect();
+        shortcuts_portal::resume_released(left);
+        shortcuts_portal::set_grabbed(shortcuts_portal::APP_ID, &ids.iter().map(String::as_str).collect::<Vec<_>>(), true);
+    }
     let mut backend = backend::select()?;
     control_core::logln!("{}", fmt("shortcuts backend: {}", &[&backend.name()]));
 
@@ -274,6 +303,7 @@ pub fn run_keys(state: &ipc::Writer) -> Result<(), Error> {
                 let want = always || ipc::panel_open() || !ipc::live_layers().unwrap_or_default().is_empty();
                 if grabbed != Some(want) && shortcuts_portal::set_grabbed(shortcuts_portal::APP_ID, &ids, want) {
                     grabbed = Some(want);
+                    write_released(&released_file, &shortcuts_portal::released());
                     control_core::logln!("{}", if want { tr("panel or game open: shortcut keys active") } else { tr("no panel or game open: shortcut keys released (F1, F2... go back to the other programs)") });
                 }
                 std::thread::sleep(std::time::Duration::from_millis(700));
@@ -366,6 +396,24 @@ fn spawn_config_watch(config: &config::Config, techs: &[control_core::tech_keys:
 mod tests {
     use super::KeysRetry;
     use std::time::{Duration, Instant};
+
+    /// Reiniciar o daemon sem jogo aberto não pode perder as teclas soltas, nem ressuscitar a tecla antiga de um atalho que mudou.
+    #[test]
+    fn released_keys_survive_a_restart_unless_the_shortcut_changed() {
+        let dir = std::env::temp_dir().join(format!("lr-released-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("pasta");
+        let file = dir.join("shortcuts-released.ini");
+        let pair = |id: &str, key: &str| (id.to_string(), key.to_string());
+        super::write_released(&file, &[("toggle-effects".into(), vec![16_777_264]), ("screenshot".into(), vec![16_777_267, 5]), ("next-preset".into(), vec![16_777_266])]);
+        let previous = [pair("toggle-effects", "F1"), pair("screenshot", "F4"), pair("next-preset", "F3")];
+        // A tecla do próximo preset mudou de F3 para F6 no painel.
+        let wanted = [pair("toggle-effects", "F1"), pair("screenshot", "F4"), pair("next-preset", "F6")];
+        assert_eq!(super::read_released(&file, &previous, &wanted), vec![("toggle-effects".to_string(), vec![16_777_264]), ("screenshot".to_string(), vec![16_777_267, 5])]);
+        // Teclas retomadas: a anotação fica vazia e nada é devolvido na próxima partida.
+        super::write_released(&file, &[]);
+        assert!(super::read_released(&file, &previous, &wanted).is_empty());
+        std::fs::remove_dir_all(&dir).expect("limpeza");
+    }
 
     #[test]
     fn backoff_doubles_until_the_ceiling() {
