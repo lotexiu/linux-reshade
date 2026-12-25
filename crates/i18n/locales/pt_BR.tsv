@@ -505,8 +505,8 @@ watching the games with the layer (Ctrl+C to quit)	vigiando os jogos com a layer
 watching the games with the layer: compiling the effects chosen by name for each resolution	vigiando os jogos com a layer: compila os efeitos escolhidos por nome para cada resolução
 without SAMPLED	sem SAMPLED
 {1} folder(s), {2} .{3} file(s)	{1} pasta(s), {2} arquivo(s) .{3}
-{:<16}(none chosen)\n	{}(nenhuma escolhida)\n
-{:<16}(none)\n	{}(nenhum)\n
+{}(none chosen)\n	{}(nenhuma escolhida)\n
+{}(none)\n	{}(nenhum)\n
 {} (JPEG {}); only RGB and grayscale	{} (JPEG {}); só RGB e tons de cinza
 {} (by name; one bundle per resolution in {})	{} (por nome; um bundle por resolução em {})
 {} (template per resolution)	{} (modelo por resolução)
