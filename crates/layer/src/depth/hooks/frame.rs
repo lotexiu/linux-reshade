@@ -220,7 +220,8 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             if state.0 != c.image {
                 *state = (c.image, 0, 0, 0);
             }
-            let best = crate::depth::observe::scene_clear(&clear_events.iter().map(|e| (e.draws_before, e.splittable)).collect::<Vec<_>>()).unwrap_or(0);
+            let events: Vec<(u32, bool)> = clear_events.iter().map(|e| (e.draws_before, e.splittable)).collect();
+            let best = crate::depth::observe::scene_clear(&events).unwrap_or(0);
             if state.1 == 0 {
                 // Ainda sem escolha: só adota uma limpeza que aparece (a mesma) em vários quadros seguidos. Uma que aparece só de vez em
                 // quando (a câmera, uma tela) faria a profundidade piscar entre a foto e a imagem ao vivo.
@@ -238,8 +239,8 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
                     *state = (c.image, best, best, 0);
                 }
             } else if best == 0 {
-                // Sem limpezas neste quadro: só esquece a escolha depois de muito tempo.
-                state.3 += 1;
+                // Nenhuma limpeza relevante neste quadro: só esquece a escolha depois de muito tempo, e não enquanto a cena só encolheu.
+                state.3 = if crate::depth::observe::clear_still_holds(&events, state.1, c.draws) { 0 } else { state.3 + 1 };
                 if state.3 >= AUTO_SCENE_FORGET_FRAMES {
                     *state = (c.image, 0, 0, 0);
                 }

@@ -280,6 +280,14 @@ pub fn scene_clear(events: &[(u32, bool)]) -> Option<u32> {
     u32::try_from(index + 1).ok()
 }
 
+/// Num quadro em que nenhuma limpeza é relevante (`scene_clear` = `None`), a limpeza já adotada (`adopted`, de 1) ainda delimita a cena?
+/// Sim, enquanto ela apaga mais do que se desenha depois da última limpeza (`total` = desenhos do quadro na imagem): a cena só encolheu.
+/// No menu do ATLYSS a câmera mostra de 57 a 22 desenhos; largar a escolha abaixo de 32 entregava aos efeitos a profundidade já limpa.
+pub fn clear_still_holds(events: &[(u32, bool)], adopted: u32, total: u32) -> bool {
+    let after_the_last = total.saturating_sub(events.iter().map(|(draws, _)| draws).sum());
+    adopted.checked_sub(1).and_then(|index| events.get(index as usize)).is_some_and(|(draws, splittable)| *splittable && *draws > after_the_last)
+}
+
 /// Em que ponto a profundidade é a "da cena": o número (de 1) do último passe antes de a imagem ser recomeçada. Um passe
 /// (depois do primeiro) que começa com `DontCare` ou `Clear` descarta o conteúdo: é outra câmera ou camada no mesmo alvo
 /// (o personagem de um menu, a arma de um jogo em primeira pessoa), e a cena é o que existia antes dele. `None` se a imagem
@@ -291,7 +299,23 @@ pub fn scene_pass(passes: &[PassRecord]) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::scene_clear;
+    use super::{clear_still_holds, scene_clear};
+
+    #[test]
+    fn an_adopted_clear_holds_while_it_still_erases_most_of_the_frame() {
+        // Menu do ATLYSS: a limpeza 2 apaga a cena e depois vêm 2 ou 3 desenhos da interface. Com a câmera virada para o vazio sobram 22.
+        assert_eq!(scene_clear(&[(0, true), (57, true)]), Some(2));
+        let small = [(0, true), (22, true)];
+        assert_eq!(scene_clear(&small), None, "pequena demais para ser adotada do zero");
+        assert!(clear_still_holds(&small, 2, 24));
+        // A cena passou para depois da limpeza, ou a limpeza não apaga nada: não é mais ela.
+        assert!(!clear_still_holds(&small, 2, 60));
+        assert!(!clear_still_holds(&[(0, true), (0, true)], 2, 0));
+        // Sem escolha, com menos limpezas que a adotada, ou com ela num passe que não dá para partir: nada a manter.
+        assert!(!clear_still_holds(&small, 0, 24));
+        assert!(!clear_still_holds(&small[..1], 2, 24));
+        assert!(!clear_still_holds(&[(0, true), (22, false)], 2, 24));
+    }
 
     #[test]
     fn the_scene_clear_is_the_first_relevant_one_not_the_biggest() {
