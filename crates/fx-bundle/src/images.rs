@@ -108,7 +108,16 @@ pub fn load_all(dir: &Path, manifest: &Manifest) -> Result<Vec<(usize, TextureIm
         if len > MAX_IMAGE_BYTES {
             return Err(Error::Invalid(fmt("{} has {} bytes (maximum {})", &[&file.display(), &len, &MAX_IMAGE_BYTES])));
         }
-        let bytes = std::fs::read(&file).map_err(|source| Error::Io { path: file.clone(), source })?;
+        let bytes = {
+            use std::io::Read;
+            let f = std::fs::File::open(&file).map_err(|source| Error::Io { path: file.clone(), source })?;
+            let mut b = Vec::new();
+            f.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut b).map_err(|source| Error::Io { path: file.clone(), source })?;
+            if b.len() as u64 > MAX_IMAGE_BYTES {
+                return Err(Error::Invalid(fmt("{} has {} bytes (maximum {})", &[&file.display(), &b.len(), &MAX_IMAGE_BYTES])));
+            }
+            b
+        };
         let image = decode(&bytes).map_err(|e| Error::Invalid(format!("{}: {e}", file.display())))?;
         if (image.width, image.height) != (texture.width, texture.height) {
             return Err(Error::Invalid(format!(
