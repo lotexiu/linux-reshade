@@ -397,9 +397,11 @@ impl Effect {
         }
 
         // ---- Command buffers ----
+        // Regravados um a um a cada quadro (ver `Effect::record_frame`).
         self.command_pool = unsafe {
-            device.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(target.queue_family), None)?
+            device.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(target.queue_family).flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER), None)?
         };
+        self.kept = KeptTarget { images: target.images.to_vec(), extent: target.extent, rest_layout: target.rest_layout };
         self.command_buffers = unsafe {
             device.allocate_command_buffers(
                 &vk::CommandBufferAllocateInfo::default()
@@ -424,22 +426,9 @@ impl Effect {
                 self.profile = Some(PassProfile { pool, labels });
             }
         }
-        for (i, &cb) in self.command_buffers.iter().enumerate() {
-            let rec = record::Recording {
-                device,
-                passes: &self.passes,
-                copy: self.copy.images[0].image,
-                copy_srgb: (self.copy_srgb.image != vk::Image::null()).then_some(self.copy_srgb.image),
-                shadow: (self.frame_srgb.image != vk::Image::null()).then_some(self.frame_srgb.image),
-                work: (self.work.image != vk::Image::null()).then_some(self.work.image),
-                depth: self.depth_barrier,
-                frame: target.images[i],
-                frame_extent: target.extent,
-                rest_layout: target.rest_layout,
-                set0: self.sets0.get(i).copied(),
-                profile: self.profile.as_ref().map(|p| p.pool),
-            };
-            self.counts = unsafe { record::record(&rec, cb, i)? };
+        // A gravação da criação mostra já aqui um erro do driver, conta o trabalho do quadro e serve a quem usa o efeito sem regravar.
+        for i in 0..count {
+            self.counts = unsafe { self.record_image(device, i, vk::CommandBufferUsageFlags::empty())? };
         }
         Ok(())
     }

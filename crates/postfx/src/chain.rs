@@ -225,6 +225,15 @@ impl Chain {
         self.effects.is_empty()
     }
 
+    /// Grava de novo os command buffers da imagem `index` (ver [`Effect::record_frame`]). Se falhar, a cadeia não pode ser enviada
+    /// neste quadro.
+    ///
+    /// # Safety
+    /// As mesmas de [`Effect::record_frame`].
+    pub unsafe fn record_frame(&self, device: &ash::Device, index: usize) -> Result<(), vk::Result> {
+        self.effects.iter().try_for_each(|e| unsafe { e.record_frame(device, index) })
+    }
+
     /// Os command buffers que processam a imagem `index`, na ordem de execução. Submeta todos de uma vez
     /// (um único `VkSubmitInfo`), esperando o semáforo do renderizador em `ALL_COMMANDS`.
     pub fn command_buffers(&self, index: usize) -> Vec<vk::CommandBuffer> {
