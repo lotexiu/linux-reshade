@@ -143,12 +143,14 @@ pub(super) unsafe extern "system" fn destroy_image(device: vk::Device, image: vk
         let forward = guarded(|| {
             let tracked = data.depth.forget_image(image.as_raw());
             if tracked {
-                crate::depth::resolve::forget_image(&data, image.as_raw());
-                // Os efeitos construídos com esta imagem têm uma view dela: precisam sair antes de ela ser destruída.
+                // Os efeitos construídos com esta imagem têm uma view dela, e a cópia da hora dos efeitos pode ainda estar na fila da GPU:
+                // os dois precisam terminar antes de ela ser destruída.
                 if crate::effect::on_depth_image_destroyed(&data, image.as_raw()) == crate::effect::DestroyOutcome::Retired {
                     crate::effect::note_leak(&format!("imagem de profundidade {:#x} ainda referenciada por cadeia aposentada", image.as_raw()));
                     return false;
                 }
+                // Só agora: o resolve MSAA da hora dos efeitos usa esta view.
+                crate::depth::resolve::forget_image(&data, image.as_raw());
             }
             true
         });

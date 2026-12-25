@@ -214,13 +214,13 @@ pub unsafe fn reap_retired_chains(device: &ash::Device, all: bool) -> usize {
 
 /// Quantas cadeias aposentadas deste dispositivo ainda referenciam o swapchain `owner` ou a
 /// imagem de profundidade `depth_image` (o que for `Some`): destruir esse objeto agora deixaria
-/// views da cadeia apontando para imagem destruída.
+/// views da cadeia, ou a cópia de profundidade dela, apontando para imagem destruída.
 pub fn retired_chains_touching(device: u64, owner: Option<u64>, depth_image: Option<u64>) -> usize {
     RETIRED_CHAINS
         .lock()
         .unwrap()
         .iter()
-        .filter(|chain| chain.device == device && (owner.is_some_and(|o| o != 0 && chain.owner == o) || depth_image.is_some_and(|image| chain.built.depth_key.is_some_and(|key| key.0 == image))))
+        .filter(|chain| chain.device == device && (owner.is_some_and(|o| o != 0 && chain.owner == o) || depth_image.is_some_and(|image| chain.built.depth_key.is_some_and(|key| key.0 == image) || !chain.built.fences_reading(image).is_empty())))
         .count()
 }
 
@@ -313,10 +313,11 @@ mod tests {
             let fence = device.create_fence(&vk::FenceCreateInfo::default(), None).expect("fence");
             assert!(!may_destroy(device.wait_for_fences(&[fence], true, 50_000_000)), "fence sem sinalizar não autoriza destruir");
             let owner = 0xFE11_CE00;
-            let built = Built { chain: Chain::default(), signature: Vec::new(), origin: Vec::new(), depth_key: Some((0xDEAD, 0)), skipped: Vec::new(), params: Vec::new(), semaphores: Vec::new(), fences: vec![fence], gpu: None };
+            let built = Built { chain: Chain::default(), signature: Vec::new(), origin: Vec::new(), depth_key: Some((0xDEAD, 0)), skipped: Vec::new(), params: Vec::new(), semaphores: Vec::new(), fences: vec![fence], depth_sources: vec![0xBEEF], gpu: None };
             retire_built(&device, owner, built, "teste");
             assert_eq!(retired_chains_touching(device.handle().as_raw(), Some(owner), None), 1);
             assert_eq!(retired_chains_touching(device.handle().as_raw(), None, Some(0xDEAD)), 1);
+            assert_eq!(retired_chains_touching(device.handle().as_raw(), None, Some(0xBEEF)), 1, "a cópia de profundidade dela pode ainda ler esta imagem");
             assert_eq!(reap_retired_chains(&device, false), 1, "sem sinalizar, nada é destruído e o fluxo segue");
             // Um envio vazio sinaliza a fence: agora a aposentadoria pode ser destruída.
             device.queue_submit(queue, &[vk::SubmitInfo::default()], fence).expect("envio vazio");

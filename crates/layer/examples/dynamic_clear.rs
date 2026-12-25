@@ -6,7 +6,8 @@
 //! Variantes (variáveis de ambiente): `DYN_QUERY` (consulta aberta: não partir), `DYN_DONTCARE` (profundidade
 //! `DONT_CARE`), `DYN_MSAA=N`, `DYN_COLOR_DONTCARE` (cor `DONT_CARE` + readback do pixel que só a primeira metade
 //! desenha), `DYN_ATTACH_PNEXT` (estrutura encadeada no anexo de cor: não partir), `DYN_STENCIL_DONTCARE` (anexo de
-//! estêncil separado `DONT_CARE`) e `DYN_COLOR_TRANSIENT` (cor transitória `DONT_CARE`: não dá para preservar, não partir).
+//! estêncil separado `DONT_CARE`), `DYN_COLOR_TRANSIENT` (cor transitória `DONT_CARE`: não dá para preservar, não partir) e
+//! `DYN_RECREATE=N` (um passe só, sem limpezas no meio, e a profundidade destruída e recriada a cada N quadros, depois de um quadro sem cena).
 
 use ash::{ext, khr, vk};
 use std::ffi::CStr;
@@ -28,6 +29,12 @@ fn samples() -> vk::SampleCountFlags {
 
 fn flag(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|v| v != "0")
+}
+
+/// `DYN_RECREATE=N`: a cada N quadros a profundidade é destruída e recriada, como um motor faz ao trocar de cena. O aplicativo
+/// espera só os envios dele; a cópia que a layer faz da profundidade no present vai depois, e ninguém avisou o aplicativo dela.
+fn recreate_every() -> Option<usize> {
+    std::env::var("DYN_RECREATE").ok().and_then(|v| v.parse().ok()).filter(|&n| n > 0)
 }
 
 /// `VkRenderingAttachmentFlagsInfoKHR` (de `VK_KHR_dynamic_rendering_local_read`), que o `ash` desta versão ainda não
@@ -122,28 +129,32 @@ unsafe fn run() {
             .collect();
 
         // Profundidade (como um jogo a cria: só `DEPTH_STENCIL_ATTACHMENT`; a layer acrescenta o resto).
-        let depth_image = device
-            .create_image(
-                &vk::ImageCreateInfo::default()
-                    .image_type(vk::ImageType::TYPE_2D)
-                    .format(DEPTH)
-                    .extent(vk::Extent3D { width: SIZE.width, height: SIZE.height, depth: 1 })
-                    .mip_levels(1)
-                    .array_layers(1)
-                    .samples(samples())
-                    .tiling(vk::ImageTiling::OPTIMAL)
-                    .usage(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)
-                    .initial_layout(vk::ImageLayout::UNDEFINED),
-                None,
-            )
-            .unwrap();
-        let req = device.get_image_memory_requirements(depth_image);
-        let type_index = (0..memory.memory_type_count).find(|&i| req.memory_type_bits & (1 << i) != 0 && memory.memory_types[i as usize].property_flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)).unwrap_or(0);
-        let depth_memory = device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(type_index), None).unwrap();
-        device.bind_image_memory(depth_image, depth_memory, 0).unwrap();
-        let depth_view = device
-            .create_image_view(&vk::ImageViewCreateInfo::default().image(depth_image).view_type(vk::ImageViewType::TYPE_2D).format(DEPTH).subresource_range(vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL, level_count: 1, layer_count: 1, ..Default::default() }), None)
-            .unwrap();
+        let create_depth = || {
+            let image = device
+                .create_image(
+                    &vk::ImageCreateInfo::default()
+                        .image_type(vk::ImageType::TYPE_2D)
+                        .format(DEPTH)
+                        .extent(vk::Extent3D { width: SIZE.width, height: SIZE.height, depth: 1 })
+                        .mip_levels(1)
+                        .array_layers(1)
+                        .samples(samples())
+                        .tiling(vk::ImageTiling::OPTIMAL)
+                        .usage(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)
+                        .initial_layout(vk::ImageLayout::UNDEFINED),
+                    None,
+                )
+                .unwrap();
+            let req = device.get_image_memory_requirements(image);
+            let type_index = (0..memory.memory_type_count).find(|&i| req.memory_type_bits & (1 << i) != 0 && memory.memory_types[i as usize].property_flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)).unwrap_or(0);
+            let mem = device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(type_index), None).unwrap();
+            device.bind_image_memory(image, mem, 0).unwrap();
+            let view = device
+                .create_image_view(&vk::ImageViewCreateInfo::default().image(image).view_type(vk::ImageViewType::TYPE_2D).format(DEPTH).subresource_range(vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL, level_count: 1, layer_count: 1, ..Default::default() }), None)
+                .unwrap();
+            (image, mem, view)
+        };
+        let (mut depth_image, mut depth_memory, mut depth_view) = create_depth();
 
         // Cor MSAA (só com `DYN_MSAA`): resolve para a imagem do swapchain.
         let msaa = samples() != vk::SampleCountFlags::TYPE_1;
@@ -289,12 +300,21 @@ unsafe fn run() {
         // `DYN_QUERY=1`: uma consulta de oclusão aberta atravessa as limpezas (partir o passe ali seria inválido: a layer não deve partir).
         let query = std::env::var_os("DYN_QUERY").is_some_and(|v| v != "0");
         let query_pool = if query { Some(device.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::OCCLUSION).query_count(1), None).expect("pool de consultas")) } else { None };
+        let recreate = recreate_every();
         for frame in 0..FRAMES {
+            let new_depth = frame == 0 || recreate.is_some_and(|n| frame % n == 0);
+            if new_depth && frame > 0 {
+                // O quadro anterior do aplicativo terminou (a fence dele já foi esperada): para ele a imagem está livre.
+                device.destroy_image_view(depth_view, None);
+                device.destroy_image(depth_image, None);
+                device.free_memory(depth_memory, None);
+                (depth_image, depth_memory, depth_view) = create_depth();
+            }
             let (index, _) = swapchain_fn.acquire_next_image(swapchain, u64::MAX, acquire, vk::Fence::null()).expect("acquire");
             let color = images[index as usize];
             device.reset_command_buffer(cb, vk::CommandBufferResetFlags::empty()).unwrap();
             device.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default()).unwrap();
-            let depth_old = if frame == 0 { vk::ImageLayout::UNDEFINED } else { vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+            let depth_old = if new_depth { vk::ImageLayout::UNDEFINED } else { vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
             device.cmd_pipeline_barrier(
                 cb,
                 all,
@@ -347,34 +367,42 @@ unsafe fn run() {
             if stencil_dontcare {
                 rendering_info = rendering_info.stencil_attachment(&stencil_attachment);
             }
-            device.cmd_begin_rendering(cb, &rendering_info);
-            device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
-            device.cmd_set_viewport(cb, 0, &[viewport]);
-            device.cmd_set_scissor(cb, 0, &[area]);
-            let clear_depth = [vk::ClearAttachment { aspect_mask: vk::ImageAspectFlags::DEPTH, color_attachment: 0, clear_value: vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } } }];
-            let rect = [vk::ClearRect { rect: area, base_array_layer: 0, layer_count: 1 }];
-            if let Some(query_pool) = query_pool {
-                device.cmd_begin_query(cb, query_pool, 0, vk::QueryControlFlags::empty());
+            // O quadro antes da troca não desenha a cena, como uma tela de carregamento: nele o ponto de captura dentro do quadro não chega
+            // (nem o do resolve MSAA) e quem lê a profundidade é a cópia do present.
+            let loading = recreate.is_some_and(|n| (frame + 1) % n == 0);
+            if !loading {
+                device.cmd_begin_rendering(cb, &rendering_info);
+                device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                device.cmd_set_viewport(cb, 0, &[viewport]);
+                device.cmd_set_scissor(cb, 0, &[area]);
+                let clear_depth = [vk::ClearAttachment { aspect_mask: vk::ImageAspectFlags::DEPTH, color_attachment: 0, clear_value: vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } } }];
+                let rect = [vk::ClearRect { rect: area, base_array_layer: 0, layer_count: 1 }];
+                if let Some(query_pool) = query_pool {
+                    device.cmd_begin_query(cb, query_pool, 0, vk::QueryControlFlags::empty());
+                }
+                // Três segmentos separados por limpezas de profundidade dentro do passe: 40, 3 e 1 desenhos (a regra automática exige pelo menos 32).
+                for _ in 0..40 {
+                    device.cmd_draw(cb, 3, 1, 0, 0);
+                }
+                // Com `DYN_RECREATE` não há limpeza no meio: sem ponto de captura dentro do quadro, a layer copia a profundidade no present.
+                if recreate.is_none() {
+                    device.cmd_clear_attachments(cb, &clear_depth, &rect);
+                    if color_dontcare {
+                        // Depois da limpeza escolhida, só um canto é desenhado: o resto da cor final é o que a primeira metade
+                        // deixou (e que um `storeOp` DONT_CARE sem preservação apagaria ao partir o passe).
+                        device.cmd_set_scissor(cb, 0, &[vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: 16, height: 16 } }]);
+                    }
+                    for _ in 0..3 {
+                        device.cmd_draw(cb, 3, 1, 0, 0);
+                    }
+                    device.cmd_clear_attachments(cb, &clear_depth, &rect);
+                    device.cmd_draw(cb, 3, 1, 0, 0);
+                }
+                if let Some(query_pool) = query_pool {
+                    device.cmd_end_query(cb, query_pool, 0);
+                }
+                device.cmd_end_rendering(cb);
             }
-            // Três segmentos separados por limpezas de profundidade dentro do passe: 40, 3 e 1 desenhos (a regra automática exige pelo menos 32).
-            for _ in 0..40 {
-                device.cmd_draw(cb, 3, 1, 0, 0);
-            }
-            device.cmd_clear_attachments(cb, &clear_depth, &rect);
-            if color_dontcare {
-                // Depois da limpeza escolhida, só um canto é desenhado: o resto da cor final é o que a primeira metade
-                // deixou (e que um `storeOp` DONT_CARE sem preservação apagaria ao partir o passe).
-                device.cmd_set_scissor(cb, 0, &[vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: 16, height: 16 } }]);
-            }
-            for _ in 0..3 {
-                device.cmd_draw(cb, 3, 1, 0, 0);
-            }
-            device.cmd_clear_attachments(cb, &clear_depth, &rect);
-            device.cmd_draw(cb, 3, 1, 0, 0);
-            if let Some(query_pool) = query_pool {
-                device.cmd_end_query(cb, query_pool, 0);
-            }
-            device.cmd_end_rendering(cb);
             if color_dontcare {
                 device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(color, vk::ImageAspectFlags::COLOR, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL)]);
                 device.cmd_copy_image_to_buffer(

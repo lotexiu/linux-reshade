@@ -152,6 +152,23 @@ impl SwapchainFx {
         log!("resize: criação da cadeia do swapchain antigo {:#x} encerrada em {} ms", self.handle, started.elapsed().as_millis());
     }
 
+    /// Espera as cópias de profundidade que leem `image`, uma imagem que o jogo vai destruir. Quem não espera destrói (e libera a memória
+    /// de) uma imagem que a GPU ainda vai ler: o jogo só acompanha os envios dele, e o nosso vem depois.
+    pub(super) unsafe fn finish_depth_copies(&self, device: &ash::Device, image: u64) -> DestroyOutcome {
+        let ready = match &self.fx {
+            Fx::Ready(built) => Some(built),
+            _ => None,
+        };
+        let fences: Vec<vk::Fence> = ready.into_iter().chain(&self.retiring).chain(self.graveyard.iter().map(|(built, _)| built)).flat_map(|built| built.fences_reading(image)).collect();
+        if fences.is_empty() {
+            return DestroyOutcome::Done;
+        }
+        let started = Instant::now();
+        let wait = unsafe { device.wait_for_fences(&fences, true, DESTROY_FENCE_TIMEOUT_NS) };
+        log!("imagem de profundidade {image:#x} destruída pelo jogo: {} cópia(s) dela na fila da GPU, espera de {} ms", fences.len(), started.elapsed().as_millis());
+        if may_destroy(wait) { DestroyOutcome::Done } else { DestroyOutcome::Retired }
+    }
+
     /// Libera os recursos de GPU.
     ///
     /// # Safety
