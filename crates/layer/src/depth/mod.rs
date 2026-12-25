@@ -172,6 +172,19 @@ pub(crate) struct CmdState {
     pub seq: u32,
     /// Desenhos gravados neste command buffer (contam na submissão, não na gravação).
     pub draws: u32,
+    /// Os desenhos gravados sem um passe de profundidade próprio aberto: num secundário que continua o passe do primário
+    /// (`RENDER_PASS_CONTINUE`), são os desse passe, e entram nele no `vkCmdExecuteCommands`.
+    pub loose: LooseDraws,
+}
+
+/// Desenhos sem passe próprio de um command buffer (ver `CmdState::loose`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LooseDraws {
+    pub draws: u32,
+    pub vertices: u64,
+    pub indirect: u32,
+    pub greater: u32,
+    pub less: u32,
 }
 
 impl CmdState {
@@ -193,6 +206,49 @@ impl CmdState {
         }
         record.draws_before = draws;
         self.clears.push(record);
+    }
+
+    /// Um desenho gravado neste command buffer (`vertices` zero para os indiretos).
+    pub(crate) fn count_draw(&mut self, vertices: u64, indirect: bool) {
+        self.draws += 1;
+        if let Some(s) = self.screen_current.as_mut() {
+            s.draws += 1;
+        }
+        let one = LooseDraws { draws: 1, vertices: if indirect { 0 } else { vertices }, indirect: u32::from(indirect), greater: u32::from(self.compare == Compare::Greater), less: u32::from(self.compare == Compare::Less) };
+        match self.current.as_mut() {
+            Some(pass) => one.add_to_pass(pass),
+            None => {
+                let loose = &mut self.loose;
+                loose.draws += one.draws;
+                loose.vertices += one.vertices;
+                loose.indirect += one.indirect;
+                loose.greater += one.greater;
+                loose.less += one.less;
+            }
+        }
+    }
+
+    /// Um secundário sem passe próprio executado aqui: os desenhos dele são do passe aberto. Sem nenhum desenho anotado (gravado antes de a
+    /// observação ligar, por exemplo), a execução conta como um desenho indireto, para o passe não parecer vazio.
+    pub(crate) fn execute_inherited(&mut self, loose: LooseDraws) {
+        self.draws += loose.draws;
+        let counted = if loose.draws > 0 { loose } else { LooseDraws { draws: 1, indirect: 1, ..LooseDraws::default() } };
+        if let Some(s) = self.screen_current.as_mut() {
+            s.draws += counted.draws;
+        }
+        if let Some(pass) = self.current.as_mut() {
+            counted.add_to_pass(pass);
+        }
+    }
+}
+
+impl LooseDraws {
+    fn add_to_pass(self, pass: &mut PassRecord) {
+        pass.draws += self.draws;
+        pass.vertices += self.vertices;
+        pass.indirect += self.indirect;
+        pass.greater += self.greater;
+        pass.less += self.less;
     }
 }
 
@@ -775,6 +831,27 @@ mod tests {
             None
         }
         Depth::new(no_next, vk::Device::null())
+    }
+
+    /// A Unity em Vulkan nativo (Haste) grava os desenhos em secundários que continuam o passe do primário: eles são do passe aberto.
+    /// Quando só somavam no total do quadro, toda candidata ficava com 0 desenhos e nenhum efeito de profundidade rodava.
+    #[test]
+    fn draws_of_an_inherited_secondary_belong_to_the_open_pass() {
+        let mut secondary = CmdState { compare: Compare::Greater, ..CmdState::default() };
+        secondary.count_draw(300, false);
+        secondary.count_draw(60, false);
+        secondary.count_draw(0, true);
+        let mut primary = CmdState { current: Some(PassRecord { image: 7, ..PassRecord::default() }), ..CmdState::default() };
+        primary.count_draw(3, false);
+        primary.execute_inherited(secondary.loose);
+        let pass = primary.current.expect("o passe continua aberto");
+        assert_eq!((pass.draws, pass.vertices, pass.indirect, pass.greater, pass.less), (4, 363, 1, 3, 0));
+        assert_eq!(primary.draws, 4, "o total do quadro conta cada desenho uma vez");
+        assert_eq!(primary.loose, LooseDraws::default(), "nada solto no primário");
+        // Um secundário de conteúdo desconhecido ainda conta como um desenho indireto.
+        primary.execute_inherited(LooseDraws::default());
+        assert_eq!(primary.current.map(|p| (p.draws, p.indirect)), Some((5, 2)));
+        assert_eq!(primary.draws, 4, "sem desenho anotado, o total não inventa um");
     }
 
     /// Criar, destruir e reusar o mesmo handle: o objeto novo não herda registro nenhum do velho.

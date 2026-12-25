@@ -110,8 +110,8 @@ pub(super) unsafe extern "system" fn cmd_execute_commands(cmd: vk::CommandBuffer
         };
         // Os command buffers secundários executam dentro do primário: os passes/limpezas/
         // transferências/cópias deles entram no estado do primário (atribuição por submissão do
-        // primário, reusado ou não). Secundário sem passe próprio (herda o passe do primário,
-        // `RENDER_PASS_CONTINUE`) conta como desenhos indiretos do passe aberto, como antes.
+        // primário, reusado ou não). Os desenhos de um secundário sem passe próprio (herda o passe do
+        // primário, `RENDER_PASS_CONTINUE`) são do passe aberto (ver `CmdState::execute_inherited`).
         observe(&data, "vkCmdExecuteCommands", || {
             if !data.depth.is_on() || p_buffers.is_null() {
                 return;
@@ -120,7 +120,7 @@ pub(super) unsafe extern "system" fn cmd_execute_commands(cmd: vk::CommandBuffer
                 let inherited = {
                     let cmds = data.depth.cmds.lock(secondary.as_raw());
                     match cmds.get(&secondary.as_raw()) {
-                        Some(sec) if !sec.passes.is_empty() || !sec.clears.is_empty() || sec.draws > 0 => {
+                        Some(sec) if !sec.passes.is_empty() || !sec.clears.is_empty() => {
                             let (passes, clears, transfers, layouts, copies, screen, draws) = (sec.passes.clone(), sec.clears.clone(), sec.transfers.clone(), sec.layouts.clone(), sec.snapshot_copies, sec.screen_passes.clone(), sec.draws);
                             drop(cmds);
                             if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw()) {
@@ -138,21 +138,15 @@ pub(super) unsafe extern "system" fn cmd_execute_commands(cmd: vk::CommandBuffer
                                 state.draws += draws;
                                 state.screen_passes.extend(screen);
                             }
-                            false
+                            None
                         }
-                        _ => true,
+                        other => Some(other.map(|sec| sec.loose).unwrap_or_default()),
                     }
                 };
-                if inherited
+                if let Some(loose) = inherited
                     && let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw())
                 {
-                    if let Some(s) = state.screen_current.as_mut() {
-                        s.draws += 1;
-                    }
-                    if let Some(p) = state.current.as_mut() {
-                        p.draws += 1;
-                        p.indirect += 1;
-                    }
+                    state.execute_inherited(loose);
                 }
             }
         });

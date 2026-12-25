@@ -8,29 +8,12 @@ pub(super) fn on_draw(data: &DeviceData, cmd: vk::CommandBuffer, vertices: u64, 
         return;
     }
     if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw()) {
-        state.draws += 1;
         if let Some(p) = state.current {
             if p.image == data.depth.watched_image.load(Ordering::Relaxed) {
                 data.depth.draws_since_event.fetch_add(1, Ordering::Relaxed);
             }
         }
-        let compare = state.compare;
-        if let Some(s) = state.screen_current.as_mut() {
-            s.draws += 1;
-        }
-        if let Some(p) = state.current.as_mut() {
-            p.draws += 1;
-            if indirect {
-                p.indirect += 1;
-            } else {
-                p.vertices += vertices;
-            }
-            match compare {
-                Compare::Greater => p.greater += 1,
-                Compare::Less => p.less += 1,
-                _ => {}
-            }
-        }
+        state.count_draw(vertices, indirect);
     }
 }
 
