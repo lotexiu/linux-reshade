@@ -191,7 +191,12 @@ pub fn run(compiler: &Compiler, state: &ipc::Writer, presets_dir: Option<std::pa
     let mut saver = crate::shots::Saver::default();
     let mut failures = Failures::new();
     let presets_path = presets_dir.clone();
-    let mut games = presets_dir.map(|dir| crate::games::Games::new(dir).with_global_macros(global_macros).with_depth_dir(ipc::state_dir()).with_overlay(config::Config::load().overlay.preset_text()));
+    let config = config::Config::load();
+    let orientation = config.cache_dir.parent().unwrap_or(&config.cache_dir).join("depth-orientation.ini");
+    let mut games = presets_dir.map(|dir| {
+        let games = crate::games::Games::new(dir).with_global_macros(global_macros).with_depth_dir(ipc::state_dir());
+        games.with_orientation_file(orientation).with_overlay(config.overlay.preset_text())
+    });
     let mut last_prune = std::time::Instant::now();
     let mut last_arm: Option<std::time::Instant> = None;
     let mut known: Vec<String> = Vec::new();

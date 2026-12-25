@@ -21,7 +21,7 @@ use crate::util::modified;
 use crate::watch::{Failures, Job};
 use ipc::{EffectState, LiveLayer};
 use preset::{Macros, Preset};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::SystemTime;
 use i18n::{fmt};
@@ -83,6 +83,10 @@ pub struct Games {
     overlay: Option<String>,
     /// A detecção de Proton de cada layer, lida uma vez (a da layer, ou a reserva por pid).
     detections: HashMap<String, ipc::proton::Detection>,
+    /// Se a profundidade de cada jogo é invertida, como a layer descobriu na última vez, e onde isso fica entre aberturas (`None`: não
+    /// fica, nos testes).
+    orientation: BTreeMap<String, bool>,
+    orientation_file: Option<PathBuf>,
 }
 
 /// As resoluções em que a layer pode receber efeitos.
@@ -101,7 +105,7 @@ fn resolutions(layer: &LiveLayer) -> Vec<(u32, u32)> {
 
 impl Games {
     pub fn new(presets_dir: PathBuf) -> Self {
-        Self { presets_dir, global_macros: Macros::new(), published: HashMap::new(), depth_dir: None, depth_applied: HashSet::new(), overlay: None, detections: HashMap::new() }
+        Self { presets_dir, global_macros: Macros::new(), published: HashMap::new(), depth_dir: None, depth_applied: HashSet::new(), overlay: None, detections: HashMap::new(), orientation: BTreeMap::new(), orientation_file: None }
     }
 
     /// As definições de pré-processador globais (`NOME=VALOR,OUTRO`); valem para todos os efeitos, abaixo do preset.
@@ -120,6 +124,35 @@ impl Games {
     pub fn with_depth_dir(mut self, dir: PathBuf) -> Self {
         self.depth_dir = Some(dir);
         self
+    }
+
+    /// Passa a lembrar em `file` se a profundidade de cada jogo é invertida. A layer só descobre isso segundos depois de o jogo abrir:
+    /// sem a lembrança, toda abertura publicava o plano duas vezes (a cadeia era montada, jogada fora e montada de novo) e, no modo
+    /// seguro, a segunda publicação ficava "para a próxima abertura" em todas elas, então a orientação certa nunca valia.
+    pub fn with_orientation_file(mut self, file: PathBuf) -> Self {
+        if let Ok(note) = ini::Ini::load(&file) {
+            let known = note.entries("reversed").into_iter().filter_map(|(game, value)| match value {
+                "1" => Some((game.to_string(), true)),
+                "0" => Some((game.to_string(), false)),
+                _ => None,
+            });
+            self.orientation = known.collect();
+        }
+        self.orientation_file = Some(file);
+        self
+    }
+
+    /// Anota a orientação que a layer descobriu (só escreve quando muda).
+    fn remember_orientation(&mut self, game: &str, reversed: bool) {
+        let Some(file) = &self.orientation_file else { return };
+        if self.orientation.insert(game.to_string(), reversed) == Some(reversed) {
+            return;
+        }
+        let mut note = ini::Ini::new();
+        for (game, reversed) in &self.orientation {
+            note.set("reversed", game, if *reversed { "1" } else { "0" });
+        }
+        let _ = note.save(file);
     }
 
     /// Os bundles que os planos publicados usam nos jogos abertos (o que a poda do cache não pode apagar).
@@ -276,7 +309,8 @@ impl Games {
         let Some(&(width, height)) = resolutions.first() else { return }; // ainda sem swapchain: a próxima olhada
         let stamp = modified(&found.path);
         let record = self.depth_record(&game);
-        let seen = record.reversed.or_else(|| layer.status.depth.iter().find(|d| d.chosen).and_then(|d| d.reversed));
+        let detected = layer.status.depth.iter().find(|d| d.chosen).and_then(|d| d.reversed);
+        let seen = record.reversed.or(detected);
         let upside_down = record.upside_down;
         let reversed = match self.published.get_mut(&layer.id) {
             Some(p) if p.reversed.is_some() && seen != p.reversed => {
@@ -291,8 +325,15 @@ impl Games {
                 p.pending = (None, 0);
                 seen
             }
-            None => seen,
+            // Primeiro plano da abertura: enquanto a layer não descobriu, vale a orientação da última vez.
+            None => seen.or_else(|| self.orientation.get(&game).copied()),
         };
+        // A escolhida à mão já mora no `game.ini`; aqui só a que a layer descobriu e que passou pela espera acima.
+        if record.reversed.is_none()
+            && let Some(found) = detected.filter(|_| reversed == detected)
+        {
+            self.remember_orientation(&game, found);
+        }
         // A chave do estado atual do preset: se é exatamente o que já foi adiado, não remontar.
         let key = format!("{}|{:?}|{:?}|{:?}", found.path.display(), stamp, reversed, upside_down);
         let already_deferred = safe && self.published.get(&layer.id).is_some_and(|p| p.deferred.as_deref() == Some(key.as_str()));
@@ -800,6 +841,65 @@ mod tests {
         let report = games.tick(&e.f.compiler, &e.state, &[reopened], &mut failures);
         assert_eq!(report.published, [("Jogo".to_string(), 2)], "{report:?}");
         assert_eq!(ipc::safe_pending_in(&state_dir, "Jogo"), None, "marcador da sessão velha some");
+    }
+
+    /// O jogo aberto pela `opening`ª vez, com o que a layer já descobriu da profundidade.
+    fn opened(opening: u32, reversed: Option<bool>) -> LiveLayer {
+        let mut l = layer("Jogo", &[(800, 600)]);
+        l.id = format!("layer-Jogo-{opening}");
+        l.status.depth = vec![ipc::DepthStatus { chosen: true, reversed, ..Default::default() }];
+        l
+    }
+
+    #[test]
+    fn the_orientation_the_layer_found_is_used_from_the_start_of_the_next_opening() {
+        let e = safe_env("games-orientation", "preset=P.ini\n");
+        write_preset(&e, "Techniques=Depth@Depth.fx\n", 30);
+        let file = e.f.root.join("cache/depth-orientation.ini");
+        let mut failures = Failures::new();
+        let first_step = |id: &str| {
+            let ipc::PlanRead::Plan(plan) = reader(&e, id).read_plan() else { panic!("sem plano em {id}") };
+            plan.steps[0].template.clone()
+        };
+        let mut games = Games::new(e.presets.clone()).with_orientation_file(file.clone());
+        // Primeira vez deste jogo: o plano sai sem a orientação e é refeito quando a layer a descobre.
+        assert_eq!(games.tick(&e.f.compiler, &e.state, &[opened(1, None)], &mut failures).published.len(), 1);
+        let unknown = first_step("layer-Jogo-1");
+        assert_eq!(games.tick(&e.f.compiler, &e.state, &[opened(1, Some(false))], &mut failures).published.len(), 1);
+        let normal = first_step("layer-Jogo-1");
+        assert_ne!(unknown, normal, "a macro da orientação muda o bundle");
+
+        // Da segunda em diante, com o daemon reiniciado no meio: o primeiro plano já é o certo, e a descoberta não refaz nada.
+        let mut games = Games::new(e.presets.clone()).with_orientation_file(file.clone());
+        assert_eq!(games.tick(&e.f.compiler, &e.state, &[opened(2, None)], &mut failures).published.len(), 1);
+        assert_eq!(first_step("layer-Jogo-2"), normal);
+        assert!(games.tick(&e.f.compiler, &e.state, &[opened(2, Some(false))], &mut failures).published.is_empty(), "nada mudou");
+
+        // O jogo mudou de orientação: vale depois da espera de sempre, e é a nova que fica.
+        let flips: usize = (0..=REVERSED_TICKS).map(|_| games.tick(&e.f.compiler, &e.state, &[opened(2, Some(true))], &mut failures).published.len()).sum();
+        assert_eq!(flips, 1);
+        let mut games = Games::new(e.presets.clone()).with_orientation_file(file);
+        games.tick(&e.f.compiler, &e.state, &[opened(3, None)], &mut failures);
+        assert_eq!(first_step("layer-Jogo-3"), first_step("layer-Jogo-2"));
+        assert_ne!(first_step("layer-Jogo-3"), normal);
+    }
+
+    #[test]
+    fn in_safe_mode_the_orientation_waits_only_for_the_first_opening() {
+        let e = safe_env("games-safe-orientation", "preset=P.ini\nsafe_mode=on\n");
+        write_preset(&e, "Techniques=Depth@Depth.fx\n", 30);
+        let state_dir = e.f.root.join("state-dir");
+        let mut failures = Failures::new();
+        let mut games = Games::new(e.presets.clone()).with_depth_dir(state_dir.clone()).with_orientation_file(e.f.root.join("cache/depth-orientation.ini"));
+        games.tick(&e.f.compiler, &e.state, &[opened(1, None)], &mut failures);
+        assert_eq!(games.tick(&e.f.compiler, &e.state, &[opened(1, Some(false))], &mut failures).deferred, ["Jogo"]);
+        assert!(ipc::safe_pending_in(&state_dir, "Jogo").is_some());
+
+        // "Vale na próxima abertura": sem a lembrança, ficava pendente de novo em toda abertura.
+        games.tick(&e.f.compiler, &e.state, &[opened(2, None)], &mut failures);
+        let report = games.tick(&e.f.compiler, &e.state, &[opened(2, Some(false))], &mut failures);
+        assert!(report.deferred.is_empty() && report.published.is_empty(), "{report:?}");
+        assert_eq!(ipc::safe_pending_in(&state_dir, "Jogo"), None);
     }
 
     #[test]
