@@ -123,7 +123,8 @@ fn every_compiled_bundle_either_runs_or_is_refused_explicitly() {
 /// `LINUX_RESHADE_CHAIN_SET=NOME=valor,...` escreve uniforms (inteiros ou decimais) em todas as etapas que os têm e
 /// `LINUX_RESHADE_CHAIN_ACTIVE=AUTOFOCUS_RANGE` faz de conta que a pessoa edita esse controle (auxílios visuais), `LINUX_RESHADE_CHAIN_FRAMES=300` roda mais quadros (efeitos que convergem no tempo, como o autofoco),
 /// `LINUX_RESHADE_CHAIN_DEPTH=0.3` muda o valor da profundidade falsa (padrão 0,5) e
-/// `LINUX_RESHADE_CHAIN_PNG=arquivo.ppm` grava o último quadro. Sem a primeira variável, não faz nada.
+/// `LINUX_RESHADE_CHAIN_PNG=arquivo.ppm` grava o último quadro. `LINUX_RESHADE_CHAIN_FORMAT=srgb` usa um alvo sRGB (padrão UNORM) e
+/// `LINUX_RESHADE_CHAIN_GPU=1` mostra o tempo de GPU da cadeia inteira por quadro. Sem a primeira variável, não faz nada.
 #[test]
 fn a_chain_of_compiled_bundles_runs() {
     let Some(list) = std::env::var_os("LINUX_RESHADE_CHAIN_BUNDLES") else { return };
@@ -155,7 +156,8 @@ fn a_chain_of_compiled_bundles_runs() {
         // Quadro de entrada: um degradê colorido com xadrez (algo para os efeitos enxergarem).
         // `LINUX_RESHADE_CHAIN_INPUT=aliased`: círculos e diagonais pretos e brancos, sem suavização (para antialiasing).
         let aliased = std::env::var("LINUX_RESHADE_CHAIN_INPUT").is_ok_and(|v| v == "aliased");
-        let (image, image_mem) = gpu.target_sized(w, h, |x, y| {
+        let format = if std::env::var("LINUX_RESHADE_CHAIN_FORMAT").is_ok_and(|v| v == "srgb") { vk::Format::R8G8B8A8_SRGB } else { FORMAT };
+        let (image, image_mem) = gpu.target_sized(format, w, h, |x, y| {
             if aliased {
                 let (dx, dy) = (x as f32 - w as f32 / 2.0, y as f32 - h as f32 / 2.0);
                 let on = (dx * dx + dy * dy).sqrt() < h as f32 * 0.3 || ((x as i32 - y as i32).rem_euclid(200) < 40);
@@ -195,7 +197,7 @@ fn a_chain_of_compiled_bundles_runs() {
         };
         let depth = depth_image_with(&gpu, depth_format, dw, dh, base, ((spread != 0.0 || disc.is_some()) && depth_format == DEPTH_FORMAT && (dw, dh) == (w, h)).then_some(&gradient));
         let input_depth = DepthInput { image: depth.image, format: depth_format, layout: vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL, extent: vk::Extent2D { width: dw, height: dh }, linear_filter: true };
-        let target = Target { images: &images, format: FORMAT, extent: vk::Extent2D { width: w, height: h }, rest_layout: REST, queue_family: gpu.family, init_command_buffer: None, depth: Some(input_depth) };
+        let target = Target { images: &images, format, extent: vk::Extent2D { width: w, height: h }, rest_layout: REST, queue_family: gpu.family, init_command_buffer: None, depth: Some(input_depth) };
         // `LINUX_RESHADE_CHAIN_PROFILE=1`: o tempo da GPU de cada passe (média dos quadros), do mais caro ao mais barato.
         let profile = std::env::var_os("LINUX_RESHADE_CHAIN_PROFILE").is_some();
         if profile {
@@ -244,9 +246,18 @@ fn a_chain_of_compiled_bundles_runs() {
                 let frames: u32 = std::env::var("LINUX_RESHADE_CHAIN_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
                 let mut sums: std::collections::BTreeMap<(usize, String), (f64, u32)> = std::collections::BTreeMap::new();
                 let tick_ns = gpu.instance.get_physical_device_properties(gpu.physical).limits.timestamp_period;
+                // Como na layer: cada quadro é gravado de novo depois do envio do anterior.
+                let clock = std::env::var_os("LINUX_RESHADE_CHAIN_GPU").map(|_| GpuClock::new(&gpu));
+                let mut gpu_us: Vec<f64> = Vec::new();
                 for n in 0..frames {
                     chain.update_sources(0, &FrameInfo { frame_count: 600 + n, ..frame });
-                    gpu.submit_all(&chain.command_buffers(0));
+                    match &clock {
+                        Some(clock) => {
+                            gpu_us.push(clock.submit(&gpu, &chain.command_buffers(0)));
+                            chain.record_next(&gpu.device, 0).expect("gravar o quadro");
+                        }
+                        None => gpu.submit_all(&chain.command_buffers(0)),
+                    }
                     // Os primeiros quadros pagam compilação e cache frio: só conta do quadro 5 em diante.
                     if profile && n >= 5 {
                         for (effect, label, us) in chain.pass_times(&gpu.device, tick_ns) {
@@ -273,6 +284,18 @@ fn a_chain_of_compiled_bundles_runs() {
                     for (e, l, us) in rows.iter().take(25) {
                         eprintln!("  efeito {e} passe {l}: {:.3} ms", us / 1000.0);
                     }
+                }
+                if let Some(clock) = clock {
+                    clock.destroy(&gpu);
+                    // O começo paga cache frio e a subida do clock da GPU: fica de fora.
+                    let mut us = gpu_us.split_off(gpu_us.len() / 4);
+                    us.sort_by(f64::total_cmp);
+                    let at = |p: usize| us[(us.len() - 1) * p / 100];
+                    let c = chain.frame_counts();
+                    eprintln!(
+                        "GPU da cadeia ({w}x{h} {format:?}): mediana {:.1} µs (p10 {:.1}, p90 {:.1}, {} quadros); por quadro: {} cópias ({:.1} MB), {} chamadas de barreira ({} globais), {} desenhos",
+                        at(50), at(10), at(90), us.len(), c.copies, c.copy_bytes as f64 / 1e6, c.barrier_calls, c.global_barriers, c.draws
+                    );
                 }
                 eprintln!("{frames} quadros executados");
                 // O que a layer faz na CPU a cada quadro: gravar de novo os comandos da cadeia. Nada disto é enviado.
