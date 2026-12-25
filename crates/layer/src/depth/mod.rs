@@ -8,6 +8,7 @@
 //! que lê profundidade): desligado, cada gancho é uma leitura atômica e a chamada segue para o próximo elo.
 //! A criação de imagens, views, framebuffers e render passes é sempre anotada: é rara e não dá para recuperar depois.
 
+mod change_log;
 mod characterization;
 mod hooks;
 pub mod observe;
@@ -484,8 +485,8 @@ pub struct Depth {
     /// Submissões observadas (atribuição por execução).
     pub(crate) submits: AtomicU64,
     pub(crate) rule_state: Mutex<RuleState>,
-    /// A última decisão registrada no log (log de decisões, não de quadros).
-    pub(crate) last_decision: Mutex<String>,
+    /// As decisões já registradas no log (log de decisões, não de quadros).
+    pub(crate) decision_log: Mutex<change_log::ChangeLog<String>>,
     /// Decisor novo em shadow mode (fase 5): só loga/publica divergência, não decide nada
     /// que os efeitos vejam. Ver `shadow.rs`.
     pub(crate) shadow: Mutex<shadow::ShadowDecider>,
@@ -624,7 +625,7 @@ impl Depth {
             snapshot_age: AtomicU32::new(u32::MAX),
             submits: AtomicU64::new(0),
             rule_state: Mutex::new(RuleState::default()),
-            last_decision: Mutex::new(String::new()),
+            decision_log: Mutex::default(),
             shadow: Mutex::new(shadow::ShadowDecider::default()),
         }
     }

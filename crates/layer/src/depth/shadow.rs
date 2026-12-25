@@ -31,6 +31,7 @@
 //! engine pontua candidata, não segmento), viewport do passe final não coletado (o sinal de
 //! viewport é absoluto e fraco, não a diferença cena×final).
 
+use super::change_log::ChangeLog;
 use super::observe::{Candidate, ClearRecord, LoadOp, PassRecord, TransferRecord};
 use super::screen::{Kind as ScreenKind, ScreenPass};
 
@@ -603,8 +604,8 @@ pub(crate) struct Output {
     pub scores: [Option<CandidateScore>; MAX_CANDIDATES],
     pub score_count: usize,
     pub counters: Counters,
-    /// A chave de decisão mudou: logar uma linha estruturada (log de decisões, não de
-    /// quadros; margem e contadores fora da chave).
+    /// A chave de decisão mudou: logar uma linha estruturada (log de decisões, não de quadros; margem e contadores fora da chave, com o
+    /// teto de [`ChangeLog`]).
     pub log_needed: bool,
     pub candidates_truncated: bool,
     pub candidate_diverges: bool,
@@ -641,7 +642,7 @@ pub(crate) struct ShadowDecider {
     entries: [Option<ScoreEntry>; MAX_CANDIDATES],
     counters: Counters,
     absent_frames: u32,
-    last_key: Option<Key>,
+    log: ChangeLog<Key>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -845,8 +846,7 @@ impl ShadowDecider {
             cascade_reversed: input.cascade.reversed,
             cascade_state: input.cascade.state,
         };
-        let log_needed = self.last_key != Some(key);
-        self.last_key = Some(key);
+        let log_needed = self.log.due(&key, self.counters.frames);
         Output {
             candidate: candidate_dim,
             segment: segment_dim,

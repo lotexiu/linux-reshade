@@ -492,10 +492,8 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             rule.automatic.map_or_else(|| "none".to_string(), |s| s.text()),
             rule.sticky_challenger.map_or_else(|| "none".to_string(), |s| s.text())
         );
-        let mut last = data.depth.last_decision.lock_recover();
-        if *last != decision {
+        if data.depth.decision_log.lock_recover().due(&decision, frame_now) {
             log!("depth-decision v1 frame={frame_now} {decision} age={}", data.depth.snapshot_age.load(Ordering::Relaxed));
-            *last = decision;
         }
     }
     // Shadow mode (fase 5, passo 1): o decisor novo roda sobre a mesma telemetria e só
