@@ -329,6 +329,34 @@ pub(crate) struct ClearEvent {
     pub splittable: bool,
 }
 
+/// As estruturas encadeadas num anexo que a layer sabe repetir: `(sType, valor)` de cada uma, na ordem. Ver `known_structs` em
+/// `hooks/clears.rs`.
+pub(crate) type AttachmentStructs = [Option<(vk::StructureType, u32)>; 2];
+
+/// Um anexo do passe em gravação, guardado sem o `pNext` do jogo (que só vale durante a chamada dele).
+#[derive(Clone, Copy)]
+pub(crate) struct AttachmentCopy {
+    pub info: vk::RenderingAttachmentInfo<'static>,
+    pub structs: AttachmentStructs,
+}
+
+/// Por que um passe não pode ser partido (ver `split_blocked` em `hooks/clears.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Blocked {
+    /// Estrutura encadeada que a layer não conhece (o `sType` dela): não sabe o que significa nem como repeti-la na reabertura.
+    Struct { owner: &'static str, s_type: i32 },
+    Reason(&'static str),
+}
+
+impl std::fmt::Display for Blocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Blocked::Struct { owner, s_type } => write!(f, "{owner} tem estrutura encadeada (pNext, sType {s_type}) que a layer não sabe reconstruir"),
+            Blocked::Reason(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// Uma cópia do `VkRenderingInfo` do passe em gravação, para reabri-lo depois de uma cópia no meio dele.
 #[derive(Clone)]
 pub(crate) struct RenderingCopy {
@@ -336,14 +364,13 @@ pub(crate) struct RenderingCopy {
     pub render_area: vk::Rect2D,
     pub layer_count: u32,
     pub view_mask: u32,
-    pub colors: Vec<vk::RenderingAttachmentInfo<'static>>,
-    pub depth: Option<vk::RenderingAttachmentInfo<'static>>,
-    pub stencil: Option<vk::RenderingAttachmentInfo<'static>>,
+    pub colors: Vec<AttachmentCopy>,
+    pub depth: Option<AttachmentCopy>,
+    pub stencil: Option<AttachmentCopy>,
     /// A imagem de profundidade do passe.
     pub image: u64,
-    /// Por que este passe não pode ser partido (`None` = pode): estrutura encadeada que a layer não sabe reconstruir,
-    /// anexo cujo conteúdo não sobrevive ao fim da primeira metade, e afins. Ver `split_blocked` em `hooks/clears.rs`.
-    pub blocked: Option<&'static str>,
+    /// Por que este passe não pode ser partido (`None` = pode).
+    pub blocked: Option<Blocked>,
 }
 
 /// A imagem própria da layer onde se guarda a cópia da profundidade de um passe.

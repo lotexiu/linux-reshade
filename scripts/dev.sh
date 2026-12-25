@@ -735,6 +735,11 @@ cmd_smoke_dynamic() {
   check "pNext de anexo: o passe não foi partido e a foto caiu na limpeza 1" 'grep -q "passe não partido: um anexo tem estrutura encadeada" "$tp/log.txt" && grep -q "foto da profundidade gravada antes da limpeza 1" "$tp/log.txt" && ! grep -q "antes da limpeza 2" "$tp/log.txt"'
   # O aviso de limite de repetições ("This VUID has now been reported 10 times", validation 1.4.363) não é erro novo.
   check "pNext de anexo: a validation layer só reclamou da estrutura que ela não conhece" '! grep -E "VUID|Validation Error" <<<"$outp" | grep -qvE "VUID-VkRenderingAttachmentInfo-pNext-pNext|VUID-VkDeviceCreateInfo-pNext-pNext|This VUID has now been reported"'
+  # A estrutura que o DXVK 3 põe em todo anexo (`VkAttachmentFeedbackLoopInfoEXT`) a layer sabe repetir: parte o passe como sempre. Quando
+  # recusava, a foto caía na limpeza do começo do quadro e os efeitos do ATLYSS liam uma profundidade vazia.
+  local tl outl; tl="$(mktemp -d)"
+  outl="$(DYN_FEEDBACK_LOOP=1 DYN_COLOR_DONTCARE=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tl" LINUX_RESHADE_LOG="$tl/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "anexos como os do DXVK 3: o passe foi partido, a cor final confere e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$tl/log.txt" && grep -q "cor final canto BGRA=\[230, 153, 51, 255\]" <<<"$outl" && ! grep -qE "VUID|Validation Error" <<<"$outl"'
   # Cor transitória: o conteúdo não sobrevive ao fim do passe e forçar `STORE` não preserva; não partir.
   local tt outt; tt="$(mktemp -d)"
   outt="$(DYN_COLOR_TRANSIENT=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tt" LINUX_RESHADE_LOG="$tt/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
