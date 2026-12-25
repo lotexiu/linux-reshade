@@ -338,8 +338,9 @@ pub unsafe fn depth_image_with(gpu: &Gpu, format: vk::Format, width: u32, height
 
 
 impl Gpu {
-    /// Uma imagem alvo `w`x`h` (no formato `FORMAT`, layout `REST`) preenchida por `pixel`.
-    pub unsafe fn target_sized(&self, w: u32, h: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> (vk::Image, vk::DeviceMemory) {
+    /// Uma imagem alvo `w`x`h` (no formato `format`, layout `REST`) preenchida por `pixel` (os bytes de 8 bits são os mesmos em UNORM e
+    /// sRGB).
+    pub unsafe fn target_sized(&self, format: vk::Format, w: u32, h: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> (vk::Image, vk::DeviceMemory) {
         let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST;
         let size = (w * h * 4) as u64;
         unsafe {
@@ -353,7 +354,7 @@ impl Gpu {
             self.device.unmap_memory(staging_mem);
             let info = vk::ImageCreateInfo::default()
                 .image_type(vk::ImageType::TYPE_2D)
-                .format(FORMAT)
+                .format(format)
                 .extent(vk::Extent3D { width: w, height: h, depth: 1 })
                 .mip_levels(1)
                 .array_layers(1)
@@ -427,6 +428,53 @@ impl Gpu {
             self.device.destroy_buffer(buffer, None);
             self.device.free_memory(mem, None);
             bytes
+        }
+    }
+}
+
+/// Mede o tempo da GPU de um envio: dois command buffers próprios com carimbos, um antes e um depois.
+pub struct GpuClock {
+    commands: vk::CommandPool,
+    marks: vk::QueryPool,
+    around: [vk::CommandBuffer; 2],
+    tick_us: f64,
+}
+
+impl GpuClock {
+    pub unsafe fn new(gpu: &Gpu) -> Self {
+        unsafe {
+            let tick_us = f64::from(gpu.instance.get_physical_device_properties(gpu.physical).limits.timestamp_period) / 1000.0;
+            let commands = gpu.device.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(gpu.family), None).unwrap();
+            let marks = gpu.device.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(2), None).unwrap();
+            let info = vk::CommandBufferAllocateInfo::default().command_pool(commands).level(vk::CommandBufferLevel::PRIMARY).command_buffer_count(2);
+            let around: [vk::CommandBuffer; 2] = gpu.device.allocate_command_buffers(&info).unwrap().try_into().unwrap();
+            for (n, cb) in around.into_iter().enumerate() {
+                gpu.device.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default()).unwrap();
+                if n == 0 {
+                    gpu.device.cmd_reset_query_pool(cb, marks, 0, 2);
+                }
+                gpu.device.cmd_write_timestamp(cb, vk::PipelineStageFlags::BOTTOM_OF_PIPE, marks, n as u32);
+                gpu.device.end_command_buffer(cb).unwrap();
+            }
+            Self { commands, marks, around, tick_us }
+        }
+    }
+
+    /// Envia `cbs` num submit só, espera terminar e devolve quantos microssegundos de GPU levaram.
+    pub unsafe fn submit(&self, gpu: &Gpu, cbs: &[vk::CommandBuffer]) -> f64 {
+        let all: Vec<_> = [&self.around[..1], cbs, &self.around[1..]].concat();
+        let mut ticks = [0u64; 2];
+        unsafe {
+            gpu.submit_all(&all);
+            gpu.device.get_query_pool_results(self.marks, 0, &mut ticks, vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT).unwrap();
+        }
+        ticks[1].saturating_sub(ticks[0]) as f64 * self.tick_us
+    }
+
+    pub unsafe fn destroy(self, gpu: &Gpu) {
+        unsafe {
+            gpu.device.destroy_query_pool(self.marks, None);
+            gpu.device.destroy_command_pool(self.commands, None);
         }
     }
 }
