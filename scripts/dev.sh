@@ -729,7 +729,8 @@ cmd_smoke_dynamic() {
   local tp outp; tp="$(mktemp -d)"
   outp="$(DYN_ATTACH_PNEXT=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tp" LINUX_RESHADE_LOG="$tp/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
   check "pNext de anexo: o passe não foi partido e a foto caiu na limpeza 1" 'grep -q "passe não partido: um anexo tem estrutura encadeada" "$tp/log.txt" && grep -q "foto da profundidade gravada antes da limpeza 1" "$tp/log.txt" && ! grep -q "antes da limpeza 2" "$tp/log.txt"'
-  check "pNext de anexo: a validation layer só reclamou da estrutura que ela não conhece" '! grep -E "VUID|Validation Error" <<<"$outp" | grep -qvE "VUID-VkRenderingAttachmentInfo-pNext-pNext|VUID-VkDeviceCreateInfo-pNext-pNext"'
+  # O aviso de limite de repetições ("This VUID has now been reported 10 times", validation 1.4.363) não é erro novo.
+  check "pNext de anexo: a validation layer só reclamou da estrutura que ela não conhece" '! grep -E "VUID|Validation Error" <<<"$outp" | grep -qvE "VUID-VkRenderingAttachmentInfo-pNext-pNext|VUID-VkDeviceCreateInfo-pNext-pNext|This VUID has now been reported"'
   # Cor transitória: o conteúdo não sobrevive ao fim do passe e forçar `STORE` não preserva; não partir.
   local tt outt; tt="$(mktemp -d)"
   outt="$(DYN_COLOR_TRANSIENT=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tt" LINUX_RESHADE_LOG="$tt/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
