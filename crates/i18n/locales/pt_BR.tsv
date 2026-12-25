@@ -631,7 +631,8 @@ Copied: paste in Steam	Copiado: cole na Steam
 Copies the line to paste in Steam: right-click the game, Properties, General, Launch options. It turns the layer on for that game. Games that are not on Steam use it before their command.	Copia a linha para colar na Steam: botão direito no jogo, Propriedades, Geral, Opções de inicialização. Ela liga a layer nesse jogo. Jogos fora da Steam usam a linha antes do comando.
 Show a processing icon when effects are being compiled or rebuilt	Mostrar um ícone de processando quando os efeitos estão sendo compilados ou refeitos
 A small spinner in the corner while the program compiles or rebuilds effects for the game (when a definition changes, for example). It works even with the counter off.	Um pequeno indicador girando no canto enquanto o programa compila ou refaz efeitos do jogo (quando uma definição muda, por exemplo). Funciona mesmo com o contador desligado.
-    depth copy (at present): {}\n	    cópia da profundidade (no present): {}\nusage: lrctl stats export [--csv|--json] [--seconds N]  (N from 1 to 3600)	uso: lrctl stats export [--csv|--json] [--seconds N]  (N de 1 a 3600)
+    depth copy (at present): {}\n	    cópia da profundidade (no present): {}\n
+usage: lrctl stats export [--csv|--json] [--seconds N]  (N from 1 to 3600)	uso: lrctl stats export [--csv|--json] [--seconds N]  (N de 1 a 3600)
 usage: lrctl stats on|off|export [--csv|--json] [--seconds N]	uso: lrctl stats on|off|export [--csv|--json] [--seconds N]
 no measurement to export: turn it on with 'lrctl stats on' and open a game with effects	sem medição para exportar: ligue com 'lrctl stats on' e abra um jogo com efeitos
 To compare before and after (same preset, same scene), export the series in a terminal: lrctl stats export --seconds 30 > series.csv (or --json).	Para comparar antes e depois (mesmo preset, mesma cena), exporte a série num terminal: lrctl stats export --seconds 30 > serie.csv (ou --json).
