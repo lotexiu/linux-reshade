@@ -457,6 +457,15 @@ mod tests {
             .env("STEAM_COMPAT_TOOL_PATHS", "/x/steamapps/common/Proton - Experimental")
             .spawn()
             .expect("sleep existe");
+        // O `spawn` volta antes de o kernel publicar a linha de comando do filho: sem esperar, a guarda de identidade lia
+        // o cmdline vazio e o teste falhava (172 de 200 vezes no Fedora 45).
+        let cmdline = format!("/proc/{}/cmdline", child.id());
+        for _ in 0..200 {
+            if std::fs::read(&cmdline).is_ok_and(|c| c.starts_with(b"sleep")) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let d = detect_pid(child.id(), Some("sleep"));
         assert_eq!((d.kind, d.confidence), (Kind::Experimental, Confidence::Medium), "{d:?}");
         // Guarda de identidade: pid certo, executável errado = desconhecido, não o processo alheio.
