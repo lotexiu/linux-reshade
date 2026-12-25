@@ -29,11 +29,16 @@ fn io(path: &Path, source: std::io::Error) -> Error {
 }
 
 fn read_limited(path: &Path, max: u64) -> Result<Vec<u8>, Error> {
-    let len = fs::metadata(path).map_err(|e| io(path, e))?.len();
-    if len > max {
-        return Err(Error::Invalid(fmt("{} has {} bytes (maximum {})", &[&path.display(), &len, &max])));
+    use std::io::Read;
+    // O limite vale para a leitura, não só para o metadata: um symlink para /dev/zero (len 0)
+    // ou um arquivo que cresce entre o metadata e a leitura não pode estourar a memória.
+    let file = fs::File::open(path).map_err(|e| io(path, e))?;
+    let mut bytes = Vec::new();
+    file.take(max + 1).read_to_end(&mut bytes).map_err(|e| io(path, e))?;
+    if bytes.len() as u64 > max {
+        return Err(Error::Invalid(fmt("{} has {} bytes (maximum {})", &[&path.display(), &bytes.len(), &max])));
     }
-    fs::read(path).map_err(|e| io(path, e))
+    Ok(bytes)
 }
 
 const FNV_OFFSET: u64 = 0xCBF2_9CE4_8422_2325;
