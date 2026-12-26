@@ -9,7 +9,7 @@
 //! o seu modelo de caminho, a técnica e o bloco de uniforms. Sem plano, vale a escolha única de antes, que
 //! é uma cadeia de uma etapa.
 //!
-//! O custo por frame é uma leitura atômica (a geração da seleção). O trabalho de verdade (ler o
+//! O custo por frame são umas poucas leituras atômicas (o canal aberto e as gerações). O trabalho de verdade (ler o
 //! disco, validar) só acontece quando a escolha é publicada de novo, e isso sobe a *época*: cada
 //! swapchain compara a época que viu com a atual e, se mudou, resolve seu bundle outra vez.
 
@@ -18,7 +18,7 @@ use fx_bundle::Bundle;
 use ipc::{ChannelSelection, Plan, PlanRead, SelectionRead};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use vk_layer::guard::MutexRecover as _;
 
@@ -31,6 +31,9 @@ const ABSENT: u32 = u32::MAX - 1;
 static LAST_GENERATION: AtomicU64 = AtomicU64::new(NEVER);
 /// Última geração do plano do jogo que já foi processada (`ABSENT` se não há canal).
 static LAST_PLAN_GENERATION: AtomicU32 = AtomicU32::new(ABSENT);
+/// O canal do jogo da última leitura, pelo endereço (0 = nenhum). A contagem de gerações recomeça num canal novo: sem isto,
+/// a mesma geração em dois canais passaria por "nada mudou".
+static LAST_CHANNEL: AtomicUsize = AtomicUsize::new(0);
 /// Sobe a cada vez que a escolha é publicada de novo. 0 = nunca foi lida.
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 
@@ -116,7 +119,8 @@ pub fn epoch() -> u64 {
     // As gerações dos canais viram uma chave: qualquer publicação em qualquer um a muda.
     let generation = u64::from(global.map_or(ABSENT, |r| r.selection_generation())) << 32 | u64::from(own.map_or(ABSENT, |c| c.selection_generation()));
     let plan_generation = own.map_or(ABSENT, |c| c.plan_generation());
-    if generation == LAST_GENERATION.load(Ordering::Acquire) && plan_generation == LAST_PLAN_GENERATION.load(Ordering::Acquire) {
+    let channel = own.map_or(0, |c| std::ptr::from_ref(c) as usize);
+    if generation == LAST_GENERATION.load(Ordering::Acquire) && plan_generation == LAST_PLAN_GENERATION.load(Ordering::Acquire) && channel == LAST_CHANNEL.load(Ordering::Acquire) {
         return EPOCH.load(Ordering::Acquire);
     }
     let plan = match own.map(|c| c.read_plan()) {
@@ -151,6 +155,7 @@ pub fn epoch() -> u64 {
     state.cache.clear();
     LAST_GENERATION.store(generation, Ordering::Release);
     LAST_PLAN_GENERATION.store(plan_generation, Ordering::Release);
+    LAST_CHANNEL.store(channel, Ordering::Release);
     EPOCH.fetch_add(1, Ordering::AcqRel) + 1
 }
 

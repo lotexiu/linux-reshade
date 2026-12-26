@@ -12,6 +12,10 @@
 //! `DYN_RECREATE=N` (um passe só, sem limpezas no meio, e a profundidade destruída e recriada a cada N quadros, depois de um quadro sem cena) e
 //! `DYN_KEEP_STATE` (depois da cena, outro passe apaga a cor e desenha sem ligar nada de novo, como o DXVK: o que a layer grava entre os
 //! dois não pode trocar o pipeline, o viewport nem os descritores do aplicativo; readback do pixel final).
+//!
+//! `DYN_SESSIONS=N` roda tudo N vezes no mesmo processo, criando e destruindo a instância Vulkan a cada vez, como o Roblox ao entrar numa
+//! experiência. Com `DYN_PLAN_TEMPLATE` o app faz também o papel do app de controle: publica em cada sessão um plano com uma etapa a mais
+//! que o da anterior, no canal da layer daquela sessão.
 
 use ash::{ext, khr, vk};
 use std::ffi::CStr;
@@ -77,11 +81,27 @@ fn spv(bytes: &[u8]) -> Vec<u32> {
     ash::util::read_spv(&mut std::io::Cursor::new(bytes)).expect("SPIR-V")
 }
 
-fn main() {
-    unsafe { run() }
+/// Publica o plano da sessão `session` (a partir de 0) no canal da layer que está aberta agora, como o app de controle faria.
+fn publish_plan(session: usize) {
+    let Ok(template) = std::env::var("DYN_PLAN_TEMPLATE") else { return };
+    let dir = std::path::PathBuf::from(std::env::var_os("LINUX_RESHADE_STATE_DIR").expect("DYN_PLAN_TEMPLATE pede LINUX_RESHADE_STATE_DIR"));
+    let own = format!("layer-{}-", std::process::id());
+    let ids: Vec<String> = std::fs::read_dir(&dir).unwrap().filter_map(|f| f.unwrap().file_name().into_string().ok()).filter(|n| n.starts_with(&own)).collect();
+    let [id] = &ids[..] else { panic!("esperava um status desta layer, achei {ids:?}") };
+    let step = ipc::PlanStep { template, technique: String::new(), params_id: 0, uniforms: Vec::new() };
+    let writer = ipc::ChannelWriter::create_in(&dir, id).expect("canal");
+    writer.publish_plan(&ipc::Plan { steps: vec![step; session + 1] }).expect("plano");
+    println!("dynamic_clear: sessão {session}, plano de {} etapa(s) publicado para {id}", session + 1);
 }
 
-unsafe fn run() {
+fn main() {
+    let sessions = std::env::var("DYN_SESSIONS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    for session in 0..sessions {
+        unsafe { run(session) }
+    }
+}
+
+unsafe fn run(session: usize) {
     unsafe {
         let entry = ash::Entry::load().expect("loader Vulkan");
         let app = vk::ApplicationInfo::default().application_name(c"dynclear").api_version(if std::env::var_os("DYN_API14").is_some() { vk::make_api_version(0, 1, 4, 0) } else { vk::make_api_version(0, 1, 3, 0) });
@@ -346,6 +366,9 @@ unsafe fn run() {
         // sendo o fim da cena.
         let overlay = keep_state.then(&create_depth);
         for frame in 0..FRAMES {
+            if frame == 5 {
+                publish_plan(session);
+            }
             let new_depth = frame == 0 || recreate.is_some_and(|n| frame % n == 0);
             if new_depth && frame > 0 {
                 // O quadro anterior do aplicativo terminou (a fence dele já foi esperada): para ele a imagem está livre.
