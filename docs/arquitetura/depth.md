@@ -235,6 +235,9 @@ presents vão para o log (extensões, filas e estruturas encadeadas) para compar
   ela pegava), caindo na profundidade viva (já sobreposta pela interface). Agora, se nenhuma limpeza relevante dá para partir, vale a última que dá antes dela
   (a do começo do quadro: a profundidade do quadro anterior, estável, com um quadro de atraso), o mesmo que "Antes da limpeza 1" manual.
 
+> **Revisto em 26/12/2026.** A limpeza que não dá para partir só apaga o estêncil: a profundidade segue inteira até o fim do quadro, e o quadro
+> de atraso saiu. Ver "Rocket League: um quadro de atraso, por duas causas", no fim deste documento.
+
 ### 08/11, teste com `GE-Proton11-7-dxvk-exp` (GE-Proton com o DXVK 3.1.1-97 do Experimental)
 A Hat in Time, preset Padrão, trocas de macros: **não travou**. Logo o DXVK do Experimental não é a causa dos Xid; sobra o resto do Proton Experimental (Wine,
 `winevulkan`, o caminho do present). O GE-Proton fica como padrão; o Experimental continua sem suporte para trocas de definição ao vivo.
@@ -443,3 +446,27 @@ que ninguém vê. No título e no jogo a escolha está certa.
 - "O último trecho" não serve de regra: no jogo, o último tem 16 desenhos, da interface em 3D, e a cena está no anterior.
 - À mão funciona (`lrctl depth pick pass 10`), mas a escolha vale para o jogo inteiro, não por tela.
 - O que decidiria é seguir a cor: a segunda cena cobre a tela toda, opaca. O shadow já coleta parte disso e ainda não usa para o segmento.
+
+## Rocket League: um quadro de atraso, por duas causas (2026-12-26)
+
+**Em uma frase:** a layer não conseguia copiar a profundidade no ponto certo do quadro, e a regra recuava para a que sobrou do quadro anterior.
+
+- **O sinal:** com a câmera girando, a profundidade ficava deslocada da imagem. A 60 FPS, no mesmo trecho de um replay, em 10 de 15 fotos de cor e
+  profundidade do mesmo quadro (de 2 a 14 px). Com a layer de antes da fase 1, em 0 de 15.
+- **Causa 1, uma flag nova.** O DXVK 3.1 liga `VK_RENDERING_LOCAL_READ_CONCURRENT_ACCESS_CONTROL_BIT_KHR` no passe quando um alvo dele também pode ser
+  lido como input attachment. A fase 1 passou a recusar passes com flags desconhecidas, e nenhum passe da cena era mais partido (antes, 17.603 numa
+  sessão). As flags que descrevem o passe inteiro agora são repetidas na reabertura (`REPEATABLE_FLAGS`, em `hooks/clears.rs`). O log diz o valor
+  da flag que impedir: se outro jogo cair nisso, é essa que falta avaliar.
+- **Causa 2, a regra.** Com uma consulta aberta o passe não pode mesmo ser partido (o log de 08/11), e a regra tomava por "a cena é apagada aqui" uma
+  limpeza que só apaga o estêncil. Agora (`scene_depth`), se a limpeza relevante não dá para partir, só apaga o estêncil, e nada dela em diante apaga
+  a profundidade, a cena chega inteira ao fim do quadro (`Kept`), e a cópia sai na hora dos efeitos. A foto é a mesma imagem, então nada é
+  reconstruído. Sem poder partir o passe: 21 de 30 fotos deslocadas antes, 0 de 30 depois.
+- **Por que não "ignorar toda limpeza de estêncil":** no A Hat in Time a limpeza da cena também é só de estêncil, e dá para partir. Ela é o marco
+  estável do quadro (sempre a 2); a que apaga a profundidade de verdade muda de número (13, 7, 11...).
+- **Por que não "sempre a do fim do quadro":** na explosão de um gol o jogo apaga a profundidade no meio do quadro e desenha mais uns 50 objetos. Nesse
+  segundo a do fim está vazia, e a regra volta a copiar antes da limpeza. Nos quadros até ela ser adotada, quem cobre é a cópia por passe.
+- **Histerese:** sair de uma limpeza para `Kept` leva 8 quadros, como qualquer troca, e não os 600 do esquecimento: a foto da limpeza que sumiu não
+  seria mais renovada. A cópia por passe também sai na hora quando as limpezas provam que a cena está inteira.
+- **Testes:** `smoke-dynamic` com `DYN_LOCAL_READ` liga a flag de verdade e roda com a validation layer. `scene_depth`, `AutoClear` e `AutoPass` têm
+  testes em `observe.rs`, com os padrões gravados no jogo.
+- **Quem escolheu "Antes da limpeza 1" à mão** no Rocket League continua com um quadro de atraso até voltar para a escolha automática.
