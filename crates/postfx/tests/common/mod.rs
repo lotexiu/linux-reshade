@@ -81,6 +81,14 @@ impl Gpu {
             .expect("tipo de memória")
     }
 
+    /// O tipo de memória de uma imagem: a da placa, se houver. Numa NVIDIA o primeiro tipo permitido é a RAM do computador, e as medidas de
+    /// tempo (`LINUX_RESHADE_CHAIN_GPU`) saíam com a velocidade do barramento: uma cadeia de 0,9 ms aparecia com 8,3 ms.
+    pub unsafe fn image_memory_type(&self, bits: u32) -> u32 {
+        (0..self.memory.memory_type_count)
+            .find(|&i| bits & (1 << i) != 0 && self.memory.memory_types[i as usize].property_flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL))
+            .unwrap_or_else(|| unsafe { self.memory_type(bits, vk::MemoryPropertyFlags::empty()) })
+    }
+
     /// Grava e executa um command buffer descartável, esperando terminar.
     pub unsafe fn run(&self, record: impl FnOnce(vk::CommandBuffer)) {
         unsafe {
@@ -186,7 +194,7 @@ impl Gpu {
                 let req = self.device.get_image_memory_requirements(image);
                 let mem = self
                     .device
-                    .allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(self.memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::empty())), None)
+                    .allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(self.image_memory_type(req.memory_type_bits)), None)
                     .unwrap();
                 self.device.bind_image_memory(image, mem, 0).unwrap();
                 self.run(|cb| {
@@ -282,7 +290,7 @@ pub unsafe fn depth_image_with(gpu: &Gpu, format: vk::Format, width: u32, height
         let req = gpu.device.get_image_memory_requirements(image);
         let memory = gpu
             .device
-            .allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(gpu.memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::empty())), None)
+            .allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(gpu.image_memory_type(req.memory_type_bits)), None)
             .unwrap();
         gpu.device.bind_image_memory(image, memory, 0).unwrap();
         let aspect = if matches!(format, vk::Format::D24_UNORM_S8_UINT | vk::Format::D32_SFLOAT_S8_UINT) { vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL } else { vk::ImageAspectFlags::DEPTH };
@@ -366,7 +374,7 @@ impl Gpu {
             let req = self.device.get_image_memory_requirements(image);
             let mem = self
                 .device
-                .allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(self.memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::empty())), None)
+                .allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(self.image_memory_type(req.memory_type_bits)), None)
                 .unwrap();
             self.device.bind_image_memory(image, mem, 0).unwrap();
             let region = vk::BufferImageCopy::default().image_subresource(layers()).image_extent(vk::Extent3D { width: w, height: h, depth: 1 });
