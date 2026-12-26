@@ -360,6 +360,8 @@ pub(crate) struct AttachmentCopy {
 pub(crate) enum Blocked {
     /// Estrutura encadeada que a layer não conhece (o `sType` dela): não sabe o que significa nem como repeti-la na reabertura.
     Struct { owner: &'static str, s_type: i32 },
+    /// O passe suspende ou retoma outro, ou tem uma flag que a layer não conhece (o valor das que impedem; ver `REPEATABLE_FLAGS`).
+    Flags(u32),
     Reason(&'static str),
 }
 
@@ -367,6 +369,7 @@ impl std::fmt::Display for Blocked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Blocked::Struct { owner, s_type } => write!(f, "{owner} tem estrutura encadeada (pNext, sType {s_type}) que a layer não sabe reconstruir"),
+            Blocked::Flags(flags) => write!(f, "o passe suspende/retoma ou tem flag que a layer não conhece (0x{flags:x})"),
             Blocked::Reason(reason) => f.write_str(reason),
         }
     }

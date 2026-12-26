@@ -6,8 +6,9 @@
 //! Variantes (variáveis de ambiente): `DYN_QUERY` (consulta aberta: não partir), `DYN_DONTCARE` (profundidade
 //! `DONT_CARE`), `DYN_MSAA=N`, `DYN_COLOR_DONTCARE` (cor `DONT_CARE` + readback do pixel que só a primeira metade
 //! desenha), `DYN_ATTACH_PNEXT` (estrutura encadeada que a layer não conhece no anexo de cor: não partir), `DYN_FEEDBACK_LOOP`
-//! (`VkAttachmentFeedbackLoopInfoEXT` em todos os anexos, como o DXVK 3: partir e repeti-la), `DYN_STENCIL_DONTCARE` (anexo de
-//! estêncil separado `DONT_CARE`), `DYN_COLOR_TRANSIENT` (cor transitória `DONT_CARE`: não dá para preservar, não partir), `DYN_DEPTH_FORMAT=d24|d16`
+//! (`VkAttachmentFeedbackLoopInfoEXT` em todos os anexos, como o DXVK 3: partir e repeti-la), `DYN_LOCAL_READ` (a flag de passe
+//! `LOCAL_READ_CONCURRENT_ACCESS_CONTROL`, como o DXVK 3.1: partir e repeti-la), `DYN_STENCIL_DONTCARE` (anexo de estêncil separado
+//! `DONT_CARE`), `DYN_COLOR_TRANSIENT` (cor transitória `DONT_CARE`: não dá para preservar, não partir), `DYN_DEPTH_FORMAT=d24|d16`
 //! (formato da profundidade; com `DYN_MSAA`, a foto resolvida da layer e o formato publicado têm de concordar),
 //! `DYN_RECREATE=N` (um passe só, sem limpezas no meio, e a profundidade destruída e recriada a cada N quadros, depois de um quadro sem cena) e
 //! `DYN_KEEP_STATE` (depois da cena, outro passe apaga a cor e desenha sem ligar nada de novo, como o DXVK: o que a layer grava entre os
@@ -77,6 +78,17 @@ struct UnifiedImageLayoutsFeatures {
 }
 unsafe impl vk::ExtendsDeviceCreateInfo for UnifiedImageLayoutsFeatures {}
 
+/// `VkPhysicalDeviceMaintenance10FeaturesKHR`: a extensão que define a flag de `DYN_LOCAL_READ`.
+#[repr(C)]
+struct Maintenance10Features {
+    s_type: vk::StructureType,
+    p_next: *mut std::ffi::c_void,
+    maintenance10: vk::Bool32,
+}
+unsafe impl vk::ExtendsDeviceCreateInfo for Maintenance10Features {}
+/// `VK_RENDERING_LOCAL_READ_CONCURRENT_ACCESS_CONTROL_BIT_KHR`: o `ash` desta versão não a expõe.
+const LOCAL_READ_CONCURRENT_ACCESS_CONTROL: vk::RenderingFlags = vk::RenderingFlags::from_raw(0x100);
+
 fn spv(bytes: &[u8]) -> Vec<u32> {
     ash::util::read_spv(&mut std::io::Cursor::new(bytes)).expect("SPIR-V")
 }
@@ -133,8 +145,13 @@ unsafe fn run(session: usize) {
         let attach_pnext = flag("DYN_ATTACH_PNEXT");
         let mut local_read = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default().dynamic_rendering_local_read(true);
         let mut device_extensions = vec![khr::swapchain::NAME.as_ptr()];
-        if attach_pnext {
+        let read_flag = flag("DYN_LOCAL_READ");
+        if attach_pnext || read_flag {
             device_extensions.push(c"VK_KHR_dynamic_rendering_local_read".as_ptr());
+        }
+        let mut maintenance10 = Maintenance10Features { s_type: vk::StructureType::from_raw(1_000_630_000), p_next: std::ptr::null_mut(), maintenance10: vk::TRUE };
+        if read_flag {
+            device_extensions.push(c"VK_KHR_maintenance10".as_ptr());
         }
         let feedback_loop = flag("DYN_FEEDBACK_LOOP");
         assert!(!feedback_loop || !attach_pnext, "DYN_FEEDBACK_LOOP não combina com DYN_ATTACH_PNEXT");
@@ -143,8 +160,11 @@ unsafe fn run(session: usize) {
             device_extensions.push(c"VK_KHR_unified_image_layouts".as_ptr());
         }
         let mut device_info = vk::DeviceCreateInfo::default().queue_create_infos(&queues).enabled_extension_names(&device_extensions).push_next(&mut v13);
-        if attach_pnext {
+        if attach_pnext || read_flag {
             device_info = device_info.push_next(&mut local_read);
+        }
+        if read_flag {
+            device_info = device_info.push_next(&mut maintenance10);
         }
         if feedback_loop {
             device_info = device_info.push_next(&mut unified);
@@ -437,6 +457,9 @@ unsafe fn run(session: usize) {
             let mut rendering_info = vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&color_attachment).depth_attachment(&depth_attachment);
             if stencil_dontcare {
                 rendering_info = rendering_info.stencil_attachment(&stencil_attachment);
+            }
+            if read_flag {
+                rendering_info = rendering_info.flags(LOCAL_READ_CONCURRENT_ACCESS_CONTROL);
             }
             // O quadro antes da troca não desenha a cena, como uma tela de carregamento: nele o ponto de captura dentro do quadro não chega
             // (nem o do resolve MSAA) e quem lê a profundidade é a cópia do present.
