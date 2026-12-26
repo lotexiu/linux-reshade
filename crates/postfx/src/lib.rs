@@ -18,5 +18,5 @@ pub mod shared;
 
 pub use backbuffer::BackbufferCopies;
 pub use chain::{build_missing, Chain, ChainParts, Skipped, Step};
-pub use effect::{pipeline_cache, DepthInput, Effect, FrameCounts, Target};
+pub use effect::{pipeline_cache, DepthInput, Effect, FrameCounts, Target, TimeKind};
 pub use error::Error;

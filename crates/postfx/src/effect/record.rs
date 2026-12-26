@@ -74,6 +74,12 @@ pub struct Recording<'a> {
     pub profile: Option<vk::QueryPool>,
 }
 
+/// Os carimbos de um efeito de `passes` passes: um antes da cópia de entrada; três por passe (abre, fim das cópias que o preparam, fim do
+/// desenho); um depois do último passe; e um depois da cópia de volta.
+pub(super) fn profile_stamps(passes: usize) -> u32 {
+    3 * passes as u32 + 3
+}
+
 /// O Vulkan garante no mínimo 4 anexos de cor e as GPUs de mesa dão 8, que é também o limite do ReShade (`RenderTarget0..7`).
 const MAX_COLOR_ATTACHMENTS: usize = 8;
 
@@ -310,6 +316,17 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize, u
             &[],
         );
 
+        let stamp = |n: usize, counts: &mut FrameCounts| {
+            if let Some(pool) = rec.profile {
+                counts.timestamps += 1;
+                device.cmd_write_timestamp(cb, vk::PipelineStageFlags::BOTTOM_OF_PIPE, pool, n as u32);
+            }
+        };
+        if let Some(pool) = rec.profile {
+            device.cmd_reset_query_pool(cb, pool, 0, profile_stamps(rec.passes.len()));
+        }
+        stamp(0, &mut counts);
+
         // Com imagem de trabalho (alvo sRGB), o "frame" dos passes é ela: entra uma cópia dos bytes do alvo e, no fim,
         // eles voltam. Copiar entre formatos UNORM e sRGB de mesmo tamanho não converte nada.
         let layers0 = vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::COLOR, mip_level: 0, base_array_layer: 0, layer_count: 1 };
@@ -341,16 +358,9 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize, u
             .dst_subresource(layers)
             .extent(vk::Extent3D { width: rec.frame_extent.width, height: rec.frame_extent.height, depth: 1 });
 
-        if let Some(pool) = rec.profile {
-            device.cmd_reset_query_pool(cb, pool, 0, 2 * rec.passes.len() as u32 + 1);
-        }
         for (k, pass) in rec.passes.iter().enumerate() {
-            // O carimbo `k` marca o fim de tudo o que veio antes: o tempo do passe k é o do carimbo k+1 menos o k (inclui as cópias e
-            // barreiras que o preparam).
-            if let Some(pool) = rec.profile {
-                counts.timestamps += 1;
-                device.cmd_write_timestamp(cb, vk::PipelineStageFlags::BOTTOM_OF_PIPE, pool, 2 * k as u32);
-            }
+            // Um carimbo marca o fim de tudo o que veio antes dele (ver `profile_stamps`).
+            stamp(3 * k + 1, &mut counts);
             // A cópia do frame precisa refletir o que os passes anteriores escreveram nele. Só a
             // variante que este passe lê é copiada (UNORM e/ou sRGB): copiar a outra é banda à toa.
             let wanted = [(pass.samples_color_unorm, rec.copy), (pass.samples_color_srgb, rec.copy_srgb)];
@@ -375,11 +385,9 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize, u
             }
 
             if let Some(c) = &pass.compute {
+                stamp(3 * k + 2, &mut counts);
                 record_compute(device, cb, pass, c, rec.set0, &mut counts);
-                if let Some(pool) = rec.profile {
-                    counts.timestamps += 1;
-                    device.cmd_write_timestamp(cb, vk::PipelineStageFlags::BOTTOM_OF_PIPE, pool, 2 * k as u32 + 1);
-                }
+                stamp(3 * k + 3, &mut counts);
                 for chain in &pass.mips {
                     generate_mips(device, cb, chain, &mut counts);
                 }
@@ -406,6 +414,7 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize, u
                 frame_layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
             }
 
+            stamp(3 * k + 2, &mut counts);
             let framebuffer = match pass.output {
                 Output::Frame if shadow.is_some() => pass.framebuffers[0],
                 Output::Frame => pass.framebuffers[index],
@@ -443,10 +452,7 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize, u
             counts.draws += 1;
             device.cmd_draw(cb, pass.num_vertices, 1, 0, 0);
             device.cmd_end_render_pass(cb);
-            if let Some(pool) = rec.profile {
-                counts.timestamps += 1;
-                device.cmd_write_timestamp(cb, vk::PipelineStageFlags::BOTTOM_OF_PIPE, pool, 2 * k as u32 + 1);
-            }
+            stamp(3 * k + 3, &mut counts);
             for chain in &pass.mips {
                 generate_mips(device, cb, chain, &mut counts);
             }
@@ -467,10 +473,7 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize, u
             }
         }
 
-        if let Some(pool) = rec.profile {
-            counts.timestamps += 1;
-            device.cmd_write_timestamp(cb, vk::PipelineStageFlags::BOTTOM_OF_PIPE, pool, 2 * rec.passes.len() as u32);
-        }
+        stamp(3 * rec.passes.len() + 1, &mut counts);
         if frame_layout != rest_layout {
             transition(device, cb, frame, frame_layout, rest_layout, &mut counts);
         }
@@ -487,6 +490,7 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize, u
             device.cmd_copy_image(cb, frame, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, rec.frame, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[whole0]);
             transition(device, cb, rec.frame, vk::ImageLayout::TRANSFER_DST_OPTIMAL, rec.rest_layout, &mut counts);
         }
+        stamp(3 * rec.passes.len() + 2, &mut counts);
         device.end_command_buffer(cb)?;
         Ok(counts)
     }

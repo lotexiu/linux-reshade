@@ -142,6 +142,17 @@ pub(crate) struct MipChain {
     pub linear: bool,
 }
 
+/// O que um intervalo do perfil mediu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TimeKind {
+    /// O desenho (ou o despacho) do passe.
+    Draw,
+    /// Cópias do quadro e barreiras entre um passe e outro.
+    Copies,
+    /// Geração dos mipmaps, e a cópia de volta do espelho sRGB quando o passe tem um.
+    After,
+}
+
 /// Os carimbos de tempo por passe (diagnóstico).
 struct PassProfile {
     pool: vk::QueryPool,
@@ -309,28 +320,26 @@ impl Effect {
         Ok(effect)
     }
 
-    /// O tempo da GPU de cada passe (rótulo, microssegundos) da última execução já concluída, se o efeito foi criado com
+    /// O tempo da GPU de cada passe (rótulo, o que é, microssegundos) da última execução já concluída, se o efeito foi criado com
     /// `LINUX_RESHADE_PROFILE_PASSES` no ambiente. `tick_ns` é `timestamp_period` da GPU.
     ///
     /// # Safety
     /// A GPU não pode estar executando o command buffer do efeito.
-    pub unsafe fn pass_times(&self, device: &ash::Device, tick_ns: f32) -> Vec<(String, f32)> {
+    pub unsafe fn pass_times(&self, device: &ash::Device, tick_ns: f32) -> Vec<(String, TimeKind, f32)> {
         let Some(profile) = &self.profile else { return Vec::new() };
-        let mut ticks = vec![0u64; 2 * profile.labels.len() + 1];
+        let passes = profile.labels.len();
+        let mut ticks = vec![0u64; record::profile_stamps(passes) as usize];
         if unsafe { device.get_query_pool_results(profile.pool, 0, &mut ticks, vk::QueryResultFlags::TYPE_64) }.is_err() {
             return Vec::new();
         }
         let us = |from: usize| ticks[from + 1].saturating_sub(ticks[from]) as f32 * tick_ns / 1000.0;
-        let mut rows = Vec::new();
+        let mut rows = vec![("entrada".to_string(), TimeKind::Copies, us(0))];
         for (k, label) in profile.labels.iter().enumerate() {
-            // O carimbo `2k` abre o passe `k` (com a cópia do quadro e as barreiras que o preparam), `2k+1` fecha o desenho e `2k+2`
-            // fecha a geração dos mipmaps.
-            rows.push((label.clone(), us(2 * k)));
-            let mips = us(2 * k + 1);
-            if mips > 0.0 {
-                rows.push((format!("{label} (mipmaps)"), mips));
-            }
+            rows.push((label.clone(), TimeKind::Copies, us(3 * k + 1)));
+            rows.push((label.clone(), TimeKind::Draw, us(3 * k + 2)));
+            rows.push((label.clone(), TimeKind::After, us(3 * k + 3)));
         }
+        rows.push(("saída".to_string(), TimeKind::Copies, us(3 * passes + 1)));
         rows
     }
 

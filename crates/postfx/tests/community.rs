@@ -198,7 +198,8 @@ fn a_chain_of_compiled_bundles_runs() {
         let depth = depth_image_with(&gpu, depth_format, dw, dh, base, ((spread != 0.0 || disc.is_some()) && depth_format == DEPTH_FORMAT && (dw, dh) == (w, h)).then_some(&gradient));
         let input_depth = DepthInput { image: depth.image, format: depth_format, layout: vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL, extent: vk::Extent2D { width: dw, height: dh }, linear_filter: true };
         let target = Target { images: &images, format, extent: vk::Extent2D { width: w, height: h }, rest_layout: REST, queue_family: gpu.family, init_command_buffer: None, depth: Some(input_depth) };
-        // `LINUX_RESHADE_CHAIN_PROFILE=1`: o tempo da GPU de cada passe (média dos quadros), do mais caro ao mais barato.
+        // `LINUX_RESHADE_CHAIN_PROFILE=1`: o tempo da GPU de cada passe (média dos quadros), do mais caro ao mais barato, e quanto da
+        // cadeia é só copiar o quadro e esperar barreiras (o que um ping-pong entre duas imagens economizaria).
         let profile = std::env::var_os("LINUX_RESHADE_CHAIN_PROFILE").is_some();
         if profile {
             // SAFETY: o teste roda sozinho nesta thread antes de criar a cadeia.
@@ -244,7 +245,7 @@ fn a_chain_of_compiled_bundles_runs() {
                     chain.set_active_control(Some(&name));
                 }
                 let frames: u32 = std::env::var("LINUX_RESHADE_CHAIN_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
-                let mut sums: std::collections::BTreeMap<(usize, String), (f64, u32)> = std::collections::BTreeMap::new();
+                let mut sums: std::collections::BTreeMap<(usize, String, postfx::TimeKind), (f64, u32)> = std::collections::BTreeMap::new();
                 let tick_ns = gpu.instance.get_physical_device_properties(gpu.physical).limits.timestamp_period;
                 // Como na layer: cada quadro é gravado de novo depois do envio do anterior.
                 let clock = std::env::var_os("LINUX_RESHADE_CHAIN_GPU").map(|_| GpuClock::new(&gpu));
@@ -260,18 +261,33 @@ fn a_chain_of_compiled_bundles_runs() {
                     }
                     // Os primeiros quadros pagam compilação e cache frio: só conta do quadro 5 em diante.
                     if profile && n >= 5 {
-                        for (effect, label, us) in chain.pass_times(&gpu.device, tick_ns) {
-                            let entry = sums.entry((effect, label)).or_default();
+                        for (effect, label, kind, us) in chain.pass_times(&gpu.device, tick_ns) {
+                            let entry = sums.entry((effect, label, kind)).or_default();
                             entry.0 += f64::from(us);
                             entry.1 += 1;
                         }
                     }
                 }
                 if profile {
-                    let mut rows: Vec<_> = sums.into_iter().map(|((e, l), (sum, n))| (e, l, sum / f64::from(n.max(1)))).collect();
+                    let mut copies = 0.0;
+                    let mut rows: Vec<_> = sums
+                        .into_iter()
+                        .map(|((e, l, kind), (sum, n))| {
+                            let us = sum / f64::from(n.max(1));
+                            let label = match kind {
+                                postfx::TimeKind::Draw => l,
+                                postfx::TimeKind::Copies => {
+                                    copies += us;
+                                    format!("{l} (cópias)")
+                                }
+                                postfx::TimeKind::After => format!("{l} (mipmaps)"),
+                            };
+                            (e, label, us)
+                        })
+                        .collect();
                     let total: f64 = rows.iter().map(|r| r.2).sum();
                     rows.sort_by(|a, b| b.2.total_cmp(&a.2));
-                    eprintln!("PERFIL por passe (média, total {:.2} ms):", total / 1000.0);
+                    eprintln!("PERFIL por passe (média, total {:.2} ms; cópias e barreiras {copies:.0} µs = {:.1}%):", total / 1000.0, 100.0 * copies / total.max(f64::MIN_POSITIVE));
                     let mut per_effect: std::collections::BTreeMap<usize, f64> = std::collections::BTreeMap::new();
                     for (e, _, us) in &rows {
                         *per_effect.entry(*e).or_default() += us;

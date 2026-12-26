@@ -6,7 +6,7 @@
 //! back buffer antes de um passe que o lê). O custo é uma cópia do frame por etapa; economizá-la (revezar
 //! duas imagens) fica para depois da medição.
 
-use crate::effect::{Effect, FrameCounts, FrameInfo, Target};
+use crate::effect::{Effect, FrameCounts, FrameInfo, Target, TimeKind};
 use crate::error::Error;
 use crate::shared::Shared;
 use ash::vk;
@@ -295,12 +295,12 @@ impl Chain {
         }
     }
 
-    /// O tempo de cada passe de cada efeito (ver [`Effect::pass_times`]): `(posição do efeito, rótulo, microssegundos)`.
+    /// O tempo de cada passe de cada efeito (ver [`Effect::pass_times`]): `(posição do efeito, rótulo, o que é, microssegundos)`.
     ///
     /// # Safety
     /// A GPU não pode estar executando a cadeia.
-    pub unsafe fn pass_times(&self, device: &ash::Device, tick_ns: f32) -> Vec<(usize, String, f32)> {
-        self.effects.iter().enumerate().flat_map(|(n, e)| unsafe { e.pass_times(device, tick_ns) }.into_iter().map(move |(l, us)| (n, l, us))).collect()
+    pub unsafe fn pass_times(&self, device: &ash::Device, tick_ns: f32) -> Vec<(usize, String, TimeKind, f32)> {
+        self.effects.iter().enumerate().flat_map(|(n, e)| unsafe { e.pass_times(device, tick_ns) }.into_iter().map(move |(l, kind, us)| (n, l, kind, us))).collect()
     }
 
     /// A imagem de uma textura compartilhada pelo nome (`unique_name` do manifesto): para diagnóstico.

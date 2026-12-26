@@ -446,7 +446,7 @@ impl Effect {
 
         // Diagnóstico: com `LINUX_RESHADE_PROFILE_PASSES` no ambiente, cada passe leva carimbos de tempo (ver `pass_times`).
         if std::env::var_os("LINUX_RESHADE_PROFILE_PASSES").is_some() && self.profile.is_none() {
-            let info = vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(2 * self.passes.len() as u32 + 1);
+            let info = vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(super::record::profile_stamps(self.passes.len()));
             if let Ok(pool) = unsafe { device.create_query_pool(&info, None) } {
                 let labels = bundle.manifest.techniques.get(technique).map(|t| t.passes.iter().enumerate().map(|(k, p)| format!("{k}: {}", p.compute_entry.as_deref().unwrap_or(&p.pixel_entry))).collect()).unwrap_or_default();
                 self.profile = Some(PassProfile { pool, labels });
