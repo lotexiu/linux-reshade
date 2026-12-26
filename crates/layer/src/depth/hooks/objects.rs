@@ -308,10 +308,11 @@ pub(super) unsafe extern "system" fn create_render_pass(
             if !c.p_subpasses.is_null() && !c.p_attachments.is_null() {
                 let subpasses = std::slice::from_raw_parts(c.p_subpasses, c.subpass_count as usize);
                 let attachments = std::slice::from_raw_parts(c.p_attachments, c.attachment_count as usize);
-                let found = subpasses.iter().filter(|s| !s.p_depth_stencil_attachment.is_null()).map(|s| (*s.p_depth_stencil_attachment).attachment).find(|a| *a != vk::ATTACHMENT_UNUSED);
+                let depths: Vec<Option<u32>> = subpasses.iter().map(|s| (!s.p_depth_stencil_attachment.is_null()).then(|| (*s.p_depth_stencil_attachment).attachment).filter(|a| *a != vk::ATTACHMENT_UNUSED)).collect();
+                let found = depths.iter().flatten().next().copied();
                 let recorded = found.filter(|i| (*i as usize) < attachments.len()).and_then(|index| {
                     let a = &attachments[index as usize];
-                    is_depth_format(a.format).then_some(RenderPassInfo { depth_attachment: index, load: load_op(a.load_op), store: store_op(a.store_op), final_layout: a.final_layout.as_raw() })
+                    is_depth_format(a.format).then_some(RenderPassInfo { depth_attachment: index, depth_subpasses: crate::depth::subpass_mask(depths.iter().map(Option::is_some)), load: load_op(a.load_op), store: store_op(a.store_op), final_layout: a.final_layout.as_raw() })
                 });
                 match recorded {
                     Some(info) => {
@@ -389,10 +390,11 @@ pub(super) unsafe extern "system" fn create_render_pass2(
             if !c.p_subpasses.is_null() && !c.p_attachments.is_null() {
                 let subpasses = std::slice::from_raw_parts(c.p_subpasses, c.subpass_count as usize);
                 let attachments = std::slice::from_raw_parts(c.p_attachments, c.attachment_count as usize);
-                let found = subpasses.iter().filter(|s| !s.p_depth_stencil_attachment.is_null()).map(|s| (*s.p_depth_stencil_attachment).attachment).find(|a| *a != vk::ATTACHMENT_UNUSED);
+                let depths: Vec<Option<u32>> = subpasses.iter().map(|s| (!s.p_depth_stencil_attachment.is_null()).then(|| (*s.p_depth_stencil_attachment).attachment).filter(|a| *a != vk::ATTACHMENT_UNUSED)).collect();
+                let found = depths.iter().flatten().next().copied();
                 let recorded = found.filter(|i| (*i as usize) < attachments.len()).and_then(|index| {
                     let a = &attachments[index as usize];
-                    is_depth_format(a.format).then_some(RenderPassInfo { depth_attachment: index, load: load_op(a.load_op), store: store_op(a.store_op), final_layout: a.final_layout.as_raw() })
+                    is_depth_format(a.format).then_some(RenderPassInfo { depth_attachment: index, depth_subpasses: crate::depth::subpass_mask(depths.iter().map(Option::is_some)), load: load_op(a.load_op), store: store_op(a.store_op), final_layout: a.final_layout.as_raw() })
                 });
                 match recorded {
                     Some(info) => {
@@ -431,18 +433,14 @@ pub(super) unsafe extern "system" fn create_graphics_pipelines(
             observe(&data, "vkCreateGraphicsPipelines", || {
             let infos = std::slice::from_raw_parts(p_create_infos, count as usize);
             let pipelines = std::slice::from_raw_parts(p_pipelines, count as usize);
+            // Sem render pass (dynamic rendering) não se sabe daqui: vale a regra geral. As travas não se aninham.
+            let may_use_depth: Vec<bool> = {
+                let passes = data.depth.render_passes.lock_recover();
+                infos.iter().map(|info| info.render_pass == vk::RenderPass::null() || passes.get(&info.render_pass.as_raw()).is_some_and(|pass| pass.has_depth_in(info.subpass))).collect()
+            };
             let mut map = data.depth.pipelines.write_recover();
-            for (info, pipeline) in infos.iter().zip(pipelines) {
-                let compare = if info.p_depth_stencil_state.is_null() {
-                    Compare::Unknown
-                } else {
-                    let ds = &*info.p_depth_stencil_state;
-                    let dynamic = !info.p_dynamic_state.is_null() && {
-                        let d = &*info.p_dynamic_state;
-                        !d.p_dynamic_states.is_null() && std::slice::from_raw_parts(d.p_dynamic_states, d.dynamic_state_count as usize).contains(&vk::DynamicState::DEPTH_COMPARE_OP)
-                    };
-                    if ds.depth_test_enable == vk::FALSE || dynamic { Compare::Unknown } else { compare_of(ds.depth_compare_op) }
-                };
+            for ((info, pipeline), may_use_depth) in infos.iter().zip(pipelines).zip(may_use_depth) {
+                let compare = pipeline_compare(info, may_use_depth);
                 if compare != Compare::Unknown {
                     map.insert(pipeline.as_raw(), compare);
                 } else {
@@ -452,6 +450,55 @@ pub(super) unsafe extern "system" fn create_graphics_pipelines(
             });
         }
         result
+    }
+}
+
+/// O pedido descreve o pipeline inteiro? Um que é biblioteca, ou que junta bibliotecas, deixa de fora partes que não são dele.
+///
+/// # Safety
+/// `info.p_next` é nulo ou o começo de uma cadeia de estruturas Vulkan válida.
+unsafe fn describes_everything(info: &vk::GraphicsPipelineCreateInfo<'_>) -> bool {
+    let mut is_library = info.flags.contains(vk::PipelineCreateFlags::LIBRARY_KHR);
+    let mut next = info.p_next as *const vk::BaseInStructure<'_>;
+    while !next.is_null() {
+        unsafe {
+            match (*next).s_type {
+                vk::StructureType::PIPELINE_LIBRARY_CREATE_INFO_KHR if (*(next as *const vk::PipelineLibraryCreateInfoKHR<'_>)).library_count > 0 => return false,
+                // Presentes, estas flags valem no lugar das do pedido.
+                vk::StructureType::PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR => {
+                    is_library = (*(next as *const vk::PipelineCreateFlags2CreateInfoKHR<'_>)).flags.contains(vk::PipelineCreateFlags2KHR::LIBRARY);
+                }
+                _ => {}
+            }
+            next = (*next).p_next;
+        }
+    }
+    !is_library
+}
+
+/// A comparação de profundidade que o pedido de criação de um pipeline declara.
+///
+/// O Vulkan manda IGNORAR `pDepthStencilState` com a rasterização desligada e quando o render pass não tem profundidade (`may_use_depth`
+/// falso). Ignorado quer dizer que o ponteiro pode ser lixo: lê-lo derrubaria um jogo que está certo.
+///
+/// # Safety
+/// `info` é um pedido válido pela especificação.
+unsafe fn pipeline_compare(info: &vk::GraphicsPipelineCreateInfo<'_>, may_use_depth: bool) -> Compare {
+    unsafe {
+        let dynamic_states: &[vk::DynamicState] = if info.p_dynamic_state.is_null() {
+            &[]
+        } else {
+            let d = &*info.p_dynamic_state;
+            if d.p_dynamic_states.is_null() { &[] } else { std::slice::from_raw_parts(d.p_dynamic_states, d.dynamic_state_count as usize) }
+        };
+        let dynamic = |state| dynamic_states.contains(&state);
+        // Nulo só com tudo da rasterização dinâmico: aí ela pode estar ligada, e os outros estados têm de ser válidos.
+        let rasterizes = || info.p_rasterization_state.is_null() || dynamic(vk::DynamicState::RASTERIZER_DISCARD_ENABLE) || (*info.p_rasterization_state).rasterizer_discard_enable == vk::FALSE;
+        if !may_use_depth || info.p_depth_stencil_state.is_null() || !describes_everything(info) || !rasterizes() {
+            return Compare::Unknown;
+        }
+        let ds = &*info.p_depth_stencil_state;
+        if ds.depth_test_enable == vk::FALSE || dynamic(vk::DynamicState::DEPTH_COMPARE_OP) { Compare::Unknown } else { compare_of(ds.depth_compare_op) }
     }
 }
 
@@ -625,5 +672,55 @@ pub(super) unsafe extern "system" fn reset_command_buffer(cmd: vk::CommandBuffer
         let result = (data.device.fp_v1_0().reset_command_buffer)(cmd, flags);
         observe(&data, "vkResetCommandBuffer", || data.depth.forget_command_buffer(cmd.as_raw()));
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn depth_state() -> vk::PipelineDepthStencilStateCreateInfo<'static> {
+        vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_compare_op(vk::CompareOp::GREATER)
+    }
+
+    #[test]
+    fn a_whole_pipeline_gives_its_comparison() {
+        let (raster, depth) = (vk::PipelineRasterizationStateCreateInfo::default(), depth_state());
+        let info = vk::GraphicsPipelineCreateInfo::default().rasterization_state(&raster).depth_stencil_state(&depth);
+        assert_eq!(unsafe { pipeline_compare(&info, true) }, Compare::Greater);
+        // Num render pass sem profundidade a comparação não diz nada.
+        assert_eq!(unsafe { pipeline_compare(&info, false) }, Compare::Unknown);
+        let states = [vk::DynamicState::DEPTH_COMPARE_OP];
+        let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&states);
+        assert_eq!(unsafe { pipeline_compare(&info.dynamic_state(&dynamic), true) }, Compare::Unknown);
+    }
+
+    /// Os ponteiros que a especificação manda ignorar podem ser lixo. Aqui são, e lê-los derruba o teste.
+    #[test]
+    fn states_that_vulkan_ignores_are_never_read() {
+        let raster = vk::PipelineRasterizationStateCreateInfo::default().rasterizer_discard_enable(true);
+        let depth = depth_state();
+        let mut wild = vk::GraphicsPipelineCreateInfo::default().rasterization_state(&raster);
+        wild.p_depth_stencil_state = std::ptr::without_provenance(0x10);
+        let nothing = |info: &vk::GraphicsPipelineCreateInfo<'_>, may_use_depth| assert_eq!(unsafe { pipeline_compare(info, may_use_depth) }, Compare::Unknown);
+        nothing(&wild, true);
+
+        // Rasteriza, mas o render pass não tem profundidade.
+        let raster = vk::PipelineRasterizationStateCreateInfo::default();
+        let mut no_depth = vk::GraphicsPipelineCreateInfo::default().rasterization_state(&raster);
+        no_depth.p_depth_stencil_state = std::ptr::without_provenance(0x10);
+        nothing(&no_depth, false);
+
+        // Uma biblioteca de pipeline, e um pipeline que junta bibliotecas: nem o estado de rasterização é deles.
+        let mut library = wild.flags(vk::PipelineCreateFlags::LIBRARY_KHR);
+        library.p_rasterization_state = std::ptr::without_provenance(0x10);
+        nothing(&library, true);
+        let mut flags2 = vk::PipelineCreateFlags2CreateInfoKHR::default().flags(vk::PipelineCreateFlags2KHR::LIBRARY);
+        nothing(&library.flags(vk::PipelineCreateFlags::empty()).push_next(&mut flags2), true);
+        let parts = [vk::Pipeline::from_raw(7)];
+        let mut linked_info = vk::PipelineLibraryCreateInfoKHR::default().libraries(&parts);
+        let mut linked = library.flags(vk::PipelineCreateFlags::empty()).push_next(&mut linked_info);
+        linked.p_depth_stencil_state = std::ptr::from_ref(&depth);
+        nothing(&linked, true);
     }
 }
