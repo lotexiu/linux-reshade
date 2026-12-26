@@ -233,23 +233,24 @@ pub(crate) unsafe fn copy_for_present(data: &DeviceData, family: u32, index: usi
     if data.depth.copied_frame.load(std::sync::atomic::Ordering::Relaxed) {
         return PresentCopy::NotNeeded;
     }
-    // A foto é o resolve MSAA? Então esta é a reserva: o ponto de captura (último passe conhecido)
+    // A imagem é MSAA? Então esta é a reserva: o ponto de captura (último passe conhecido)
     // não chegou neste quadro e o resolve sai aqui, uma vez, em vez de a foto ficar velha.
-    let msaa_resolve = data.depth.snapshot.lock_recover().as_ref().is_some_and(|s| s.resolve.is_some());
-    if !msaa_resolve && !data.depth.copy_on() {
+    let live = *data.depth.live.lock_recover();
+    let msaa = live.is_some_and(|l| l.samples > 1);
+    if !msaa && !data.depth.copy_on() {
         return PresentCopy::NotNeeded;
     }
     // Uma regra de ponto (limpeza ou passe) está ativa e a foto já existe: se a regra não copiou neste quadro (o jogo teve menos passes ou
     // limpezas), a foto do quadro anterior vale mais que a profundidade viva de agora, que já passou pelo que a regra quer evitar (a UI, outra
     // câmera, o "quadrado" do Haste). A cópia viva só preenche a primeira vez ou quando nenhuma regra vale.
     let rule_active = data.depth.snapshot_pass.load(std::sync::atomic::Ordering::Relaxed) != 0 || data.depth.snapshot_clear.load(std::sync::atomic::Ordering::Relaxed) != 0;
-    if !msaa_resolve && rule_active && data.depth.snapshot_written.load(std::sync::atomic::Ordering::Relaxed) {
+    if !msaa && rule_active && data.depth.snapshot_written.load(std::sync::atomic::Ordering::Relaxed) {
         return PresentCopy::NotNeeded;
     }
-    let Some(live) = *data.depth.live.lock_recover() else { return PresentCopy::Unavailable };
+    let Some(live) = live else { return PresentCopy::Unavailable };
     let layout = data.depth.image_layouts.lock_recover().get(&live.image).copied().unwrap_or(0);
     let Some((dst, format)) = data.depth.snapshot.lock_recover().as_ref().map(|s| (s.image, s.format)) else { return PresentCopy::Unavailable };
-    if layout == 0 || layout == vk::ImageLayout::UNDEFINED.as_raw() || (!msaa_resolve && format.as_raw() != live.format) {
+    if layout == 0 || layout == vk::ImageLayout::UNDEFINED.as_raw() || format.as_raw() != super::resolve::photo_format(live.samples, live.format, super::resolve::fits_game_commands(data)) {
         return PresentCopy::Unavailable;
     }
     let device = &data.device;
@@ -281,14 +282,16 @@ pub(crate) unsafe fn copy_for_present(data: &DeviceData, family: u32, index: usi
         if device.reset_command_buffer(cb, vk::CommandBufferResetFlags::empty()).is_err() || device.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).is_err() {
             return PresentCopy::Unavailable;
         }
-        if msaa_resolve {
-            if !super::resolve::record(data, cb, vk::Image::from_raw(live.image), vk::ImageLayout::from_raw(layout), vk::Format::from_raw(live.format), live.width, live.height) {
+        let (image, layout) = (vk::Image::from_raw(live.image), vk::ImageLayout::from_raw(layout));
+        if msaa {
+            let source = super::resolve::Source { image, layout, format: vk::Format::from_raw(live.format), samples: live.samples, width: live.width, height: live.height };
+            if !super::resolve::record(data, cb, &source) {
                 let _ = device.end_command_buffer(cb);
                 return PresentCopy::Unavailable;
             }
             data.depth.msaa_resolves.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         } else {
-            record_copy(data, cb, vk::Image::from_raw(live.image), vk::ImageLayout::from_raw(layout), dst, format, live.width, live.height);
+            record_copy(data, cb, image, layout, dst, format, live.width, live.height);
         }
         if device.end_command_buffer(cb).is_err() {
             return PresentCopy::Unavailable;

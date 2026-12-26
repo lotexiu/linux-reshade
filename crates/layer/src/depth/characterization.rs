@@ -100,13 +100,12 @@ mod tests {
         assert_eq!(scene_clear(&[(276, false)]), None, "sem limpeza partível antes: nenhuma regra");
     }
 
-    /// MSAA D24/D16: candidata amostrável serve e a foto publica D32; sem SAMPLED, bloqueia.
+    /// MSAA D24/D16: candidata amostrável serve; sem SAMPLED, bloqueia.
     #[test]
     fn characterization_msaa_d24_d16() {
         for format in [129, 124] {
             let c = frame(&[pass(1, 200, 50_000)], &[(1, info(1920, 1080, format, 4))], (1920, 1080));
             assert!(chosen(&c).is_some(), "MSAA amostrável serve (formato {format})");
-            assert_eq!(published_snapshot_format(4, format), 126);
             let mut no_sampled = info(1920, 1080, format, 4);
             no_sampled.sampled = false;
             let c = frame(&[pass(1, 200, 50_000)], &[(1, no_sampled)], (1920, 1080));

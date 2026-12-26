@@ -10,6 +10,8 @@ use vk_layer::guard::MutexRecover as _;
 
 pub struct InstanceData {
     pub instance: ash::Instance,
+    /// A versão do Vulkan que a aplicação pediu (0: não disse, vale a 1.0).
+    pub api_version: u32,
     /// Funções de VK_KHR_surface (só válidas se a aplicação habilitou a extensão).
     pub surface: ash::khr::surface::InstanceFn,
     /// `vkGetInstanceProcAddr` do próximo elo da cadeia.

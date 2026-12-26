@@ -72,6 +72,17 @@ const FORWARDED_DEVICE_FUNCTIONS: &[&str] = &[
     "vkCmdEndRendering",
 ];
 
+/// Os nomes das extensões que o jogo ligou no dispositivo.
+unsafe fn enabled_extensions(info: &vk::DeviceCreateInfo<'_>) -> Vec<String> {
+    (0..info.enabled_extension_count as usize).map(|i| unsafe { std::ffi::CStr::from_ptr(*info.pp_enabled_extension_names.add(i)) }.to_string_lossy().into_owned()).collect()
+}
+
+/// Um passe de renderização deste dispositivo pode resolver a profundidade? Pode no Vulkan 1.2 (se o jogo pediu essa versão e a GPU a tem) ou
+/// com `VK_KHR_depth_stencil_resolve`.
+fn has_depth_resolve(extensions: &[String], app_version: u32, device_version: u32) -> bool {
+    app_version.min(device_version) >= vk::API_VERSION_1_2 || extensions.iter().any(|name| name == "VK_KHR_depth_stencil_resolve")
+}
+
 pub unsafe extern "system" fn create_device(
     physical_device: vk::PhysicalDevice,
     p_create_info: *const vk::DeviceCreateInfo<'_>,
@@ -180,6 +191,8 @@ pub unsafe extern "system" fn create_device(
         let props = instance.instance.get_physical_device_properties(physical_device);
         let gpu_name: Vec<u8> = props.device_name.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
         let gpu = format!("GPU: {} (vendor {:#06x}, device {:#06x}, tipo {}); driver {:#010x}; Vulkan {}.{}.{}", String::from_utf8_lossy(&gpu_name), props.vendor_id, props.device_id, props.device_type.as_raw(), props.driver_version, vk::api_version_major(props.api_version), vk::api_version_minor(props.api_version), vk::api_version_patch(props.api_version));
+        let extensions = enabled_extensions(&*p_create_info);
+        let depth = crate::depth::Depth::new(next_gdpa, handle, has_depth_resolve(&extensions, instance.api_version, props.api_version));
         DEVICES.insert(
             dispatch_key(handle.as_raw()),
             DeviceData {
@@ -196,16 +209,15 @@ pub unsafe extern "system" fn create_device(
                 last_effects: AtomicBool::new(false),
                 queues: Mutex::new(HashMap::new()),
                 swapchains: Mutex::new(HashMap::new()),
-                depth: crate::depth::Depth::new(next_gdpa, handle),
+                depth,
                 dead: AtomicBool::new(false),
             },
         );
         crate::state::DEVICES_GENERATION.fetch_add(1, Ordering::AcqRel);
         {
             let info = &*p_create_info;
-            let names: Vec<String> = (0..info.enabled_extension_count as usize).map(|i| std::ffi::CStr::from_ptr(*info.pp_enabled_extension_names.add(i)).to_string_lossy().into_owned()).collect();
             let queues: Vec<String> = (0..info.queue_create_info_count as usize).map(|i| { let q = &*info.p_queue_create_infos.add(i); format!("família {} x{}", q.queue_family_index, q.queue_count) }).collect();
-            log!("vkCreateDevice ok: filas [{}]; extensões [{}]; estruturas encadeadas {:?}", queues.join(", "), names.join(" "), crate::log::chain_types(info.p_next));
+            log!("vkCreateDevice ok: filas [{}]; extensões [{}]; estruturas encadeadas {:?}", queues.join(", "), extensions.join(" "), crate::log::chain_types(info.p_next));
             log!("{gpu}");
         }
         });
