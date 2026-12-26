@@ -15,6 +15,18 @@ mod preset_cmd;
 use std::process::ExitCode;
 use control_core::i18n::fmt;
 
+/// `lrctl layers | head -1`: quem para de ler a saída encerra o comando em silêncio, como nos outros programas de terminal. O Rust ignora o
+/// SIGPIPE, e aí o `println!` entra em pânico. O daemon, os atalhos e o vigia ficam de fora: eles não podem morrer porque alguém fechou o log.
+fn quit_when_output_closes() {
+    const SIGPIPE: i32 = 13;
+    const SIG_DFL: usize = 0;
+    unsafe extern "C" {
+        fn signal(signal: i32, handler: usize) -> usize;
+    }
+    // SAFETY: `signal` é da libc que o std já usa; volta à ação padrão do sistema, sem instalar função nenhuma.
+    unsafe { signal(SIGPIPE, SIG_DFL) };
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = match cli::parse(&args) {
@@ -24,6 +36,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if !matches!(command, cli::Command::Daemon | cli::Command::Keys | cli::Command::Watch) {
+        quit_when_output_closes();
+    }
     let state = match ipc::Writer::create() {
         Ok(w) => w,
         Err(e) => {
