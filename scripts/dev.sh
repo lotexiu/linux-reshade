@@ -506,12 +506,14 @@ cmd_smoke_preset() {
   check "a layer recebeu o plano de 1 etapa" 'waitfor "grep -q \"plano do jogo: 1 etapa\" \"$LOG_FILE\""'
   check "a cadeia foi reconstruída com 1 etapa" 'waitfor "[ \$(chains 1) -ge 1 ]"'
 
-  # mudar só um valor de uniform: o plano muda, a cadeia não é reconstruída
+  # mudar só um valor de uniform: o plano muda, a cadeia não é reconstruída. Quando outra janela tira o foco, o vkcube recria o swapchain e a
+  # cadeia é refeita com razão ("primeira escolha" do swapchain novo): essas não contam.
+  rebuilds() { grep "reconstrução pedida" "$LOG_FILE" | grep -vc "motivo=primeira escolha" || true; }
   sleep 1.2
-  local before; before="$(grep -c "etapa(s) criada" "$LOG_FILE")"
+  local before; before="$(rebuilds)"
   printf 'Techniques=Colourfulness@Colourfulness.fx\n\n[Colourfulness.fx]\ncolourfulness=0.5\n' >"$preset"
   sleep 2
-  check "só um valor mudou: a cadeia não foi reconstruída" '[ "$(grep -c "etapa(s) criada" "$LOG_FILE")" = "$before" ]'
+  check "só um valor mudou: a cadeia não foi reconstruída" '[ "$(rebuilds)" = "$before" ]'
 
   # uma macro do preset: recompila o efeito (outro bundle, com o nome da variante) e a layer reconstrói a cadeia
   sleep 1.2
