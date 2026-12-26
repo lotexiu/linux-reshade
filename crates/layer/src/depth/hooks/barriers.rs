@@ -100,6 +100,46 @@ pub(super) unsafe extern "system" fn cmd_set_depth_compare_op(cmd: vk::CommandBu
     }
 }
 
+pub(super) unsafe extern "system" fn cmd_set_front_face(cmd: vk::CommandBuffer, front_face: vk::FrontFace) {
+    unsafe {
+        let Some(data) = data_of(cmd.as_raw()) else {
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdSetFrontFace>("vkCmdSetFrontFace") {
+                next(cmd, front_face);
+            }
+            return;
+        };
+        let Some(next) = data.depth.next.cmd_set_front_face else { return };
+        observe(&data, "vkCmdSetFrontFace", || {
+            if data.depth.is_on()
+                && let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw())
+            {
+                state.front.set(front_face.as_raw());
+            }
+        });
+        next(cmd, front_face);
+    }
+}
+
+pub(super) unsafe extern "system" fn cmd_set_cull_mode(cmd: vk::CommandBuffer, cull_mode: vk::CullModeFlags) {
+    unsafe {
+        let Some(data) = data_of(cmd.as_raw()) else {
+            if let Some(next) = crate::proc_addr::forward::<vk::PFN_vkCmdSetCullMode>("vkCmdSetCullMode") {
+                next(cmd, cull_mode);
+            }
+            return;
+        };
+        let Some(next) = data.depth.next.cmd_set_cull_mode else { return };
+        observe(&data, "vkCmdSetCullMode", || {
+            if data.depth.is_on()
+                && let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw())
+            {
+                state.cull.set(cull_mode.as_raw());
+            }
+        });
+        next(cmd, cull_mode);
+    }
+}
+
 pub(super) unsafe extern "system" fn cmd_execute_commands(cmd: vk::CommandBuffer, count: u32, p_buffers: *const vk::CommandBuffer) {
     unsafe {
         let Some(data) = data_of(cmd.as_raw()) else {

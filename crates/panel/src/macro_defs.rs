@@ -31,7 +31,7 @@ const fn number(default: f64, min: f64, max: f64, step: f64, digits: u32) -> Mac
 
 /// As definições do `ReShade.fxh` que mexem na leitura da profundidade (as que a maioria precisa).
 pub const KNOWN: &[KnownMacro] = &[
-    KnownMacro { name: "RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN", label: "Upside-down depth", hint: "Turn on if the sky appears at the bottom and the ground on top in DisplayDepth (common in Unity games).", kind: MacroKind::Switch { default: false } },
+    KnownMacro { name: "RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN", label: "Upside-down depth", hint: "Turn on if the sky appears at the bottom and the ground on top in DisplayDepth. In Unity games the layer straightens the depth by itself, with this on or off.", kind: MacroKind::Switch { default: false } },
     KnownMacro { name: "RESHADE_DEPTH_INPUT_IS_REVERSED", label: "Reversed depth", hint: "Near is 1 and far is 0. Automatic: the layer detects it in the open game.", kind: MacroKind::Auto },
     KnownMacro { name: "RESHADE_DEPTH_INPUT_IS_MIRRORED", label: "Mirrored depth", hint: "Mirrors the depth horizontally.", kind: MacroKind::Switch { default: false } },
     KnownMacro { name: "RESHADE_DEPTH_INPUT_IS_LOGARITHMIC", label: "Logarithmic depth", hint: "The game stores depth on a logarithmic scale.", kind: MacroKind::Switch { default: false } },

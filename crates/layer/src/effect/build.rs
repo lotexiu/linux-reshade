@@ -1,5 +1,6 @@
 //! A criação de uma cadeia de efeitos (inteira, ou só dos efeitos que faltam), feita numa thread própria.
 
+use super::present::steps_expect_upside;
 use super::*;
 
 /// De onde vêm os uniforms de uma etapa nova.
@@ -108,7 +109,7 @@ pub(super) fn assemble_partial(old: Option<Built>, partial: Partial, steps: &[Re
         unsafe { effect.destroy(device) };
     }
     let chain = Chain::from_parts(effects, shared, origin.clone());
-    Ok(Built { chain, signature: signature(steps), origin, skipped: skipped.iter().map(|s| (s.step, s.why.clone())).collect(), depth_key, params, semaphores, depth_sources: vec![0; fences.len()], fences, gpu: None, scratch: Default::default() })
+    Ok(Built { chain, signature: signature(steps), origin, skipped: skipped.iter().map(|s| (s.step, s.why.clone())).collect(), depth_key, upside: steps_expect_upside(steps), params, semaphores, depth_sources: vec![0; fences.len()], fences, gpu: None, scratch: Default::default() })
 }
 
 /// Cria a cadeia (sem usar nenhuma fila: a inicialização das texturas termina depois, na thread do present).
@@ -156,7 +157,7 @@ pub(super) fn build_chain(a: BuildArgs) -> Result<Built, String> {
         let origin: Vec<usize> = (0..chain.len()).filter_map(|i| chain.origin(i)).collect();
         let params = origin.iter().map(|&i| runtime_for(&steps[i])).collect();
         let skipped = skipped.iter().map(|s| (s.step, s.why.clone())).collect();
-        let mut built = Built { chain, signature: signature(steps), origin, skipped, depth_key: depth.map(|d| (d.image, d.layout)), params, semaphores: Vec::new(), fences: Vec::new(), depth_sources: vec![0; a.images.len()], gpu: None, scratch: Default::default() };
+        let mut built = Built { chain, signature: signature(steps), origin, skipped, depth_key: depth.map(|d| (d.image, d.layout)), upside: steps_expect_upside(steps), params, semaphores: Vec::new(), fences: Vec::new(), depth_sources: vec![0; a.images.len()], gpu: None, scratch: Default::default() };
         for _ in &a.images {
             let semaphore = device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None);
             // Nasce sinalizada: a primeira espera por ela não bloqueia.

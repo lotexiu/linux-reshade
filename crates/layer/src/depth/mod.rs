@@ -158,6 +158,37 @@ pub(crate) struct PipelineInfo {
     pub compare: Compare,
     pub viewport: Option<ViewportInfo>,
     pub dynamic_viewport: bool,
+    /// `VkFrontFace` e `VkCullModeFlags` fixos no pipeline (`None` = estado dinâmico, ou o pipeline não os declara).
+    pub front: Option<i32>,
+    pub cull: Option<u32>,
+}
+
+/// Um estado de rasterização em vigor num command buffer, e se veio fixo de um pipeline (o que vem de um `vkCmdSet*` continua valendo
+/// quando o próximo pipeline o deixa dinâmico; o que veio de outro pipeline, não).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RasterState<T>(Option<(T, bool)>);
+
+impl<T> Default for RasterState<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T: Copy> RasterState<T> {
+    pub(crate) fn set(&mut self, value: T) {
+        self.0 = Some((value, false));
+    }
+
+    pub(crate) fn bind(&mut self, from_pipeline: Option<T>) {
+        match from_pipeline {
+            Some(value) => self.0 = Some((value, true)),
+            None => self.0 = self.0.filter(|(_, fixed)| !fixed),
+        }
+    }
+
+    pub(crate) fn get(&self) -> Option<T> {
+        self.0.map(|(value, _)| value)
+    }
 }
 
 /// O que se gravou num command buffer.
@@ -166,6 +197,9 @@ pub(crate) struct CmdState {
     pub passes: Vec<PassRecord>,
     pub current: Option<PassRecord>,
     pub compare: Compare,
+    /// A face da frente e o descarte por face em vigor (dizem o sentido dos triângulos que aparecem).
+    pub front: RasterState<i32>,
+    pub cull: RasterState<u32>,
     /// Mudanças de layout de imagens de profundidade, na ordem de gravação (passes e barreiras).
     pub layouts: Vec<(u64, i32)>,
     /// O passe em gravação que desenha na imagem do swapchain, e os que já terminaram.
@@ -200,6 +234,8 @@ pub(crate) struct LooseDraws {
     pub indirect: u32,
     pub greater: u32,
     pub less: u32,
+    pub clockwise: u32,
+    pub counter_clockwise: u32,
 }
 
 impl CmdState {
@@ -224,7 +260,16 @@ impl CmdState {
         if let Some(s) = self.screen_current.as_mut() {
             s.draws += 1;
         }
-        let one = LooseDraws { draws: 1, vertices: if indirect { 0 } else { vertices }, indirect: u32::from(indirect), greater: u32::from(self.compare == Compare::Greater), less: u32::from(self.compare == Compare::Less) };
+        let winding = observe::visible_winding(self.front.get(), self.cull.get());
+        let one = LooseDraws {
+            draws: 1,
+            vertices: if indirect { 0 } else { vertices },
+            indirect: u32::from(indirect),
+            greater: u32::from(self.compare == Compare::Greater),
+            less: u32::from(self.compare == Compare::Less),
+            clockwise: u32::from(winding == Some(observe::Winding::Clockwise)),
+            counter_clockwise: u32::from(winding == Some(observe::Winding::CounterClockwise)),
+        };
         match self.current.as_mut() {
             Some(pass) => one.add_to_pass(pass),
             None => {
@@ -234,6 +279,8 @@ impl CmdState {
                 loose.indirect += one.indirect;
                 loose.greater += one.greater;
                 loose.less += one.less;
+                loose.clockwise += one.clockwise;
+                loose.counter_clockwise += one.counter_clockwise;
             }
         }
     }
@@ -259,6 +306,8 @@ impl LooseDraws {
         pass.indirect += self.indirect;
         pass.greater += self.greater;
         pass.less += self.less;
+        pass.clockwise += self.clockwise;
+        pass.counter_clockwise += self.counter_clockwise;
     }
 }
 
@@ -294,6 +343,8 @@ pub(crate) struct NextFns {
     pub cmd_end_rendering: Option<vk::PFN_vkCmdEndRendering>,
     pub queue_submit2: Option<vk::PFN_vkQueueSubmit2>,
     pub cmd_set_depth_compare_op: Option<vk::PFN_vkCmdSetDepthCompareOp>,
+    pub cmd_set_front_face: Option<vk::PFN_vkCmdSetFrontFace>,
+    pub cmd_set_cull_mode: Option<vk::PFN_vkCmdSetCullMode>,
     pub cmd_draw_indirect_count: Option<vk::PFN_vkCmdDrawIndirectCount>,
     pub cmd_draw_indexed_indirect_count: Option<vk::PFN_vkCmdDrawIndexedIndirectCount>,
     pub cmd_pipeline_barrier2: Option<vk::PFN_vkCmdPipelineBarrier2>,
@@ -391,6 +442,8 @@ pub(crate) struct Snapshot {
     pub height: u32,
     /// Se a foto recebe o resolve de uma profundidade MSAA: a view e os framebuffers por onde ele a grava.
     pub resolve: Option<resolve::ResolveTarget>,
+    /// Com MSAA, onde o resolve cai quando a foto tem de sair espelhada (ver `resolve::record`).
+    pub before_flip: Option<Box<Snapshot>>,
 }
 
 pub struct Depth {
@@ -523,6 +576,15 @@ pub struct Depth {
     pub(crate) rule_state: Mutex<RuleState>,
     /// As decisões já registradas no log (log de decisões, não de quadros).
     pub(crate) decision_log: Mutex<change_log::ChangeLog<Decision>>,
+    /// A layer endireita sozinha a profundidade que o jogo guarda de cabeça para baixo? Só nos jogos da Unity, onde o sentido dos triângulos
+    /// diz a orientação (ver `observe::unity_vote`). `LINUX_RESHADE_AUTO_UPSIDE=0` desliga; `=1` liga em qualquer jogo (teste).
+    pub(crate) auto_upside: bool,
+    /// Como cada imagem de profundidade está guardada.
+    pub(crate) orientations: Mutex<observe::Orientations>,
+    /// A orientação já escrita no log.
+    pub(crate) orientation_log: Mutex<change_log::ChangeLog<(ipc::DepthSignature, bool)>>,
+    /// Como a cadeia em uso espera a profundidade (0 = não sei, 1 = de pé, 2 = de cabeça para baixo).
+    pub(crate) effects_upside: std::sync::atomic::AtomicU8,
     /// Decisor novo em shadow mode (fase 5): só loga/publica divergência, não decide nada
     /// que os efeitos vejam. Ver `shadow.rs`.
     pub(crate) shadow: Mutex<shadow::ShadowDecider>,
@@ -536,6 +598,8 @@ pub struct Policy {
     pub snapshot: Option<bool>,
     /// O envio dos efeitos ressinaliza os semáforos do jogo em vez de o present esperar o nosso.
     pub resignal: Option<bool>,
+    /// Endireitar sozinha a profundidade guardada de cabeça para baixo.
+    pub upside: Option<bool>,
 }
 
 /// A imagem de profundidade do jogo que a cópia da hora dos efeitos lê.
@@ -546,6 +610,12 @@ pub(crate) struct Live {
     pub samples: u32,
     pub width: u32,
     pub height: u32,
+}
+
+/// O processo é um jogo da Unity? O motor é uma biblioteca com nome fixo (`UnityPlayer.dll` sob o Proton, `UnityPlayer.so` nos nativos),
+/// carregada antes de o jogo criar o dispositivo gráfico.
+fn unity_game() -> bool {
+    std::fs::read("/proc/self/maps").is_ok_and(|maps| maps.windows(b"/UnityPlayer.".len()).any(|w| w == b"/UnityPlayer."))
 }
 
 /// Carrega do próximo elo a primeira das funções que existir (nome do núcleo e da extensão).
@@ -576,6 +646,8 @@ impl Depth {
                 cmd_end_rendering: load(gdpa, device, &[c"vkCmdEndRendering", c"vkCmdEndRenderingKHR"]),
                 queue_submit2: load(gdpa, device, &[c"vkQueueSubmit2", c"vkQueueSubmit2KHR"]),
                 cmd_set_depth_compare_op: load(gdpa, device, &[c"vkCmdSetDepthCompareOp", c"vkCmdSetDepthCompareOpEXT"]),
+                cmd_set_front_face: load(gdpa, device, &[c"vkCmdSetFrontFace", c"vkCmdSetFrontFaceEXT"]),
+                cmd_set_cull_mode: load(gdpa, device, &[c"vkCmdSetCullMode", c"vkCmdSetCullModeEXT"]),
                 cmd_draw_indirect_count: load(gdpa, device, &[c"vkCmdDrawIndirectCount", c"vkCmdDrawIndirectCountKHR"]),
                 cmd_draw_indexed_indirect_count: load(gdpa, device, &[c"vkCmdDrawIndexedIndirectCount", c"vkCmdDrawIndexedIndirectCountKHR"]),
                 cmd_pipeline_barrier2: load(gdpa, device, &[c"vkCmdPipelineBarrier2", c"vkCmdPipelineBarrier2KHR"]),
@@ -662,6 +734,10 @@ impl Depth {
             submits: AtomicU64::new(0),
             rule_state: Mutex::new(RuleState::default()),
             decision_log: Mutex::default(),
+            auto_upside: std::env::var("LINUX_RESHADE_AUTO_UPSIDE").map_or_else(|_| unity_game(), |v| v != "0"),
+            orientations: Mutex::default(),
+            orientation_log: Mutex::default(),
+            effects_upside: std::sync::atomic::AtomicU8::new(0),
             shadow: Mutex::new(shadow::ShadowDecider::default()),
         }
     }
@@ -704,6 +780,35 @@ impl Depth {
     /// Alguma foto é feita? (`false` = os efeitos leem a imagem do jogo, como no diagnóstico `LINUX_RESHADE_DEPTH_NO_SNAPSHOT`.)
     pub fn snapshot_on(&self) -> bool {
         self.policy.lock_recover().snapshot.unwrap_or_else(|| !std::env::var_os("LINUX_RESHADE_DEPTH_NO_SNAPSHOT").is_some_and(|v| v != "0"))
+    }
+
+    /// A layer endireita a profundidade neste jogo?
+    pub fn auto_upside_on(&self) -> bool {
+        self.policy.lock_recover().upside.unwrap_or(self.auto_upside)
+    }
+
+    /// A cadeia em uso foi compilada para esta orientação da profundidade (`None` = não usa profundidade, ou as etapas divergem).
+    pub fn effects_expect(&self, upside_down: Option<bool>) {
+        self.effects_upside.store(upside_down.map_or(0, |u| 1 + u8::from(u)), Ordering::Relaxed);
+    }
+
+    /// Como a cadeia em uso espera a profundidade.
+    pub(crate) fn effects_expect_upside(&self) -> Option<bool> {
+        match self.effects_upside.load(Ordering::Relaxed) {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Como o jogo guarda esta imagem (`true` = de cabeça para baixo; `None` = ainda não se sabe).
+    pub(crate) fn stored_upside_down(&self, image: u64) -> Option<bool> {
+        self.orientations.lock_recover().of(image)
+    }
+
+    /// A cópia de `image` para a foto sai espelhada na vertical?
+    pub(crate) fn flip_for(&self, image: u64) -> bool {
+        self.auto_upside_on() && observe::flip_needed(self.stored_upside_down(image), self.effects_expect_upside())
     }
 
     /// A imagem (bruta) da foto atual, se há.
@@ -785,6 +890,7 @@ impl Depth {
     pub(crate) fn forget_image(&self, image: u64) -> bool {
         let tracked = self.images.lock_recover().remove(&image).is_some();
         self.image_layouts.lock_recover().remove(&image);
+        self.orientations.lock_recover().forget(image);
         self.transient_images.lock_recover().remove(&image);
         self.all_views.lock_recover().retain(|_, (owner, _)| *owner != image);
         {
@@ -888,6 +994,35 @@ mod tests {
         state.push_clear(ClearRecord { image: 8, ..clear });
         state.push_clear(clear);
         assert_eq!(state.clears.iter().map(|c| (c.image, c.draws_before)).collect::<Vec<_>>(), [(7, 40), (7, 3), (8, 0), (7, 6)]);
+    }
+
+    #[test]
+    fn dynamic_raster_state_survives_a_pipeline_that_leaves_it_open_but_a_fixed_one_does_not() {
+        let mut state = RasterState::default();
+        state.set(1);
+        state.bind(None);
+        assert_eq!(state.get(), Some(1), "o `vkCmdSet*` continua valendo");
+        state.bind(Some(0));
+        assert_eq!(state.get(), Some(0), "o pipeline o fixa");
+        state.bind(None);
+        assert_eq!(state.get(), None, "o valor fixo era do outro pipeline");
+    }
+
+    #[test]
+    fn each_draw_votes_for_the_winding_that_shows() {
+        let (ccw_front, cw_front) = (vk::FrontFace::COUNTER_CLOCKWISE.as_raw(), vk::FrontFace::CLOCKWISE.as_raw());
+        let mut cmd = CmdState { current: Some(PassRecord { image: 7, ..PassRecord::default() }), ..CmdState::default() };
+        cmd.count_draw(3, false); // nada declarado ainda: sem voto
+        cmd.front.set(cw_front);
+        cmd.cull.set(vk::CullModeFlags::BACK.as_raw());
+        cmd.count_draw(3, false);
+        cmd.count_draw(0, true);
+        cmd.front.set(ccw_front);
+        cmd.count_draw(3, false);
+        cmd.cull.set(vk::CullModeFlags::NONE.as_raw());
+        cmd.count_draw(3, false); // interface: sem descarte, sem voto
+        let pass = cmd.current.expect("o passe continua aberto");
+        assert_eq!((pass.draws, pass.clockwise, pass.counter_clockwise), (5, 2, 1));
     }
 
     /// A Unity em Vulkan nativo (Haste) grava os desenhos em secundários que continuam o passe do primário: eles são do passe aberto.

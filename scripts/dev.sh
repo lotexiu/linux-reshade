@@ -792,6 +792,17 @@ cmd_smoke_dynamic() {
     outr="$(env $case DYN_RECREATE=5 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_BUNDLE="$ROOT/build/bundles/DepthView-{W}x{H}" LINUX_RESHADE_STATE_DIR="$tr" LINUX_RESHADE_LOG="$tr/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
     check "profundidade destruída e recriada ($case): a layer esperou a cópia dela e a validation layer não reclamou" 'grep -q "dynamic_clear: 150 quadros" <<<"$outr" && grep -q "destruída pelo jogo: [0-9]* cópia(s) dela na fila da GPU" "$tr/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outr"'
   done
+  # A Unity guarda a cena de cabeça para baixo quando a desenha numa textura, e o sentido dos triângulos à vista diz isso. A cena do teste ocupa
+  # só a metade de cima da imagem: com os triângulos no sentido anti-horário a foto sai espelhada, e o DepthView a mostra na de baixo.
+  local above='em cima BGRA=\[76, 76, 76, 255\] embaixo BGRA=\[0, 0, 0, 255\]' below='em cima BGRA=\[0, 0, 0, 255\] embaixo BGRA=\[76, 76, 76, 255\]'
+  for case in DYN_WINDING=cw DYN_WINDING=ccw "DYN_WINDING=ccw DYN_MSAA=4" "DYN_WINDING=ccw LINUX_RESHADE_AUTO_UPSIDE=0"; do
+    local tu outu expected="$above"; tu="$(mktemp -d)"
+    case "$case" in *AUTO_UPSIDE=0) ;; *ccw*) expected="$below" ;; esac
+    LINUX_RESHADE_STATE_DIR="$tu" "$ROOT/target/release/lrctl" on >/dev/null
+    # shellcheck disable=SC2086
+    outu="$(env LINUX_RESHADE_AUTO_UPSIDE=1 $case LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_BUNDLE="$ROOT/build/bundles/DepthView-{W}x{H}" LINUX_RESHADE_STATE_DIR="$tu" LINUX_RESHADE_LOG="$tu/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+    check "orientação da profundidade pelo sentido dos triângulos ($case)" 'grep -q "$expected" <<<"$outu" && ! grep -qE "VUID|Validation Error" <<<"$outu"'
+  done
   # Um app que destrói a instância Vulkan e cria outra no mesmo processo (o Roblox, ao entrar numa experiência) ganha outro nome de layer, e o app
   # de controle passa a escrever noutro canal. A layer tem de o seguir: sem isso, nada do que se muda no painel chega aos efeitos dali em diante.
   local tv outv; tv="$(mktemp -d)"

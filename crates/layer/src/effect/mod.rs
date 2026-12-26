@@ -92,6 +92,8 @@ struct Built {
     origin: Vec<usize>,
     /// A profundidade com que foi construída (imagem e layout); mudou, reconstrói.
     depth_key: Option<(u64, i32)>,
+    /// Como os efeitos dela esperam a profundidade (ver `steps_expect_upside`).
+    upside: Option<bool>,
     /// As etapas puladas por falta de suporte e o motivo.
     skipped: Vec<(usize, String)>,
     /// Um por efeito da cadeia, na mesma ordem.

@@ -463,7 +463,7 @@ pub(super) unsafe extern "system" fn create_graphics_pipelines(
             let mut map = data.depth.pipelines.write_recover();
             for ((info, pipeline), may_use_depth) in infos.iter().zip(pipelines).zip(may_use_depth) {
                 let known = pipeline_info(info, may_use_depth);
-                if known.compare != Compare::Unknown || known.viewport.is_some() || known.dynamic_viewport {
+                if known.compare != Compare::Unknown || known.viewport.is_some() || known.dynamic_viewport || known.front.is_some() || known.cull.is_some() {
                     map.insert(pipeline.as_raw(), known);
                 } else {
                     map.remove(&pipeline.as_raw());
@@ -514,9 +514,10 @@ unsafe fn pipeline_info(info: &vk::GraphicsPipelineCreateInfo<'_>, may_use_depth
             if d.p_dynamic_states.is_null() { &[] } else { std::slice::from_raw_parts(d.p_dynamic_states, d.dynamic_state_count as usize) }
         };
         let dynamic = |state| dynamic_states.contains(&state);
+        let whole = describes_everything(info);
+        let raster = (whole && !info.p_rasterization_state.is_null()).then(|| &*info.p_rasterization_state);
         // Nulo só com tudo da rasterização dinâmico: aí ela pode estar ligada, e os outros estados têm de ser válidos.
-        let rasterizes = || info.p_rasterization_state.is_null() || dynamic(vk::DynamicState::RASTERIZER_DISCARD_ENABLE) || (*info.p_rasterization_state).rasterizer_discard_enable == vk::FALSE;
-        let readable = describes_everything(info) && rasterizes();
+        let readable = whole && raster.is_none_or(|r| r.rasterizer_discard_enable == vk::FALSE || dynamic(vk::DynamicState::RASTERIZER_DISCARD_ENABLE));
         let compare = if !readable || !may_use_depth || info.p_depth_stencil_state.is_null() {
             Compare::Unknown
         } else {
@@ -535,7 +536,10 @@ unsafe fn pipeline_info(info: &vk::GraphicsPipelineCreateInfo<'_>, may_use_depth
                 super::ViewportInfo { x: vp.x, y: vp.y, width: vp.width, height: vp.height, source: crate::depth::observe::ViewportSource::Pipeline, changes: 0 }
             })
         };
-        super::PipelineInfo { compare, viewport, dynamic_viewport }
+        // A face da frente e o descarte, quando são fixos: os dinâmicos vêm do command buffer.
+        let front = raster.filter(|_| !dynamic(vk::DynamicState::FRONT_FACE)).map(|r| r.front_face.as_raw());
+        let cull = raster.filter(|_| !dynamic(vk::DynamicState::CULL_MODE)).map(|r| r.cull_mode.as_raw());
+        super::PipelineInfo { compare, viewport, dynamic_viewport, front, cull }
     }
 }
 
@@ -727,6 +731,16 @@ mod tests {
         let info = vk::GraphicsPipelineCreateInfo::default().rasterization_state(&raster).depth_stencil_state(&depth).viewport_state(&viewport);
         let known = unsafe { pipeline_info(&info, true) };
         assert_eq!((known.compare, known.viewport.map(|v| (v.width, v.height)), known.dynamic_viewport), (Compare::Greater, Some((640.0, 360.0)), false));
+        let known_faces = |info: &vk::GraphicsPipelineCreateInfo<'_>| {
+            let known = unsafe { pipeline_info(info, true) };
+            (known.front, known.cull)
+        };
+        let faces = vk::PipelineRasterizationStateCreateInfo::default().front_face(vk::FrontFace::CLOCKWISE).cull_mode(vk::CullModeFlags::BACK);
+        let faced = info.rasterization_state(&faces);
+        assert_eq!(known_faces(&faced), (Some(vk::FrontFace::CLOCKWISE.as_raw()), Some(vk::CullModeFlags::BACK.as_raw())));
+        let face_states = [vk::DynamicState::FRONT_FACE, vk::DynamicState::CULL_MODE];
+        let dynamic_faces = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&face_states);
+        assert_eq!(known_faces(&faced.dynamic_state(&dynamic_faces)), (None, None));
         // Num render pass sem profundidade a comparação não diz nada.
         assert_eq!(unsafe { pipeline_info(&info, false) }.compare, Compare::Unknown);
         let states = [vk::DynamicState::VIEWPORT, vk::DynamicState::DEPTH_COMPARE_OP];
@@ -756,6 +770,11 @@ mod tests {
         nothing(&no_depth, false);
 
         // Uma biblioteca de pipeline, e um pipeline que junta bibliotecas: nem o estado de rasterização é deles.
+        let nothing = |info: &vk::GraphicsPipelineCreateInfo<'_>, may_use_depth| {
+            nothing(info, may_use_depth);
+            let known = unsafe { pipeline_info(info, may_use_depth) };
+            assert_eq!((known.front, known.cull), (None, None));
+        };
         let mut library = wild.flags(vk::PipelineCreateFlags::LIBRARY_KHR);
         library.p_rasterization_state = std::ptr::without_provenance(0x10);
         nothing(&library, true);

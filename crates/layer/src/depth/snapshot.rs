@@ -29,6 +29,9 @@ pub(super) unsafe fn free(device: &ash::Device, old: Snapshot) {
         if let Some(target) = old.resolve {
             super::resolve::destroy_target(device, target);
         }
+        if let Some(scratch) = old.before_flip {
+            free(device, *scratch);
+        }
         device.destroy_image(old.image, None);
         device.free_memory(old.memory, None);
     }
@@ -68,8 +71,7 @@ pub(super) unsafe fn ensure(data: &DeviceData, format: vk::Format, width: u32, h
         let old = {
             let mut slot = data.depth.snapshot.lock_recover();
             if let Some(s) = slot.as_mut().filter(|s| s.format == format && s.width == width && s.height == height) {
-                // Para uma fonte MSAA a foto também precisa do passe de resolve.
-                if msaa && !unsafe { super::resolve::ensure_target(data, s) } {
+                if msaa && !unsafe { ensure_resolve(data, s) } {
                     return None;
                 }
                 return Some(s.image);
@@ -92,7 +94,11 @@ pub(super) unsafe fn ensure(data: &DeviceData, format: vk::Format, width: u32, h
                 data.depth.retired.lock_recover().push((old, RETIRED_FRAMES));
             }
         }
-        let snapshot = unsafe { create(data, format, width, height, msaa) }?;
+        let mut snapshot = unsafe { create(data, format, width, height) }?;
+        if msaa && !unsafe { ensure_resolve(data, &mut snapshot) } {
+            unsafe { free(&data.device, snapshot) };
+            return None;
+        }
         let image = snapshot.image;
         let mut slot = data.depth.snapshot.lock_recover();
         if slot.is_none() {
@@ -105,8 +111,27 @@ pub(super) unsafe fn ensure(data: &DeviceData, format: vk::Format, width: u32, h
     }
 }
 
-/// Cria a imagem da foto (e o alvo do resolve MSAA, se pedido), sem nenhum lock da profundidade.
-unsafe fn create(data: &DeviceData, format: vk::Format, width: u32, height: u32, msaa: bool) -> Option<Snapshot> {
+/// Deixa a foto pronta para receber o resolve de uma imagem MSAA, direto ou, onde a orientação é automática, por uma imagem intermediária
+/// que a cópia espelha (sem ela, por falta de memória, a foto sai como o jogo guarda).
+unsafe fn ensure_resolve(data: &DeviceData, photo: &mut Snapshot) -> bool {
+    unsafe {
+        if photo.before_flip.is_none()
+            && data.depth.auto_upside_on()
+            && can_flip(data, photo.format)
+            && let Some(mut scratch) = create(data, photo.format, photo.width, photo.height)
+        {
+            if super::resolve::ensure_target(data, &mut scratch) {
+                photo.before_flip = Some(Box::new(scratch));
+            } else {
+                free(&data.device, scratch);
+            }
+        }
+        super::resolve::ensure_target(data, photo)
+    }
+}
+
+/// Cria a imagem de uma foto.
+unsafe fn create(data: &DeviceData, format: vk::Format, width: u32, height: u32) -> Option<Snapshot> {
     unsafe {
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
@@ -116,7 +141,7 @@ unsafe fn create(data: &DeviceData, format: vk::Format, width: u32, height: u32,
             .array_layers(1)
             .samples(vk::SampleCountFlags::TYPE_1)
             .tiling(vk::ImageTiling::OPTIMAL)
-            .usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)
+            .usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)
             .initial_layout(vk::ImageLayout::UNDEFINED);
         let image = data.device.create_image(&info, None).ok()?;
         let req = data.device.get_image_memory_requirements(image);
@@ -133,21 +158,54 @@ unsafe fn create(data: &DeviceData, format: vk::Format, width: u32, height: u32,
             data.device.free_memory(memory, None);
             return None;
         }
-        let mut snapshot = Snapshot { image, memory, format, width, height, resolve: None };
-        if msaa && !super::resolve::ensure_target(data, &mut snapshot) {
-            free(&data.device, snapshot);
-            return None;
-        }
-        Some(snapshot)
+        Some(Snapshot { image, memory, format, width, height, resolve: None, before_flip: None })
     }
 }
 
-/// Grava no command buffer a cópia da profundidade (aspecto de profundidade) para a imagem da foto, deixando a fonte no
-/// layout em que estava e a foto em `DEPTH_STENCIL_READ_ONLY_OPTIMAL`.
+/// Uma imagem de profundidade, como ela está no ponto em que a foto vai ser gravada.
+#[derive(Clone, Copy)]
+pub(super) struct Source {
+    pub image: vk::Image,
+    pub layout: vk::ImageLayout,
+    pub format: vk::Format,
+    pub samples: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Grava a foto `dst`: a cópia da imagem do jogo ou, com MSAA, o resolve dela (a foto tem uma amostra por pixel), espelhada na vertical
+/// se ele a guarda ao contrário do que os efeitos esperam. Devolve se gravou.
 ///
 /// # Safety
-/// `cmd` em gravação, fora de um passe de renderização; `src_layout` é o layout real da fonte neste ponto.
-pub(super) unsafe fn record_copy(data: &DeviceData, cmd: vk::CommandBuffer, src: vk::Image, src_layout: vk::ImageLayout, dst: vk::Image, format: vk::Format, width: u32, height: u32) {
+/// `cmd` em gravação, fora de um passe de renderização; com MSAA, sendo do jogo, só com `resolve::fits_game_commands`. O layout em
+/// `source` é o da imagem neste ponto.
+pub(super) unsafe fn record(data: &DeviceData, cmd: vk::CommandBuffer, source: &Source, dst: vk::Image) -> bool {
+    let format = vk::Format::from_raw(super::resolve::photo_format(source.samples, source.format.as_raw(), super::resolve::fits_game_commands(data)));
+    let flip = data.depth.flip_for(source.image.as_raw()) && unsafe { can_flip(data, format) };
+    if source.samples <= 1 {
+        unsafe { record_copy(data, cmd, source, dst, flip) };
+        return true;
+    }
+    let Some(resolved) = (unsafe { super::resolve::record(data, cmd, source, flip) }) else { return false };
+    data.depth.msaa_resolves.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if resolved != dst {
+        let resolved = Source { image: resolved, layout: vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL, format, samples: 1, ..*source };
+        unsafe { record_copy(data, cmd, &resolved, dst, true) };
+    }
+    true
+}
+
+/// A GPU copia este formato espelhando (`vkCmdBlitImage` na origem e no destino)?
+unsafe fn can_flip(data: &DeviceData, format: vk::Format) -> bool {
+    unsafe { data.instance.instance.get_physical_device_format_properties(data.physical_device, format) }
+        .optimal_tiling_features
+        .contains(vk::FormatFeatureFlags::BLIT_SRC | vk::FormatFeatureFlags::BLIT_DST)
+}
+
+/// Grava no command buffer a cópia da profundidade (aspecto de profundidade) para a imagem da foto, deixando a fonte no
+/// layout em que estava e a foto em `DEPTH_STENCIL_READ_ONLY_OPTIMAL`. `flip`: espelhada na vertical.
+unsafe fn record_copy(data: &DeviceData, cmd: vk::CommandBuffer, source: &Source, dst: vk::Image, flip: bool) {
+    let Source { image: src, layout: src_layout, format, width, height, .. } = *source;
     let all = aspect(format);
     let depth_only = vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::DEPTH, mip_level: 0, base_array_layer: 0, layer_count: 1 };
     let range = vk::ImageSubresourceRange { aspect_mask: all, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1 };
@@ -184,8 +242,19 @@ pub(super) unsafe fn record_copy(data: &DeviceData, cmd: vk::CommandBuffer, src:
             ]
             .as_ptr(),
         );
-        let region = vk::ImageCopy { src_subresource: depth_only, src_offset: vk::Offset3D::default(), dst_subresource: depth_only, dst_offset: vk::Offset3D::default(), extent: vk::Extent3D { width, height, depth: 1 } };
-        (f.cmd_copy_image)(cmd, src, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, dst, vk::ImageLayout::TRANSFER_DST_OPTIMAL, 1, &region);
+        if flip {
+            let (w, h) = (width as i32, height as i32);
+            let region = vk::ImageBlit {
+                src_subresource: depth_only,
+                src_offsets: [vk::Offset3D { x: 0, y: 0, z: 0 }, vk::Offset3D { x: w, y: h, z: 1 }],
+                dst_subresource: depth_only,
+                dst_offsets: [vk::Offset3D { x: 0, y: h, z: 0 }, vk::Offset3D { x: w, y: 0, z: 1 }],
+            };
+            (f.cmd_blit_image)(cmd, src, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, dst, vk::ImageLayout::TRANSFER_DST_OPTIMAL, 1, &region, vk::Filter::NEAREST);
+        } else {
+            let region = vk::ImageCopy { src_subresource: depth_only, src_offset: vk::Offset3D::default(), dst_subresource: depth_only, dst_offset: vk::Offset3D::default(), extent: vk::Extent3D { width, height, depth: 1 } };
+            (f.cmd_copy_image)(cmd, src, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, dst, vk::ImageLayout::TRANSFER_DST_OPTIMAL, 1, &region);
+        }
         (f.cmd_pipeline_barrier)(
             cmd,
             transfer,
@@ -283,16 +352,10 @@ pub(crate) unsafe fn copy_for_present(data: &DeviceData, family: u32, index: usi
         if device.reset_command_buffer(cb, vk::CommandBufferResetFlags::empty()).is_err() || device.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).is_err() {
             return PresentCopy::Unavailable;
         }
-        let (image, layout) = (vk::Image::from_raw(live.image), vk::ImageLayout::from_raw(layout));
-        if msaa {
-            let source = super::resolve::Source { image, layout, format: vk::Format::from_raw(live.format), samples: live.samples, width: live.width, height: live.height };
-            if !super::resolve::record(data, cb, &source) {
-                let _ = device.end_command_buffer(cb);
-                return PresentCopy::Unavailable;
-            }
-            data.depth.msaa_resolves.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        } else {
-            record_copy(data, cb, image, layout, dst, format, live.width, live.height);
+        let source = Source { image: vk::Image::from_raw(live.image), layout: vk::ImageLayout::from_raw(layout), format: vk::Format::from_raw(live.format), samples: live.samples, width: live.width, height: live.height };
+        if !record(data, cb, &source, dst) {
+            let _ = device.end_command_buffer(cb);
+            return PresentCopy::Unavailable;
         }
         if device.end_command_buffer(cb).is_err() {
             return PresentCopy::Unavailable;

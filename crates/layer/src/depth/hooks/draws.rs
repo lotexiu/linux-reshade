@@ -145,6 +145,8 @@ pub(super) unsafe extern "system" fn cmd_bind_pipeline(cmd: vk::CommandBuffer, b
                 let info = data.depth.pipelines.read_recover().get(&pipeline.as_raw()).copied().unwrap_or_default();
                 if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw()) {
                     state.compare = info.compare;
+                    state.front.bind(info.front);
+                    state.cull.bind(info.cull);
                     // Viewport fixo do pipeline entra em vigor; dinâmico mantém o último
                     // `vkCmdSetViewport` — mas um viewport fixo de outro pipeline não vale mais.
                     if info.dynamic_viewport && state.viewport.is_some_and(|v| v.source == crate::depth::observe::ViewportSource::Pipeline) {

@@ -132,7 +132,7 @@ pub(super) fn poll_pick(data: &DeviceData) {
     // Os ajustes de política (`lrctl depth policy`) valem na hora.
     let policy_text = ipc::read_control_file(&ipc::state_dir().join(format!("depth-policy-{id}")), 4096).unwrap_or_default();
     let flag = |key: &str| policy_text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=').map(|v| v.trim() == "on").filter(|_| matches!(l.split_once('=').map(|(_, v)| v.trim()), Some("on" | "off"))));
-    let policy = crate::depth::Policy { split: flag("split"), copy: flag("copy"), snapshot: flag("snapshot"), resignal: flag("resignal") };
+    let policy = crate::depth::Policy { split: flag("split"), copy: flag("copy"), snapshot: flag("snapshot"), resignal: flag("resignal"), upside: flag("upside") };
     {
         let mut current = data.depth.policy.lock_recover();
         if *current != policy {
@@ -163,6 +163,48 @@ fn passes_text(data: &DeviceData, stats: &FrameStats, c: &Candidate, screen_pass
     format!("{} | {screen}{}", data.depth.diag.lock_recover(), briefs.join(" "))
 }
 
+/// A orientação da profundidade escolhida, para o diagnóstico.
+fn orientation_text(data: &DeviceData, c: &Candidate) -> String {
+    let name = |upside_down: Option<bool>| match upside_down {
+        Some(true) => "de cabeça para baixo",
+        Some(false) => "de pé",
+        None => "não sei",
+    };
+    format!(
+        "{} horários/{} anti-horários, guardada {}, efeitos esperam {}, cópia {}",
+        c.clockwise,
+        c.counter_clockwise,
+        name(data.depth.stored_upside_down(c.image)),
+        name(data.depth.effects_expect_upside()),
+        if data.depth.flip_for(c.image) { "espelhada" } else { "como está" }
+    )
+}
+
+/// Anota como cada imagem de profundidade está guardada, pelo sentido dos triângulos do quadro (só nos jogos em que ele diz a orientação).
+fn note_orientations(data: &DeviceData, candidates: &[Candidate]) {
+    if !data.depth.auto_upside_on() {
+        return;
+    }
+    let mut orientations = data.depth.orientations.lock_recover();
+    for c in candidates.iter().filter(|c| c.unusable.is_none()) {
+        orientations.note(c.image, crate::depth::observe::unity_vote(c.clockwise, c.counter_clockwise));
+    }
+}
+
+/// Escreve no log a orientação da profundidade escolhida, quando ela muda.
+fn log_orientation(data: &DeviceData, active: Option<&Candidate>, frame: u64) {
+    let Some((c, upside_down)) = active.and_then(|c| Some((c, data.depth.stored_upside_down(c.image)?))) else { return };
+    if data.depth.orientation_log.lock_recover().due(&(c.signature, upside_down), frame) {
+        log!(
+            "profundidade: {} está guardada {} (triângulos à vista: {} horários, {} anti-horários)",
+            c.signature.text(),
+            if upside_down { "de cabeça para baixo" } else { "de pé" },
+            c.clockwise,
+            c.counter_clockwise
+        );
+    }
+}
+
 /// Fim de um quadro (chamado no present): escolhe a candidata e publica a lista para o app de controle.
 pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
     if !data.depth.is_on() {
@@ -188,6 +230,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
     }
     let layouts = data.depth.image_layouts.lock_recover().clone();
     let mut candidates = stats.candidates(frame, &layouts);
+    note_orientations(data, &candidates);
     // O pedido da pessoa manda sobre a heurística, chaveado por ASSINATURA: a ordem da lista e o
     // handle mudam entre quadros/cenas/recriações, a assinatura não. O número antigo resolve uma
     // vez para a assinatura daquele momento e depois segue por ela.
@@ -244,6 +287,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         }
     }
     let active = candidates.iter().find(|c| c.chosen).cloned();
+    log_orientation(data, active.as_ref(), frame_now);
     let now_image = active.as_ref().map_or(0, |c| c.image);
     data.depth.watched_image.store(now_image, Ordering::Relaxed);
     if data.depth.last_image.swap(now_image, Ordering::Relaxed) != now_image {
@@ -341,7 +385,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         && data.depth.diag_frames.fetch_add(1, Ordering::Relaxed).is_multiple_of(90)
     {
         *data.depth.diag.lock_recover() = format!(
-            "trocas da imagem: {}, reconstruções da cadeia: {}; um quadro: {} desenhos ({} em passes com profundidade), limpezas de profundidade fora de passe: {} de anexos e {} de imagens; limpeza escolhida: {} de {} [desenhos antes de cada uma: {}]; última mudança que reconstruiu: {}; presents sem efeito/com efeito: {}/{}; passes partidos/pulados: {}/{}; resolves MSAA: {}",
+            "trocas da imagem: {}, reconstruções da cadeia: {}; um quadro: {} desenhos ({} em passes com profundidade), limpezas de profundidade fora de passe: {} de anexos e {} de imagens; limpeza escolhida: {} de {} [desenhos antes de cada uma: {}]; última mudança que reconstruiu: {}; presents sem efeito/com efeito: {}/{}; passes partidos/pulados: {}/{}; resolves MSAA: {}; orientação: {}",
             data.depth.image_changes.load(Ordering::Relaxed),
             data.depth.chain_rebuilds.load(Ordering::Relaxed),
             frame_draws,
@@ -357,6 +401,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             data.depth.splits_done.load(Ordering::Relaxed),
             data.depth.splits_skipped.load(Ordering::Relaxed),
             data.depth.msaa_resolves.load(Ordering::Relaxed),
+            orientation_text(data, c),
         );
         let text = passes_text(data, &stats, c, &screen_passes);
         if data.depth.passes_logged.lock_recover().due(&text, u64::from(data.depth.diag_frames.load(Ordering::Relaxed))) {

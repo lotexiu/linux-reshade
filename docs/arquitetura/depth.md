@@ -88,7 +88,7 @@ Teste ao vivo com `lrctl depth pick pass N` (foto da profundidade depois do N-é
   A causa exata do passe 49 não foi achada (os contadores de comparação por passe vieram zerados).
 - Orientação: o buffer do Unity é invertido (Reversed) **e** de cabeça para baixo. A layer detecta o Reversed
   (macro automática); o `RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN=1` precisa ser posto à mão (campo Macros do painel).
-  Não há como detectar de forma confiável: vira escolha por jogo (D3). Com o "Show live preview" ligado os controles
+  Desde 25/12/2026 a layer endireita sozinha (ver "Orientação automática nos jogos da Unity"). Com o "Show live preview" ligado os controles
   `iUIReversed`/`iUIUpsideDown` valem; com ele desligado valem só as macros.
 - Efeitos de profundidade reais no Haste (2026-10-10, regra do `DontCare`, `UPSIDE_DOWN=1`, preset de teste apagado depois):
   `DepthHaze`, `AdaptiveFog` (névoa por distância, correta), `CinematicDOF` (desfoque) e `DepthDarkness` (tela preta é o
@@ -470,3 +470,34 @@ que ninguém vê. No título e no jogo a escolha está certa.
 - **Testes:** `smoke-dynamic` com `DYN_LOCAL_READ` liga a flag de verdade e roda com a validation layer. `scene_depth`, `AutoClear` e `AutoPass` têm
   testes em `observe.rs`, com os padrões gravados no jogo.
 - **Quem escolheu "Antes da limpeza 1" à mão** no Rocket League continua com um quadro de atraso até voltar para a escolha automática.
+
+## Orientação automática nos jogos da Unity (2026-12-25)
+
+A Unity, quando desenha a cena numa textura em vez de direto na tela, espelha a projeção: a profundidade fica guardada de cabeça para baixo. Um
+mesmo jogo tem telas dos dois jeitos, e a opção de anti-aliasing muda quais. Medido no ATLYSS (GE-Proton11-7, 1080p), com a cor e a profundidade do
+mesmo quadro:
+
+| tela | sem anti-aliasing | com anti-aliasing (8 amostras) |
+|---|---|---|
+| menu | de cabeça para baixo | de cabeça para baixo |
+| seleção de personagem | **de pé** | de cabeça para baixo |
+| jogo | de cabeça para baixo | de cabeça para baixo |
+
+Nenhum valor de `RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN` serve para as três telas; quem usava o preset tinha de trocar a definição a cada uma.
+
+- **O sinal**: a Unity modela tudo com a frente no sentido horário. Espelhada a projeção, os triângulos que o descarte por face deixa passar
+  aparecem no sentido anti-horário. O sentido à vista sai do que o jogo já declara (`frontFace` × `cullMode`, do pipeline ou de
+  `vkCmdSetFrontFace`/`vkCmdSetCullMode`), sem ler nenhum pixel. Desenhos sem descarte (interface, telas cheias) não votam.
+- **A decisão** (`observe::unity_vote` e `Orientations`): três quartos dos triângulos de um quadro para um lado são um voto, e os votos somam por
+  imagem. Uma cena cheia decide no primeiro quadro; a tela de carregamento do Haste, com 4 objetos, em dois. Uma orientação firme só muda depois de
+  vários quadros seguidos do outro lado.
+- **A correção**: a foto da profundidade sai espelhada (`vkCmdBlitImage` com o Y invertido no lugar de `vkCmdCopyImage`; com MSAA, o resolve cai
+  numa imagem intermediária e é ela que se copia espelhada) quando a orientação guardada discorda da que os efeitos esperam, isto é, da definição com
+  que os bundles foram compilados. Por isso um preset com `UPSIDE_DOWN=1` e outro sem dão a mesma imagem.
+- **Só nos jogos da Unity** (`UnityPlayer.dll`/`.so` no processo): a frente horária é convenção dela, não do Vulkan. `LINUX_RESHADE_AUTO_UPSIDE=0`
+  desliga (nas opções de inicialização, vale para sempre naquele jogo), `=1` liga em qualquer jogo, e `lrctl depth policy upside=on|off` muda na hora.
+- Medido: ATLYSS, triângulos horários/anti-horários 0/42 no menu, 90/0 na seleção sem anti-aliasing e 0/90 com, 0/988 no jogo; Haste (Vulkan
+  nativo), 2/189 no menu. Com a correção a profundidade ficou de pé em todas as medidas; sem ela, só na seleção sem anti-aliasing.
+- O decisor em shadow mode deduz a orientação pelo caminho da **cor** até a tela, e um gerador de quadros muda esse caminho: no Haste com o LSFG-VK
+  ele afirma "de pé" com margem 3,0 enquanto a imagem está de cabeça para baixo. A dimensão `upside` dele não deve ser promovida.
+- Falta conferir: um jogo da Unity que use a mesma imagem de profundidade nas duas orientações (a troca leva cerca de 9 quadros).

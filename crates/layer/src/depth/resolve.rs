@@ -12,6 +12,7 @@
 //!   `vkCmdBindDescriptorSets` invalida todos os descritores, e o ATLYSS com anti-aliasing ficava com a tela preta.
 
 use super::Snapshot;
+use super::snapshot::Source;
 use crate::state::DeviceData;
 use ash::vk::{self, Handle};
 use std::collections::HashMap;
@@ -23,17 +24,6 @@ const FRAG: &[u8] = include_bytes!("shaders/resolve.frag.spv");
 const DRAWN_FORMAT: vk::Format = vk::Format::D32_SFLOAT;
 /// Quantos conjuntos de descritores se revezam: um conjunto não pode ser reescrito enquanto um command buffer pendente o usa.
 const SETS: usize = 24;
-
-/// A imagem MSAA do jogo, como ela está no ponto em que o resolve vai ser gravado.
-#[derive(Clone, Copy)]
-pub(super) struct Source {
-    pub image: vk::Image,
-    pub layout: vk::ImageLayout,
-    pub format: vk::Format,
-    pub samples: u32,
-    pub width: u32,
-    pub height: u32,
-}
 
 /// O resolve pode ser gravado num command buffer do jogo sem mexer no que ele ligou? Só o passe vazio pode.
 pub(super) fn fits_game_commands(data: &DeviceData) -> bool {
@@ -263,7 +253,8 @@ impl Resolver {
 /// `data.device` válido; a GPU já terminou com a imagem.
 pub(super) unsafe fn forget_image(data: &DeviceData, image: u64) {
     let forget_framebuffer = |snapshot: &mut Snapshot| {
-        if let Some(framebuffer) = snapshot.resolve.as_mut().and_then(|target| target.framebuffers.remove(&image)) {
+        let targets = [snapshot.resolve.as_mut(), snapshot.before_flip.as_mut().and_then(|scratch| scratch.resolve.as_mut())];
+        for framebuffer in targets.into_iter().flatten().filter_map(|target| target.framebuffers.remove(&image)) {
             unsafe { data.device.destroy_framebuffer(framebuffer, None) };
         }
     };
@@ -309,16 +300,19 @@ pub(super) unsafe fn destroy_resolver(data: &DeviceData) {
     }
 }
 
-/// Grava o resolve: a amostra 0 da profundidade MSAA vira a foto, e a imagem do jogo volta ao layout em que estava.
+/// Grava o resolve: a amostra 0 da profundidade MSAA vira a foto, e a imagem do jogo volta ao layout em que estava. Com `flip`, ela cai em
+/// `Snapshot::before_flip`, se há uma: o resolve não espelha, e quem chama a copia espelhada. Devolve a imagem em que ela caiu.
 ///
 /// # Safety
 /// `cmd` em gravação, fora de um passe de renderização; sendo do jogo, só com `fits_game_commands`. O layout em `source` é o da
 /// imagem neste ponto.
-pub(super) unsafe fn record(data: &DeviceData, cmd: vk::CommandBuffer, source: &Source) -> bool {
+pub(super) unsafe fn record(data: &DeviceData, cmd: vk::CommandBuffer, source: &Source, flip: bool) -> Option<vk::Image> {
     let mut slot = data.depth.snapshot.lock_recover();
-    let Some(target) = slot.as_mut().and_then(|snapshot| snapshot.resolve.as_mut()) else { return false };
+    let photo = slot.as_mut()?;
+    let photo = if flip && photo.before_flip.is_some() { photo.before_flip.as_deref_mut()? } else { photo };
+    let (resolved, target) = (photo.image, photo.resolve.as_mut()?);
     let mut guard = data.depth.resolver.lock_recover();
-    let Some(resolver) = guard.as_mut() else { return false };
+    let resolver = guard.as_mut()?;
     let device = &data.device;
     let extent = vk::Extent2D { width: source.width, height: source.height };
     let area = vk::Rect2D { offset: vk::Offset2D::default(), extent };
@@ -337,13 +331,13 @@ pub(super) unsafe fn record(data: &DeviceData, cmd: vk::CommandBuffer, source: &
     // Quem escreveu foi o jogo, e o próximo uso dele é desconhecido (ALL nas duas pontas); no meio, só os estágios do resolve.
     let (all, memory) = (vk::PipelineStageFlags::ALL_COMMANDS, vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE);
     unsafe {
-        let Some(view) = resolver.source_view(device, source) else { return false };
+        let view = resolver.source_view(device, source)?;
         match &mut resolver.how {
             How::EmptyPass(passes) => {
                 let key = (source.format, source.samples);
-                let Some(pass) = passes.get(&key).copied().or_else(|| create_empty_pass(data, source.format, source.samples)) else { return false };
+                let pass = passes.get(&key).copied().or_else(|| create_empty_pass(data, source.format, source.samples))?;
                 passes.insert(key, pass);
-                let Some(framebuffer) = target.framebuffer(device, source.image.as_raw(), pass, &[view, target.view], extent) else { return false };
+                let framebuffer = target.framebuffer(device, source.image.as_raw(), pass, &[view, target.view], extent)?;
                 let attached = vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
                 device.cmd_pipeline_barrier(cmd, all, PASS_STAGES, vk::DependencyFlags::empty(), &[], &[], &[barrier(source.layout, attached, memory, PASS_ACCESS)]);
                 device.cmd_begin_render_pass(cmd, &vk::RenderPassBeginInfo::default().render_pass(pass).framebuffer(framebuffer).render_area(area), vk::SubpassContents::INLINE);
@@ -351,7 +345,7 @@ pub(super) unsafe fn record(data: &DeviceData, cmd: vk::CommandBuffer, source: &
                 device.cmd_pipeline_barrier(cmd, PASS_STAGES, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(attached, source.layout, PASS_WRITES, memory)]);
             }
             How::Draw(draw) => {
-                let Some(framebuffer) = target.framebuffer(device, 0, draw.render_pass, &[target.view], extent) else { return false };
+                let framebuffer = target.framebuffer(device, 0, draw.render_pass, &[target.view], extent)?;
                 let set = draw.sets[draw.next % SETS];
                 draw.next += 1;
                 let (fragment, read) = (vk::PipelineStageFlags::FRAGMENT_SHADER, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL);
@@ -369,7 +363,7 @@ pub(super) unsafe fn record(data: &DeviceData, cmd: vk::CommandBuffer, source: &
             }
         }
     }
-    true
+    Some(resolved)
 }
 
 #[cfg(test)]

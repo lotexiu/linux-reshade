@@ -10,9 +10,11 @@
 //! `LOCAL_READ_CONCURRENT_ACCESS_CONTROL`, como o DXVK 3.1: partir e repeti-la), `DYN_STENCIL_DONTCARE` (anexo de estêncil separado
 //! `DONT_CARE`), `DYN_COLOR_TRANSIENT` (cor transitória `DONT_CARE`: não dá para preservar, não partir), `DYN_DEPTH_FORMAT=d24|d16`
 //! (formato da profundidade; com `DYN_MSAA`, a foto resolvida da layer e o formato publicado têm de concordar),
-//! `DYN_RECREATE=N` (um passe só, sem limpezas no meio, e a profundidade destruída e recriada a cada N quadros, depois de um quadro sem cena) e
+//! `DYN_RECREATE=N` (um passe só, sem limpezas no meio, e a profundidade destruída e recriada a cada N quadros, depois de um quadro sem cena),
 //! `DYN_KEEP_STATE` (depois da cena, outro passe apaga a cor e desenha sem ligar nada de novo, como o DXVK: o que a layer grava entre os
-//! dois não pode trocar o pipeline, o viewport nem os descritores do aplicativo; readback do pixel final).
+//! dois não pode trocar o pipeline, o viewport nem os descritores do aplicativo; readback do pixel final) e `DYN_WINDING=cw|ccw` (a cena só
+//! na metade de cima, com os triângulos à vista no sentido horário ou, como a Unity numa textura, no anti-horário; no fim lê de volta o que o
+//! efeito deixou em cima e embaixo da imagem apresentada).
 //!
 //! `DYN_SESSIONS=N` roda tudo N vezes no mesmo processo, criando e destruindo a instância Vulkan a cada vez, como o Roblox ao entrar numa
 //! experiência. Com `DYN_PLAN_TEMPLATE` o app faz também o papel do app de controle: publica em cada sessão um plano com uma etapa a mais
@@ -50,6 +52,15 @@ fn flag(name: &str) -> bool {
 /// O pixel do triângulo, (0,2; 0,6; 0,9), em BGRA.
 fn is_triangle_color(px: [u8; 4]) -> bool {
     px[0].abs_diff(230) <= 2 && px[1].abs_diff(153) <= 2 && px[2].abs_diff(51) <= 2 && px[3] == 255
+}
+
+/// `DYN_WINDING=cw|ccw`: o sentido em que se veem os triângulos (o descarte por face esconderia os do outro). `Some(true)` = horário.
+fn winding() -> Option<bool> {
+    match std::env::var("DYN_WINDING").ok().as_deref() {
+        Some("cw") => Some(true),
+        Some("ccw") => Some(false),
+        _ => None,
+    }
 }
 
 /// `DYN_RECREATE=N`: a cada N quadros a profundidade é destruída e recriada, como um motor faz ao trocar de cena. O aplicativo
@@ -185,11 +196,11 @@ unsafe fn run(session: usize) {
                     .image_color_space(vk::ColorSpaceKHR::SRGB_NONLINEAR)
                     .image_extent(SIZE)
                     .image_array_layers(1)
-                    .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST | if flag("DYN_COLOR_DONTCARE") || flag("DYN_KEEP_STATE") { vk::ImageUsageFlags::TRANSFER_SRC } else { vk::ImageUsageFlags::empty() })
+                    .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST | if flag("DYN_COLOR_DONTCARE") || flag("DYN_KEEP_STATE") || winding().is_some() { vk::ImageUsageFlags::TRANSFER_SRC } else { vk::ImageUsageFlags::empty() })
                     .pre_transform(vk::SurfaceTransformFlagsKHR::IDENTITY)
                     .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
                     .present_mode(vk::PresentModeKHR::FIFO)
-                    .clipped(true),
+                    .clipped(winding().is_none()),
                 None,
             )
             .expect("swapchain");
@@ -304,9 +315,11 @@ unsafe fn run(session: usize) {
         let color_dontcare = flag("DYN_COLOR_DONTCARE");
         let keep_state = flag("DYN_KEEP_STATE");
         assert!(!keep_state || !(color_dontcare || color_transient), "DYN_KEEP_STATE não combina com DYN_COLOR_DONTCARE nem DYN_COLOR_TRANSIENT");
+        let winding = winding();
+        assert!(winding.is_none() || !(color_dontcare || color_transient || keep_state), "DYN_WINDING não combina com DYN_COLOR_DONTCARE, DYN_COLOR_TRANSIENT nem DYN_KEEP_STATE");
         let readback = color_dontcare || keep_state;
         let readback_size = u64::from(SIZE.width) * u64::from(SIZE.height) * 4;
-        let (readback_buffer, readback_memory) = if readback {
+        let (readback_buffer, readback_memory) = if readback || winding.is_some() {
             let buffer = device.create_buffer(&vk::BufferCreateInfo::default().size(readback_size).usage(vk::BufferUsageFlags::TRANSFER_DST).sharing_mode(vk::SharingMode::EXCLUSIVE), None).unwrap();
             let req = device.get_buffer_memory_requirements(buffer);
             let type_index = (0..memory.memory_type_count)
@@ -336,6 +349,10 @@ unsafe fn run(session: usize) {
             rendering = rendering.stencil_attachment_format(depth_format());
         }
         let dynamic = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+        let mut rasterization = vk::PipelineRasterizationStateCreateInfo::default().polygon_mode(vk::PolygonMode::FILL).cull_mode(vk::CullModeFlags::NONE).line_width(1.0);
+        if let Some(clockwise) = winding {
+            rasterization = rasterization.cull_mode(vk::CullModeFlags::BACK).front_face(if clockwise { vk::FrontFace::CLOCKWISE } else { vk::FrontFace::COUNTER_CLOCKWISE });
+        }
         let pipeline = device
             .create_graphics_pipelines(
                 vk::PipelineCache::null(),
@@ -344,7 +361,7 @@ unsafe fn run(session: usize) {
                     .vertex_input_state(&vk::PipelineVertexInputStateCreateInfo::default())
                     .input_assembly_state(&vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_LIST))
                     .viewport_state(&vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1))
-                    .rasterization_state(&vk::PipelineRasterizationStateCreateInfo::default().polygon_mode(vk::PolygonMode::FILL).cull_mode(vk::CullModeFlags::NONE).line_width(1.0))
+                    .rasterization_state(&rasterization)
                     .multisample_state(&vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(samples()))
                     .depth_stencil_state(&vk::PipelineDepthStencilStateCreateInfo::default().depth_test_enable(true).depth_write_enable(true).depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL))
                     .color_blend_state(&vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachments))
@@ -375,7 +392,11 @@ unsafe fn run(session: usize) {
                 .subresource_range(vk::ImageSubresourceRange { aspect_mask: aspect, level_count: 1, layer_count: 1, ..Default::default() })
         };
         let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: SIZE };
-        let viewport = vk::Viewport { x: 0.0, y: 0.0, width: SIZE.width as f32, height: SIZE.height as f32, min_depth: 0.0, max_depth: 1.0 };
+        // O triângulo do teste cobre a tela toda no sentido horário; com o viewport de altura negativa ele se espelha e fica anti-horário.
+        let (viewport_y, viewport_height) = if winding == Some(false) { (SIZE.height as f32, -(SIZE.height as f32)) } else { (0.0, SIZE.height as f32) };
+        let viewport = vk::Viewport { x: 0.0, y: viewport_y, width: SIZE.width as f32, height: viewport_height, min_depth: 0.0, max_depth: 1.0 };
+        // Com `DYN_WINDING` a cena ocupa só a metade de cima da imagem, para dar para ver se a foto da profundidade saiu espelhada.
+        let scene = if winding.is_some() { vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width: SIZE.width, height: SIZE.height / 2 } } } else { area };
         let all = vk::PipelineStageFlags::ALL_COMMANDS;
 
         // `DYN_QUERY=1`: uma consulta de oclusão aberta atravessa as limpezas (partir o passe ali seria inválido: a layer não deve partir).
@@ -401,6 +422,15 @@ unsafe fn run(session: usize) {
             let color = images[index as usize];
             device.reset_command_buffer(cb, vk::CommandBufferResetFlags::empty()).unwrap();
             device.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default()).unwrap();
+            // `DYN_WINDING`: no último quadro, a imagem recebida ainda tem o que foi apresentado nela da outra vez, já com o efeito.
+            let whole_image = [vk::BufferImageCopy::default()
+                .image_subresource(vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::COLOR, mip_level: 0, base_array_layer: 0, layer_count: 1 })
+                .image_extent(vk::Extent3D { width: SIZE.width, height: SIZE.height, depth: 1 })];
+            let presented = winding.is_some() && frame == FRAMES - 1;
+            if presented {
+                device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(color, vk::ImageAspectFlags::COLOR, vk::ImageLayout::PRESENT_SRC_KHR, vk::ImageLayout::TRANSFER_SRC_OPTIMAL)]);
+                device.cmd_copy_image_to_buffer(cb, color, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, readback_buffer, &whole_image);
+            }
             let depth_old = if new_depth { vk::ImageLayout::UNDEFINED } else { vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
             device.cmd_pipeline_barrier(
                 cb,
@@ -468,7 +498,7 @@ unsafe fn run(session: usize) {
                 device.cmd_begin_rendering(cb, &rendering_info);
                 device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
                 device.cmd_set_viewport(cb, 0, &[viewport]);
-                device.cmd_set_scissor(cb, 0, &[area]);
+                device.cmd_set_scissor(cb, 0, &[scene]);
                 let clear_depth = [vk::ClearAttachment { aspect_mask: vk::ImageAspectFlags::DEPTH, color_attachment: 0, clear_value: vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } } }];
                 let rect = [vk::ClearRect { rect: area, base_array_layer: 0, layer_count: 1 }];
                 if let Some(query_pool) = query_pool {
@@ -508,15 +538,7 @@ unsafe fn run(session: usize) {
             }
             if readback {
                 device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(color, vk::ImageAspectFlags::COLOR, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL)]);
-                device.cmd_copy_image_to_buffer(
-                    cb,
-                    color,
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    readback_buffer,
-                    &[vk::BufferImageCopy::default()
-                        .image_subresource(vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::COLOR, mip_level: 0, base_array_layer: 0, layer_count: 1 })
-                        .image_extent(vk::Extent3D { width: SIZE.width, height: SIZE.height, depth: 1 })],
-                );
+                device.cmd_copy_image_to_buffer(cb, color, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, readback_buffer, &whole_image);
                 device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(color, vk::ImageAspectFlags::COLOR, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::PRESENT_SRC_KHR)]);
             } else {
                 device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(color, vk::ImageAspectFlags::COLOR, if color_transient { vk::ImageLayout::TRANSFER_DST_OPTIMAL } else { vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL }, vk::ImageLayout::PRESENT_SRC_KHR)]);
@@ -533,18 +555,22 @@ unsafe fn run(session: usize) {
             let _ = swapchain_fn.queue_present(queue, &vk::PresentInfoKHR::default().wait_semaphores(&signals).swapchains(&swapchains).image_indices(&indices));
             device.wait_for_fences(&[fence], true, u64::MAX).unwrap();
             device.reset_fences(&[fence]).unwrap();
-            if readback && frame == FRAMES - 1 {
+            if (readback && frame == FRAMES - 1) || presented {
                 let ptr = device.map_memory(readback_memory, 0, readback_size, vk::MemoryMapFlags::empty()).unwrap() as *const u8;
                 let pixel = |x: usize, y: usize| {
                     let offset = (y * SIZE.width as usize + x) * 4;
                     [*ptr.add(offset), *ptr.add(offset + 1), *ptr.add(offset + 2), *ptr.add(offset + 3)]
                 };
-                // `DYN_COLOR_DONTCARE`: o canto (200, 200) só foi desenhado antes da limpeza; o (8, 8), nas duas metades. `DYN_KEEP_STATE`:
-                // os dois só pelo segundo passe.
-                let (corner, center) = (pixel(200, 200), pixel(8, 8));
-                println!("dynamic_clear: cor final canto BGRA={corner:?} centro BGRA={center:?}");
-                for (name, px) in [("canto", corner), ("centro", center)] {
-                    assert!(is_triangle_color(px), "cor final do {name} errada: {px:?}");
+                if presented {
+                    println!("dynamic_clear: apresentado em cima BGRA={:?} embaixo BGRA={:?}", pixel(128, 32), pixel(128, 224));
+                } else {
+                    // `DYN_COLOR_DONTCARE`: o canto (200, 200) só foi desenhado antes da limpeza; o (8, 8), nas duas metades. `DYN_KEEP_STATE`:
+                    // os dois só pelo segundo passe.
+                    let (corner, center) = (pixel(200, 200), pixel(8, 8));
+                    println!("dynamic_clear: cor final canto BGRA={corner:?} centro BGRA={center:?}");
+                    for (name, px) in [("canto", corner), ("centro", center)] {
+                        assert!(is_triangle_color(px), "cor final do {name} errada: {px:?}");
+                    }
                 }
                 device.unmap_memory(readback_memory);
             }
@@ -580,7 +606,7 @@ unsafe fn run(session: usize) {
             device.destroy_image(image, None);
             device.free_memory(memory, None);
         }
-        if readback {
+        if readback || winding.is_some() {
             device.destroy_buffer(readback_buffer, None);
             device.free_memory(readback_memory, None);
         }

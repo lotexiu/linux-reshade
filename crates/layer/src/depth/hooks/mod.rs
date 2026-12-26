@@ -107,6 +107,8 @@ pub fn intercept_name(name: &[u8]) -> vk::PFN_vkVoidFunction {
         b"vkCmdPipelineBarrier2" | b"vkCmdPipelineBarrier2KHR" => erase(cmd_pipeline_barrier2 as vk::PFN_vkCmdPipelineBarrier2),
         b"vkCmdExecuteCommands" => erase(cmd_execute_commands as vk::PFN_vkCmdExecuteCommands),
         b"vkCmdSetDepthCompareOp" | b"vkCmdSetDepthCompareOpEXT" => erase(cmd_set_depth_compare_op as vk::PFN_vkCmdSetDepthCompareOp),
+        b"vkCmdSetFrontFace" | b"vkCmdSetFrontFaceEXT" => erase(cmd_set_front_face as vk::PFN_vkCmdSetFrontFace),
+        b"vkCmdSetCullMode" | b"vkCmdSetCullModeEXT" => erase(cmd_set_cull_mode as vk::PFN_vkCmdSetCullMode),
         b"vkCmdClearAttachments" => erase(cmd_clear_attachments as vk::PFN_vkCmdClearAttachments),
         b"vkCmdClearDepthStencilImage" => erase(cmd_clear_depth_stencil_image as vk::PFN_vkCmdClearDepthStencilImage),
         b"vkCmdBlitImage" => erase(cmd_blit_image as vk::PFN_vkCmdBlitImage),

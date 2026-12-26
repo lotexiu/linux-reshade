@@ -25,6 +25,75 @@ pub enum StoreOp {
     None,
 }
 
+/// O sentido em que se veem, na imagem como ela fica guardada (linha 0 em cima), os triângulos que o descarte por face deixa passar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Winding {
+    Clockwise,
+    CounterClockwise,
+}
+
+/// O sentido visível, pelo que o jogo declara: `front` é o `VkFrontFace` (0 = a frente é a anti-horária, 1 = a horária) e `cull` o
+/// `VkCullModeFlags` (1 = descarta a frente, 2 = descarta o verso). Só dá para saber quando uma face, e só uma, é descartada.
+pub fn visible_winding(front: Option<i32>, cull: Option<u32>) -> Option<Winding> {
+    use Winding::{Clockwise, CounterClockwise};
+    match (front?, cull?) {
+        (0, 2) | (1, 1) => Some(CounterClockwise),
+        (1, 2) | (0, 1) => Some(Clockwise),
+        _ => None,
+    }
+}
+
+/// O voto máximo de um quadro, e o quanto é preciso somar para decidir a orientação de uma imagem.
+const DECISIVE: i32 = 8;
+/// Teto da soma: uma orientação já firme só muda depois de vários quadros seguidos do outro lado.
+const FIRM: i32 = 8 * DECISIVE;
+
+/// Num jogo da Unity, o que um quadro diz da orientação de uma imagem: positivo = guardada de cabeça para baixo, negativo = de pé, 0 = nada.
+/// A Unity modela tudo com a frente no sentido horário e, quando desenha numa textura em vez de direto na tela, espelha a projeção: a cena
+/// fica guardada de cabeça para baixo e o sentido visível se inverte. O mesmo jogo tem telas dos dois jeitos (o ATLYSS desenha a seleção de
+/// personagem direto na tela e o resto em textura), e por isso uma definição fixa no preset nunca serve para todas.
+pub fn unity_vote(clockwise: u32, counter_clockwise: u32) -> i32 {
+    let (cw, ccw) = (i64::from(clockwise), i64::from(counter_clockwise));
+    // Três quartos: há sempre alguma peça espelhada ou desenhada pelo avesso.
+    if cw.max(ccw) * 4 < (cw + ccw) * 3 {
+        return 0;
+    }
+    (ccw - cw).clamp(i64::from(-DECISIVE), i64::from(DECISIVE)) as i32
+}
+
+/// A orientação de cada imagem de profundidade (`true` = guardada de cabeça para baixo), pela soma dos votos dos quadros. Uma cena cheia
+/// decide no primeiro quadro; uma tela de carregamento, com meia dúzia de objetos, em poucos.
+#[derive(Debug, Default)]
+pub struct Orientations(HashMap<u64, (i32, Option<bool>)>);
+
+impl Orientations {
+    /// Anota o voto de um quadro.
+    pub fn note(&mut self, image: u64, vote: i32) {
+        if vote == 0 {
+            return;
+        }
+        let (sum, known) = self.0.entry(image).or_default();
+        *sum = (*sum + vote).clamp(-FIRM, FIRM);
+        if sum.abs() >= DECISIVE {
+            *known = Some(*sum > 0);
+        }
+    }
+
+    pub fn of(&self, image: u64) -> Option<bool> {
+        self.0.get(&image).and_then(|(_, upside_down)| *upside_down)
+    }
+
+    pub fn forget(&mut self, image: u64) {
+        self.0.remove(&image);
+    }
+}
+
+/// A cópia da profundidade deve sair espelhada na vertical? Só quando se sabe como a imagem está guardada e como os efeitos a esperam (a
+/// definição `RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN` com que foram compilados), e os dois discordam.
+pub fn flip_needed(stored_upside_down: Option<bool>, effects_expect_upside_down: Option<bool>) -> bool {
+    matches!((stored_upside_down, effects_expect_upside_down), (Some(stored), Some(expected)) if stored != expected)
+}
+
 /// O que se sabe de uma imagem de profundidade desde a criação.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageInfo {
@@ -173,6 +242,9 @@ pub struct PassRecord {
     /// Desenhos feitos com comparação de profundidade "maior" (profundidade invertida) e "menor".
     pub greater: u32,
     pub less: u32,
+    /// Desenhos cujos triângulos visíveis são horários e anti-horários (ver `visible_winding`).
+    pub clockwise: u32,
+    pub counter_clockwise: u32,
     /// O layout em que a imagem fica quando o passe termina (`VkImageLayout` como número; 0 = não sei).
     pub end_layout: i32,
     /// `render_area.offset`: onde o passe desenha dentro da imagem (atlas, viewport deslocado).
@@ -200,6 +272,8 @@ struct Aggregate {
     last: PassRecord,
     greater: u32,
     less: u32,
+    clockwise: u32,
+    counter_clockwise: u32,
     /// O primeiro valor com que um passe limpou a profundidade neste quadro (0 = quase sempre profundidade invertida).
     first_clear: Option<f32>,
     /// Limpezas da imagem no quadro, por tipo (só as que apagam a cena contam em `scene_clears`).
@@ -244,6 +318,9 @@ pub struct Candidate {
     /// primeiro valor de limpeza, área/offset e viewport do último passe, anexos de cor dele.
     pub greater: u32,
     pub less: u32,
+    /// Votos de orientação (ver `unity_vote`).
+    pub clockwise: u32,
+    pub counter_clockwise: u32,
     pub first_clear: Option<f32>,
     pub area: (u32, u32),
     pub area_offset: (i32, i32),
@@ -297,6 +374,8 @@ impl FrameStats {
             a.last = *p;
             a.greater += p.greater;
             a.less += p.less;
+            a.clockwise += p.clockwise;
+            a.counter_clockwise += p.counter_clockwise;
             if a.first_clear.is_none() {
                 a.first_clear = p.clear_depth;
             }
@@ -424,6 +503,8 @@ impl FrameStats {
                         signature: info.signature(),
                         greater: a.greater,
                         less: a.less,
+                        clockwise: a.clockwise,
+                        counter_clockwise: a.counter_clockwise,
                         first_clear: a.first_clear,
                         area: a.last.area,
                         area_offset: a.last.area_offset,
@@ -1033,5 +1114,73 @@ mod tests {
         // O primeiro passe sempre recomeça a imagem: não conta.
         assert_eq!(scene_pass(&[p(LoadOp::DontCare)]), None);
         assert_eq!(scene_pass(&[]), None);
+    }
+
+    #[test]
+    fn the_visible_winding_needs_exactly_one_culled_face() {
+        use Winding::{Clockwise, CounterClockwise};
+        const CCW_IS_FRONT: Option<i32> = Some(0);
+        const CW_IS_FRONT: Option<i32> = Some(1);
+        const CULL_FRONT: Option<u32> = Some(1);
+        const CULL_BACK: Option<u32> = Some(2);
+        assert_eq!(visible_winding(CW_IS_FRONT, CULL_BACK), Some(Clockwise));
+        assert_eq!(visible_winding(CCW_IS_FRONT, CULL_BACK), Some(CounterClockwise));
+        assert_eq!(visible_winding(CW_IS_FRONT, CULL_FRONT), Some(CounterClockwise), "descartada a frente, vê-se o verso");
+        assert_eq!(visible_winding(CCW_IS_FRONT, CULL_FRONT), Some(Clockwise));
+        for undecided in [visible_winding(CW_IS_FRONT, Some(0)), visible_winding(CW_IS_FRONT, Some(3)), visible_winding(None, CULL_BACK), visible_winding(CW_IS_FRONT, None)] {
+            assert_eq!(undecided, None, "sem descarte de uma face só, ou sem saber, não há voto");
+        }
+    }
+
+    #[test]
+    fn a_unity_frame_votes_for_the_side_of_three_quarters_of_its_triangles() {
+        assert_eq!(unity_vote(0, 987), DECISIVE, "o jogo do ATLYSS: cena numa textura, de cabeça para baixo");
+        assert_eq!(unity_vote(90, 0), -DECISIVE, "a seleção de personagem dele: direto na tela, de pé");
+        assert_eq!(unity_vote(2, 189), DECISIVE, "o menu do Haste: duas peças espelhadas não mudam nada");
+        assert_eq!(unity_vote(0, 4), 4, "uma tela de carregamento vota com o que tem");
+        assert_eq!(unity_vote(40, 60), 0, "dividido: não diz nada");
+        assert_eq!(unity_vote(0, 0), 0);
+        assert_eq!(unity_vote(u32::MAX, 0), -DECISIVE);
+    }
+
+    #[test]
+    fn a_full_scene_decides_at_once_and_a_loading_screen_in_a_few_frames() {
+        let mut o = Orientations::default();
+        o.note(7, unity_vote(0, 900));
+        o.note(8, unity_vote(90, 0));
+        assert_eq!((o.of(7), o.of(8), o.of(9)), (Some(true), Some(false), None), "no primeiro quadro, e cada imagem tem a sua");
+        // A tela de carregamento do Haste: 4 objetos. Com um mínimo por quadro ela ficou 7 s com a profundidade de cabeça para baixo.
+        o.note(9, unity_vote(0, 4));
+        assert_eq!(o.of(9), None);
+        o.note(9, unity_vote(0, 4));
+        assert_eq!(o.of(9), Some(true));
+    }
+
+    #[test]
+    fn a_firm_orientation_changes_only_after_several_frames_on_the_other_side() {
+        let mut o = Orientations::default();
+        for _ in 0..100 {
+            o.note(7, unity_vote(0, 900));
+        }
+        for _ in 0..FIRM / DECISIVE {
+            o.note(7, unity_vote(900, 0));
+            o.note(7, unity_vote(50, 50));
+        }
+        assert_eq!(o.of(7), Some(true), "ainda não mudou");
+        o.note(7, unity_vote(900, 0));
+        assert_eq!(o.of(7), Some(false), "mudou de vez");
+        o.forget(7);
+        assert_eq!(o.of(7), None, "o identificador pode ser reusado por outra imagem");
+    }
+
+    #[test]
+    fn the_copy_is_flipped_only_when_the_image_and_the_effects_are_known_to_disagree() {
+        assert!(flip_needed(Some(true), Some(false)), "guardada de cabeça para baixo, efeitos esperam de pé");
+        assert!(flip_needed(Some(false), Some(true)), "de pé, e a pessoa ligou a inversão no preset para as outras telas");
+        assert!(!flip_needed(Some(true), Some(true)));
+        assert!(!flip_needed(Some(false), Some(false)));
+        for (stored, expected) in [(None, Some(true)), (Some(true), None), (None, None)] {
+            assert!(!flip_needed(stored, expected), "sem saber, a cópia sai como está");
+        }
     }
 }

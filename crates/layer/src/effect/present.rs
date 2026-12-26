@@ -263,6 +263,9 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
             },
         };
 
+        // A cópia da profundidade sai na orientação que esta cadeia espera.
+        data.depth.effects_expect(built.upside);
+
         // A execução anterior desta imagem precisa ter terminado antes de reenviar o mesmo buffer.
         let fence = built.fences[index];
         if data.device.wait_for_fences(&[fence], true, FENCE_TIMEOUT_NS).is_err() || data.device.reset_fences(&[fence]).is_err() {
@@ -430,6 +433,17 @@ pub(super) fn steps_need_depth(steps: &[ResolvedStep]) -> bool {
             m.samplers.get(b.sampler as usize).is_some_and(|sampler| m.textures.iter().any(|tex| tex.unique_name == sampler.texture && tex.semantic.as_deref() == Some("DEPTH")))
         })
     })
+}
+
+/// Como as etapas que leem a profundidade a esperam: a definição `RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN` com que cada bundle foi compilado
+/// (sem ela vale 0, o padrão do `ReShade.fxh`). `None` se nenhuma lê a profundidade ou se elas divergem.
+pub(super) fn steps_expect_upside(steps: &[ResolvedStep]) -> Option<bool> {
+    let mut expected = steps
+        .iter()
+        .filter(|s| steps_need_depth(std::slice::from_ref(s)))
+        .map(|s| s.bundle.manifest.defines.get("RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN").is_some_and(|v| v.trim() != "0"));
+    let first = expected.next()?;
+    expected.all(|other| other == first).then_some(first)
 }
 
 /// O jogo vai destruir uma imagem de profundidade: os efeitos que a usam saem antes (têm uma view

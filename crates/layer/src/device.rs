@@ -41,6 +41,8 @@ const FORWARDED_DEVICE_FUNCTIONS: &[&str] = &[
     "vkCmdPipelineBarrier",
     "vkCmdPipelineBarrier2",
     "vkCmdSetDepthCompareOp",
+    "vkCmdSetFrontFace",
+    "vkCmdSetCullMode",
     "vkCmdExecuteCommands",
     "vkCmdClearAttachments",
     "vkCmdClearDepthStencilImage",

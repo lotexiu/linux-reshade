@@ -31,16 +31,9 @@ fn copy_target(data: &DeviceData, image: u64, layout: vk::ImageLayout) -> Option
 /// Devolve se a cópia foi gravada de fato (sem foto, ou com formato/tamanho que não confere, não grava nada).
 pub(super) unsafe fn snapshot_now(data: &DeviceData, cmd: vk::CommandBuffer, image: u64, layout: vk::ImageLayout) -> bool {
     let Some((info, dst)) = copy_target(data, image, layout) else { return false };
-    let (image, format) = (vk::Image::from_raw(image), vk::Format::from_raw(info.format));
-    if info.samples > 1 {
-        // MSAA: o resolve guarda a amostra 0 de cada pixel na foto, que tem uma só.
-        let source = crate::depth::resolve::Source { image, layout, format, samples: info.samples, width: info.width, height: info.height };
-        if !unsafe { crate::depth::resolve::record(data, cmd, &source) } {
-            return false;
-        }
-        data.depth.msaa_resolves.fetch_add(1, Ordering::Relaxed);
-    } else {
-        unsafe { crate::depth::snapshot::record_copy(data, cmd, image, layout, dst, format, info.width, info.height) };
+    let source = crate::depth::snapshot::Source { image: vk::Image::from_raw(image), layout, format: vk::Format::from_raw(info.format), samples: info.samples, width: info.width, height: info.height };
+    if !unsafe { crate::depth::snapshot::record(data, cmd, &source, dst) } {
+        return false;
     }
     // A cópia foi GRAVADA neste command buffer; ela conta (e carimba a foto) quando ele for
     // submetido — um command buffer pré-gravado reusado copia de novo a cada submissão.
