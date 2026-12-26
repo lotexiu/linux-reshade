@@ -411,11 +411,11 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             }
             passes_summary = format!("{} | {passes_summary}", *diag);
         }
-        let mut logged = data.depth.passes_logged.lock_recover();
-        // O resumo muda quase a cada quadro em alguns jogos: só se registra de vez em quando.
-        if *logged != passes_summary && data.depth.diag_frames.load(Ordering::Relaxed) % 90 == 1 {
+        // O resumo tem contadores e muda quase a cada quadro: só se registra de 90 em 90 e, passado o começo, bem menos (era 81% do log de
+        // uma sessão de 24 minutos). O que vale agora está sempre em `lrctl depth diag`.
+        let frame = u64::from(data.depth.diag_frames.load(Ordering::Relaxed));
+        if frame % 90 == 1 && data.depth.passes_logged.lock_recover().due(&passes_summary, frame) {
             log!("passes da profundidade escolhida: {passes_summary}");
-            *logged = passes_summary.clone();
         }
     }
     if *last != candidates {

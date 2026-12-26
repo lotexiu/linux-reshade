@@ -439,8 +439,8 @@ pub struct Depth {
     pub(crate) frames: AtomicU32,
     /// Quantos pipelines (maior, menor, outro) já foram registrados no log.
     pub(crate) pipelines_logged: Mutex<(usize, usize, usize)>,
-    /// O último resumo de passes registrado no log.
-    pub(crate) passes_logged: Mutex<String>,
+    /// Quando o resumo dos passes sai no log (no jogo longo, no máximo um a cada 3600 quadros).
+    pub(crate) passes_logged: Mutex<change_log::ChangeLog<String, 3600>>,
     /// Diagnóstico (aparece em `lrctl layers`): quantas vezes a imagem de profundidade escolhida trocou e quantas vezes a
     /// cadeia de efeitos foi reconstruída por causa disso.
     pub(crate) image_changes: AtomicU32,
@@ -613,7 +613,7 @@ impl Depth {
             snapshot_written: AtomicBool::new(false),
             frames: AtomicU32::new(0),
             pipelines_logged: Mutex::new((usize::MAX, 0, 0)),
-            passes_logged: Mutex::new(String::new()),
+            passes_logged: Mutex::default(),
             image_changes: AtomicU32::new(0),
             chain_rebuilds: AtomicU32::new(0),
             fx_presents: [AtomicU32::new(0), AtomicU32::new(0)],
