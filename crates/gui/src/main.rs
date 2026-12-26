@@ -323,12 +323,20 @@ async fn test_run(app: gtk::Application, ui: Rc<app::window::Ui>, options: Rc<Op
         glib::timeout_future(Duration::from_millis(500)).await;
     }
     if let Some(path) = &options.screenshot {
-        let shot = match &dialog {
+        let shoot = || match &dialog {
             Some(d) => save_screenshot(d, path),
             None => save_screenshot(&ui.window, path),
         };
+        // No meio de um redesenho a janela fica um instante sem nada para mostrar: tenta por até 2 s antes de dar como falha.
+        let mut tries = 1;
+        let mut shot = shoot();
+        while shot.is_err() && tries < 20 {
+            glib::timeout_future(Duration::from_millis(100)).await;
+            tries += 1;
+            shot = shoot();
+        }
         match shot {
-            Ok(()) => println!("lrpanel: captura em {path}"),
+            Ok(()) => println!("lrpanel: captura em {path} (tentativa {tries})"),
             Err(e) => fail(format!("captura falhou: {e}")),
         }
     }
