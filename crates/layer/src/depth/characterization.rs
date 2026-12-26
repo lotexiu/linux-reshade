@@ -1,6 +1,6 @@
 //! Caracterização permanente da decisão ATUAL de depth (fase 4): cada cenário do planejamento
 //! registra o comportamento de hoje — inclusive onde ele erra — conferindo escolha/estado pelo
-//! mesmo caminho que o diagnóstico estruturado publica (`FrameStats::candidates`, `scene_clear`,
+//! mesmo caminho que o diagnóstico estruturado publica (`FrameStats::candidates`, `scene_depth`,
 //! `scene_pass`, `sticky_step`). Nenhum teste aqui "corrige" a decisão: onde o atual diverge do
 //! desejado, o comentário marca `esperado-atual` × `desejado-fase5`, e a fase 5 (shadow mode
 //! primeiro) é quem muda, com estes testes como rede de paridade.
@@ -23,6 +23,15 @@ mod tests {
         let mut stats = FrameStats::default();
         stats.merge(passes, &infos);
         stats.candidates(screen, &HashMap::new())
+    }
+
+    /// A regra da limpeza sobre `(desenhos antes, dá para partir)`, todas apagando a profundidade.
+    fn scene_clear(events: &[(u32, bool)]) -> Option<u32> {
+        let events: Vec<ClearEvent> = events.iter().map(|&(draws_before, splittable)| ClearEvent { draws_before, splittable, depth: true }).collect();
+        match scene_depth(&events) {
+            SceneDepth::Before(n) => Some(n),
+            _ => None,
+        }
     }
 
     fn chosen(candidates: &[Candidate]) -> Option<&Candidate> {
@@ -92,10 +101,11 @@ mod tests {
         assert_eq!(scene_clear(&events), Some(2));
     }
 
-    /// Rocket League: a limpeza da cena não dá para partir (consulta aberta); vale a do começo
-    /// do quadro, com um quadro de atraso declarado pela idade da foto.
+    /// A limpeza da cena apaga a profundidade e não dá para partir (consulta aberta): vale a do começo
+    /// do quadro, com um quadro de atraso declarado pela idade da foto. O Rocket League era o exemplo,
+    /// até a coleta da fase 4 mostrar que a dele só apaga o estêncil (ver os testes de `scene_depth`).
     #[test]
-    fn characterization_rocket_league_unsplittable_clear() {
+    fn characterization_unsplittable_scene_clear() {
         assert_eq!(scene_clear(&[(0, true), (276, false)]), Some(1));
         assert_eq!(scene_clear(&[(276, false)]), None, "sem limpeza partível antes: nenhuma regra");
     }

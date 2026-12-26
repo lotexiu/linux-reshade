@@ -8,11 +8,6 @@ pub(super) fn on_draw(data: &DeviceData, cmd: vk::CommandBuffer, vertices: u64, 
         return;
     }
     if let Some(state) = data.depth.cmds.lock(cmd.as_raw()).get_mut(&cmd.as_raw()) {
-        if let Some(p) = state.current {
-            if p.image == data.depth.watched_image.load(Ordering::Relaxed) {
-                data.depth.draws_since_event.fetch_add(1, Ordering::Relaxed);
-            }
-        }
         state.count_draw(vertices, indirect);
     }
 }

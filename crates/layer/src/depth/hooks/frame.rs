@@ -1,7 +1,7 @@
 //! O envio à fila e o fim do quadro: junta o que os command buffers gravaram, escolhe a candidata de profundidade e publica o resultado.
 
 use super::*;
-use crate::depth::observe::{Candidate, FrameStats};
+use crate::depth::observe::{Candidate, ClearEvent, FrameStats};
 use crate::depth::screen::{Screen, ScreenPass};
 use crate::depth::shadow::Capture;
 
@@ -171,8 +171,6 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
     unsafe { crate::depth::snapshot::reap_retired(data) };
     data.depth.pass_counter.store(0, Ordering::Relaxed);
     data.depth.clear_counter.store(0, Ordering::Relaxed);
-    data.depth.draws_since_event.store(0, Ordering::Relaxed);
-    let _ = std::mem::take(&mut *data.depth.frame_clears.lock_recover());
     // Idade da foto neste present (regra anti-ghosting: idade declarada; degradar é fase 5).
     let frame_now = data.depth.frame_seq.load(Ordering::Relaxed);
     let stamp = data.depth.snapshot_stamp.load(Ordering::Relaxed);
@@ -260,8 +258,8 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
     };
     // As limpezas que a regra atual enxerga, da imagem escolhida, por execução (submissão):
     // o mesmo conjunto de antes (ver `ClearRecord::counted`), agora atribuído ao quadro certo.
-    let clear_events: Vec<crate::depth::ClearEvent> = match &active {
-        Some(c) => stats.clears.iter().filter(|e| e.image == c.image && e.counted).map(|e| crate::depth::ClearEvent { draws_before: e.draws_before, splittable: e.splittable }).collect(),
+    let clear_events: Vec<ClearEvent> = match &active {
+        Some(c) => stats.clears.iter().filter(|e| e.image == c.image && e.counted).map(|e| ClearEvent { draws_before: e.draws_before, splittable: e.splittable, depth: e.depth }).collect(),
         None => Vec::new(),
     };
     let clear_count = clear_events.len();
@@ -274,51 +272,15 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         // passes não é: o DXVK os divide como quer), e a escolha só muda depois de vários quadros discordando.
         let auto_clear = || {
             let mut state = data.depth.auto_clear.lock_recover();
-            if state.0 != Some(c.signature) {
-                *state = (Some(c.signature), 0, 0, 0);
-            }
-            let events: Vec<(u32, bool)> = clear_events.iter().map(|e| (e.draws_before, e.splittable)).collect();
-            let best = crate::depth::observe::scene_clear(&events).unwrap_or(0);
-            if state.1 == 0 {
-                // Ainda sem escolha: só adota uma limpeza que aparece (a mesma) em vários quadros seguidos. Uma que aparece só de vez em
-                // quando (a câmera, uma tela) faria a profundidade piscar entre a foto e a imagem ao vivo.
-                if best != 0 && state.2 == best {
-                    state.3 += 1;
-                } else if best != 0 {
-                    state.2 = best;
-                    state.3 = 1;
-                } else {
-                    state.2 = 0;
-                    state.3 = 0;
-                }
-                if state.3 >= AUTO_CLEAR_SWITCH_FRAMES {
-                    crate::log::log!("profundidade: limpeza automática = {best} (de {clear_count}; desenhos antes de cada: {:?})", clear_events.iter().map(|e| e.draws_before).collect::<Vec<_>>());
-                    *state = (Some(c.signature), best, best, 0);
-                }
-            } else if best == 0 {
-                // Nenhuma limpeza relevante neste quadro: só esquece a escolha depois de muito tempo, e não enquanto a cena só encolheu.
-                state.3 = if crate::depth::observe::clear_still_holds(&events, state.1, c.draws) { 0 } else { state.3 + 1 };
-                if state.3 >= AUTO_SCENE_FORGET_FRAMES {
-                    *state = (Some(c.signature), 0, 0, 0);
-                }
-            } else if best == state.1 {
-                state.2 = best;
-                state.3 = 0;
-            } else if best == state.2 {
-                state.3 += 1;
-                if state.3 >= AUTO_CLEAR_SWITCH_FRAMES {
-                    crate::log::log!("profundidade: limpeza automática mudou de {} para {best} (desenhos antes de cada: {:?})", state.1, clear_events.iter().map(|e| e.draws_before).collect::<Vec<_>>());
-                    *state = (Some(c.signature), best, best, 0);
-                }
-            } else {
-                state.2 = best;
-                state.3 = 1;
+            if let Some((from, to)) = state.step(c.signature, &clear_events, c.draws, AUTO_CLEAR_SWITCH_FRAMES, AUTO_SCENE_FORGET_FRAMES) {
+                let name = |clear: Option<u32>| clear.map_or_else(|| "a do quadro atual".to_string(), |n| format!("antes da limpeza {n}"));
+                crate::log::log!("profundidade: a escolha automática mudou de {} para {} (desenhos antes de cada limpeza: {:?})", name(from), name(to), clear_events.iter().map(|e| e.draws_before).collect::<Vec<_>>());
             }
             // O quadro pode ter menos limpezas que o número escolhido (o Rocket League alterna entre 2 e 3, por exemplo): o pedido vale pelo que o
             // último quadro teve (a última limpeza que existe), e a foto continua sendo gravada todo quadro. Antes a regra não copiava nesses quadros,
             // a profundidade ficava congelada na foto antiga por 30 quadros e depois a escolha era largada e refeita (a profundidade ao vivo,
             // errada, aparecia nos 8 quadros seguintes).
-            (state.1 > 0).then_some(if clear_count > 0 { state.1.min(clear_count as u32) } else { state.1 })
+            state.adopted.map(|n| if clear_count > 0 { n.min(clear_count as u32) } else { n })
         };
         // Um pedido da pessoa (passe ou limpeza) manda; senão a regra da limpeza; senão a do passe (jogos sem limpezas que se
         // possa partir, como os de passes de renderização clássicos).
@@ -334,24 +296,8 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         let no_snapshot = !data.depth.snapshot_on();
         let wanted_clear = if no_snapshot || pick.pass.is_some() || (msaa && !resolve_fits) { None } else { pick.clear.or_else(auto_clear) };
         let auto_pass = || {
-            // Com histerese: depois de usar a foto de um passe, só volta à imagem original se o jogo ficar muito tempo sem
-            // recomeçar a imagem; o número do passe acompanha o último visto. Sem isso, a escolha trocava entre foto e
-            // original a cada poucos quadros e a cadeia era reconstruída toda vez.
-            let mut state = data.depth.auto_scene.lock_recover();
-            if state.0 != Some(c.signature) {
-                *state = (Some(c.signature), None, 0);
-            }
-            match (state.1, crate::depth::observe::scene_pass(stats.passes_of(c.image))) {
-                (_, Some(p)) => *state = (Some(c.signature), Some(p), 0),
-                (Some(_), None) => {
-                    state.2 += 1;
-                    if state.2 >= AUTO_SCENE_FORGET_FRAMES {
-                        *state = (Some(c.signature), None, 0);
-                    }
-                }
-                (None, None) => {}
-            }
-            state.1
+            let kept = crate::depth::observe::scene_depth(&clear_events) == crate::depth::observe::SceneDepth::Kept;
+            data.depth.auto_scene.lock_recover().step(c.signature, crate::depth::observe::scene_pass(stats.passes_of(c.image)), kept, AUTO_SCENE_FORGET_FRAMES)
         };
         let wanted_pass = if no_snapshot || wanted_clear.is_some() {
             None
@@ -460,8 +406,8 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             (clear, _) => Capture::Clear(clear),
         };
         let sticky = *data.depth.sticky.lock_recover();
-        let auto_clear = data.depth.auto_clear.lock_recover().1;
-        let auto_pass = data.depth.auto_scene.lock_recover().1;
+        let auto_clear = data.depth.auto_clear.lock_recover().adopted.unwrap_or(0);
+        let auto_pass = data.depth.auto_scene.lock_recover().pass;
         let mut rule = data.depth.rule_state.lock_recover();
         let chosen_sig = active.as_ref().map(|c| c.signature);
         if rule.chosen != chosen_sig || rule.capture != capture {

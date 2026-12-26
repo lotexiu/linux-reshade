@@ -335,15 +335,6 @@ pub struct Pick {
     pub clear: Option<u32>,
 }
 
-/// Uma limpeza (ou recomeço) da profundidade observada no quadro, na ordem da gravação.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ClearEvent {
-    /// Desenhos na imagem desde a limpeza anterior: o conteúdo que a limpeza vai apagar.
-    pub draws_before: u32,
-    /// Dá para copiar a profundidade antes dela (renderização dinâmica sem estruturas extras, ou fora de um passe).
-    pub splittable: bool,
-}
-
 /// As estruturas encadeadas num anexo que a layer sabe repetir: `(sType, valor)` de cada uma, na ordem. Ver `known_structs` em
 /// `hooks/clears.rs`.
 pub(crate) type AttachmentStructs = [Option<(vk::StructureType, u32)>; 2];
@@ -487,10 +478,8 @@ pub struct Depth {
     pub(crate) picked_image: Mutex<(u32, Option<ipc::DepthSignature>)>,
     pub(crate) snapshot_clear: AtomicU32,
     pub(crate) clear_counter: AtomicU32,
-    pub(crate) draws_since_event: AtomicU32,
-    pub(crate) frame_clears: Mutex<Vec<ClearEvent>>,
-    pub(crate) auto_clear: Mutex<(Option<ipc::DepthSignature>, u32, u32, u32)>,
-    pub(crate) auto_scene: Mutex<(Option<ipc::DepthSignature>, Option<u32>, u32)>,
+    pub(crate) auto_clear: Mutex<observe::AutoClear>,
+    pub(crate) auto_scene: Mutex<observe::AutoPass>,
     pub(crate) diag: Mutex<String>,
     /// A última mudança da profundidade que reconstruiu a cadeia (diagnóstico).
     pub(crate) last_key_change: Mutex<String>,
@@ -646,10 +635,8 @@ impl Depth {
             picked_image: Mutex::new((0, None)),
             snapshot_clear: AtomicU32::new(0),
             clear_counter: AtomicU32::new(0),
-            draws_since_event: AtomicU32::new(0),
-            frame_clears: Mutex::new(Vec::new()),
-            auto_clear: Mutex::new((None, 0, 0, 0)),
-            auto_scene: Mutex::new((None, None, 0)),
+            auto_clear: Mutex::new(observe::AutoClear::default()),
+            auto_scene: Mutex::new(observe::AutoPass::default()),
             diag: Mutex::new(String::new()),
             last_key_change: Mutex::new(String::new()),
             diag_frames: AtomicU32::new(0),

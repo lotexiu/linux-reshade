@@ -3,14 +3,12 @@
 use super::*;
 use crate::depth::{AttachmentCopy, AttachmentStructs, Blocked};
 
-/// Registra uma limpeza (ou recomeço) da imagem observada. Devolve se é a que a pessoa (ou a regra automática) quer copiar.
-pub(super) fn register_clear_event(data: &DeviceData, image: u64, splittable: bool) -> bool {
+/// Conta uma limpeza (ou recomeço) da imagem observada. Devolve se é a que a pessoa (ou a regra automática) quer copiar.
+pub(super) fn register_clear_event(data: &DeviceData, image: u64) -> bool {
     if image == 0 || image != data.depth.watched_image.load(Ordering::Relaxed) {
         return false;
     }
     let ordinal = data.depth.clear_counter.fetch_add(1, Ordering::Relaxed) + 1;
-    let draws_before = data.depth.draws_since_event.swap(0, Ordering::Relaxed);
-    data.depth.frame_clears.lock_recover().push(crate::depth::ClearEvent { draws_before, splittable });
     ordinal == data.depth.snapshot_clear.load(Ordering::Relaxed)
 }
 
@@ -332,7 +330,7 @@ pub(super) unsafe extern "system" fn cmd_clear_attachments(cmd: vk::CommandBuffe
                     None => log!("passe não partido: há consulta, renderização condicional ou transform feedback aberto nele ({scopes}); a cópia da hora dos efeitos cobre"),
                 }
             }
-            if image != 0 && register_clear_event(&data, image, allow) && allow && let Some(copy) = copy {
+            if image != 0 && register_clear_event(&data, image) && allow && let Some(copy) = copy {
                 // Só parte (e só conta) se a cópia vai acontecer: sem foto, ou com formato/tamanho que não confere,
                 // fechar e reabrir o passe do jogo seria risco sem benefício.
                 if split_rendering(&data, cmd, &copy) {
@@ -391,7 +389,7 @@ pub(super) unsafe extern "system" fn cmd_clear_depth_stencil_image(
                     }
                 }
                 // Fora de um passe: dá para copiar logo antes.
-                if register_clear_event(&data, image.as_raw(), true) {
+                if register_clear_event(&data, image.as_raw()) {
                     snapshot_now(&data, cmd, image.as_raw(), layout);
                 }
             }
