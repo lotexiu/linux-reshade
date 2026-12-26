@@ -785,6 +785,12 @@ cmd_smoke_dynamic() {
     outr="$(env $case DYN_RECREATE=5 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_BUNDLE="$ROOT/build/bundles/DepthView-{W}x{H}" LINUX_RESHADE_STATE_DIR="$tr" LINUX_RESHADE_LOG="$tr/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
     check "profundidade destruída e recriada ($case): a layer esperou a cópia dela e a validation layer não reclamou" 'grep -q "dynamic_clear: 150 quadros" <<<"$outr" && grep -q "destruída pelo jogo: [0-9]* cópia(s) dela na fila da GPU" "$tr/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outr"'
   done
+  # Um app que destrói a instância Vulkan e cria outra no mesmo processo (o Roblox, ao entrar numa experiência) ganha outro nome de layer, e o app
+  # de controle passa a escrever noutro canal. A layer tem de o seguir: sem isso, nada do que se muda no painel chega aos efeitos dali em diante.
+  local tv outv; tv="$(mktemp -d)"
+  LINUX_RESHADE_STATE_DIR="$tv" "$ROOT/target/release/lrctl" on >/dev/null
+  outv="$(DYN_SESSIONS=2 DYN_PLAN_TEMPLATE="$ROOT/build/bundles/DepthView-{W}x{H}" LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tv" LINUX_RESHADE_LOG="$tv/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "instância Vulkan recriada no mesmo processo: o plano da segunda chega" '[ "$(grep -c "dynamic_clear: 150 quadros" <<<"$outv")" = 2 ] && [ "$(grep -c "canal próprio aberto" "$tv/log.txt")" = 2 ] && grep -q "cadeia de 2 etapa(s) criada" "$tv/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outv"'
   [ "$ok" = 1 ] && say "smoke (renderização dinâmica): passou" || { warn "smoke (renderização dinâmica): falhou ($tmp)"; echo "$out" | head -10; exit 1; }
 }
 
