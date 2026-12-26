@@ -230,9 +230,10 @@ pub(crate) unsafe fn copy_for_present(data: &DeviceData, family: u32, index: usi
     }
     // Uma regra de ponto (limpeza ou passe) está ativa e a foto já existe: se a regra não copiou neste quadro (o jogo teve menos passes ou
     // limpezas), a foto do quadro anterior vale mais que a profundidade viva de agora, que já passou pelo que a regra quer evitar (a UI, outra
-    // câmera, o "quadrado" do Haste). A cópia viva só preenche a primeira vez ou quando nenhuma regra vale.
-    let rule_active = data.depth.snapshot_pass.load(std::sync::atomic::Ordering::Relaxed) != 0 || data.depth.snapshot_clear.load(std::sync::atomic::Ordering::Relaxed) != 0;
-    if !msaa && rule_active && data.depth.snapshot_written.load(std::sync::atomic::Ordering::Relaxed) {
+    // câmera, o "quadrado" do Haste). A cópia viva só preenche a primeira vez ou quando nenhuma regra vale. Numa imagem MSAA o fim dos
+    // passes não é uma regra: é só onde o resolve cabe.
+    let rule_active = data.depth.snapshot_clear.load(std::sync::atomic::Ordering::Relaxed) != 0 || (!msaa && data.depth.snapshot_pass.load(std::sync::atomic::Ordering::Relaxed) != 0);
+    if rule_active && data.depth.snapshot_written.load(std::sync::atomic::Ordering::Relaxed) {
         return PresentCopy::NotNeeded;
     }
     let Some(live) = live else { return PresentCopy::Unavailable };

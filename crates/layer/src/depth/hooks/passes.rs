@@ -226,18 +226,18 @@ pub(super) unsafe extern "system" fn cmd_begin_rendering(cmd: vk::CommandBuffer,
                     // observada, quando a partição pode acontecer, todos os anexos passam a guardar. O custo, em GPU de
                     // tile, é escrever e reler os anexos de cor no meio do passe (e guardá-los no fim); em GPU de
                     // desktop o conteúdo já mora na memória e o custo é pequeno. Só vale a pena onde a partição é
-                    // alcançável: com profundidade MSAA a regra da limpeza não parte o passe (a foto é o resolve depois
-                    // dos passes), então a cor MSAA — a mais cara de guardar — não é forçada. Se o passe não pode ser
-                    // partido por outro motivo (`pNext`, anexo transitório, suspender/retomar: ver `split_blocked`),
-                    // forçar não adianta e nada muda. `lrctl depth policy split=off` desliga a partição e o custo.
+                    // alcançável: a cor MSAA, a mais cara de guardar, não é forçada onde o resolve não pode ir no meio
+                    // do passe (`resolve::fits_game_commands`). Se o passe não pode ser partido por outro motivo
+                    // (`pNext`, anexo transitório, suspender/retomar: ver `split_blocked`), forçar não adianta e nada
+                    // muda. `lrctl depth policy split=off` desliga a partição e o custo.
                     let may_split = image == data.depth.watched_image.load(Ordering::Relaxed)
                         && data.depth.snapshot_on()
                         && (data.depth.split_on() || data.depth.pick.lock_recover().clear.is_some());
                     if may_split && rendering_blocked(&data, info).is_none_or(|reason| reason == STORE_BLOCKED) {
-                        let single_sample = data.depth.images.lock_recover().get(&image).is_some_and(|i| i.samples <= 1);
+                        let copy_fits = crate::depth::resolve::fits_game_commands(&data) || data.depth.images.lock_recover().get(&image).is_some_and(|i| i.samples <= 1);
                         let keeps = |a: &vk::RenderingAttachmentInfo<'_>| a.image_view.as_raw() == 0 || a.store_op == vk::AttachmentStoreOp::STORE;
                         let stencil_a = (!info.p_stencil_attachment.is_null()).then(|| *info.p_stencil_attachment);
-                        if single_sample && !info.p_color_attachments.is_null() {
+                        if copy_fits && !info.p_color_attachments.is_null() {
                             let colors = std::slice::from_raw_parts(info.p_color_attachments, info.color_attachment_count as usize);
                             if colors.iter().any(|c| !keeps(c)) {
                                 fixed_colors = colors

@@ -276,7 +276,7 @@ pub(super) unsafe extern "system" fn cmd_clear_attachments(cmd: vk::CommandBuffe
             let blocked = copy.as_ref().and_then(|c| c.blocked);
             let allow = wanted && scopes == 0 && blocked.is_none();
             // Contar e avisar só quando a partição está em jogo (há limpeza escolhida ou pedido manual): nos quadros de
-            // aprendizado, e no MSAA (cuja foto é o resolve depois dos passes), não partir é o esperado, não uma recusa.
+            // aprendizado, e quando a foto sai depois de um passe, não partir é o esperado, não uma recusa.
             let in_play = pick_clear || data.depth.snapshot_clear.load(Ordering::Relaxed) != 0;
             if wanted && !allow && in_play && image != 0 && data.depth.splits_skipped.fetch_add(1, Ordering::Relaxed) == 0 {
                 match blocked {
