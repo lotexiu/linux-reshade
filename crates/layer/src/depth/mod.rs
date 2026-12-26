@@ -263,11 +263,11 @@ impl LooseDraws {
 }
 
 /// O estado da regra de depth, para telemetria (sem decidir nada novo).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct RuleState {
     pub chosen: Option<ipc::DepthSignature>,
     pub automatic: Option<ipc::DepthSignature>,
-    pub capture: String,
+    pub capture: shadow::Capture,
     pub since_frame: u64,
     pub sticky_challenger: Option<ipc::DepthSignature>,
     pub sticky_frames: u32,
@@ -277,6 +277,12 @@ pub(crate) struct RuleState {
     pub margin_draws: i64,
     pub state: &'static str,
 }
+
+/// O que se escreve no log quando a decisão da profundidade muda: escolhida, captura, invertida, estado, a automática e a desafiante.
+pub(crate) type Decision = (Option<ipc::DepthSignature>, shadow::Capture, Option<bool>, &'static str, Option<ipc::DepthSignature>, Option<ipc::DepthSignature>);
+
+/// O que identifica a escolhida no log: tamanho, formato, como começa e termina, e se é invertida.
+pub(crate) type ChosenKey = (u32, u32, i32, LoadOp, StoreOp, Option<bool>);
 
 /// Funções do próximo elo que não estão na tabela 1.0 do `ash` (podem não existir no dispositivo).
 #[derive(Default)]
@@ -431,8 +437,8 @@ pub struct Depth {
     pub(crate) cmds: CmdMap,
     pub(crate) command_pools: CommandPools,
     pub(crate) frame: Mutex<FrameStats>,
-    /// A última lista publicada (para só avisar quando muda).
-    pub(crate) last_published: Mutex<Vec<observe::Candidate>>,
+    /// A última escolhida que foi para o log (para só avisar quando muda).
+    pub(crate) chosen_logged: Mutex<Option<ChosenKey>>,
     /// A candidata escolhida que dá para amostrar (com `SAMPLED` e layout conhecido); `None` se não há.
     pub(crate) chosen: Mutex<Option<Chosen>>,
     /// O que a pessoa pediu (candidata ou passe); vazio = heurística.
@@ -524,7 +530,7 @@ pub struct Depth {
     pub(crate) submits: AtomicU64,
     pub(crate) rule_state: Mutex<RuleState>,
     /// As decisões já registradas no log (log de decisões, não de quadros).
-    pub(crate) decision_log: Mutex<change_log::ChangeLog<String>>,
+    pub(crate) decision_log: Mutex<change_log::ChangeLog<Decision>>,
     /// Decisor novo em shadow mode (fase 5): só loga/publica divergência, não decide nada
     /// que os efeitos vejam. Ver `shadow.rs`.
     pub(crate) shadow: Mutex<shadow::ShadowDecider>,
@@ -615,7 +621,7 @@ impl Depth {
             cmds: CmdMap::new(),
             command_pools: CommandPools::default(),
             frame: Mutex::new(FrameStats::default()),
-            last_published: Mutex::new(Vec::new()),
+            chosen_logged: Mutex::new(None),
             chosen: Mutex::new(None),
             pick: Mutex::new(Pick::default()),
             watched_image: AtomicU64::new(0),

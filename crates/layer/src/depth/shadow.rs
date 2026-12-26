@@ -61,13 +61,14 @@ const MAX_SEGMENTS: usize = 8;
 
 /// Ponto de captura, no mesmo espaço de ordinais da cascata (`clear:N` conta as limpezas
 /// `counted` da candidata; `pass:N` conta os passes dela), para a divergência ser comparável.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Capture {
     Live,
     Clear(u32),
     Pass(u32),
     /// Resolve MSAA depois de todos os passes (reserva da cascata; segmento não comparável).
     PassAll,
+    #[default]
     None,
 }
 

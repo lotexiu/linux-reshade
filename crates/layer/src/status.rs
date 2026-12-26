@@ -20,10 +20,9 @@ struct State {
     depth_diag: Option<ipc::DepthDiag>,
     depth_clears: Vec<ipc::DepthClearStatus>,
     depth_pass_list: Vec<ipc::DepthPassStatus>,
-    /// O último diagnóstico gravado em arquivo e o quadro dele (grava no máximo a cada 30 quadros).
+    /// O último diagnóstico gravado em arquivo.
     diag_written: String,
-    diag_key: String,
-    diag_frame: u64,
+    depth_pace: Pace,
     writer: Option<StatusWriter>,
     /// O desempenho medido (só com a medição ligada).
     perf: Option<ipc::PerfStats>,
@@ -31,7 +30,7 @@ struct State {
     writer_failed: bool,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { app: String::new(), swapchains: Vec::new(), techniques: Vec::new(), depth: Vec::new(), depth_passes: String::new(), depth_diag: None, depth_clears: Vec::new(), depth_pass_list: Vec::new(), diag_written: String::new(), diag_key: String::new(), diag_frame: 0, perf: None, writer: None, writer_failed: false });
+static STATE: Mutex<State> = Mutex::new(State { app: String::new(), swapchains: Vec::new(), techniques: Vec::new(), depth: Vec::new(), depth_passes: String::new(), depth_diag: None, depth_clears: Vec::new(), depth_pass_list: Vec::new(), diag_written: String::new(), depth_pace: Pace(None), perf: None, writer: None, writer_failed: false });
 static INSTANCES: AtomicUsize = AtomicUsize::new(0);
 
 /// Registra uma instância Vulkan criada. `app` é o nome que o jogo deu (ou vazio).
@@ -123,31 +122,51 @@ pub fn set_techniques(techniques: Vec<TechniqueStatus>) {
     }
 }
 
-/// Conta ao app de controle as candidatas a profundidade da cena do último quadro, o estado da
-/// regra e o diagnóstico completo (arquivo separado, gravado no máximo a cada 30 quadros ou
-/// quando a decisão muda).
+/// O que decide a profundidade de um quadro: a escolhida, o ponto de captura e o estado da regra.
+pub type DepthKey = (Option<ipc::DepthSignature>, crate::depth::shadow::Capture, &'static str);
+
+/// De quantos em quantos quadros a profundidade é contada ao app de controle enquanto a decisão é a mesma.
+const DEPTH_EVERY: u64 = 30;
+
+/// O último quadro contado e a decisão dele.
+struct Pace(Option<(u64, DepthKey)>);
+
+impl Pace {
+    /// Decisão nova sai na hora; a mesma, de [`DEPTH_EVERY`] em [`DEPTH_EVERY`] quadros. Um quadro anterior ao último é de outro
+    /// dispositivo, que conta do zero (o Roblox recria a instância no mesmo processo).
+    fn due(&mut self, frame: u64, key: DepthKey) -> bool {
+        let due = self.0.is_none_or(|(last, told)| told != key || frame < last || frame - last >= DEPTH_EVERY);
+        if due {
+            self.0 = Some((frame, key));
+        }
+        due
+    }
+}
+
+/// É hora de contar a profundidade deste quadro ([`set_depth`])? Quem chama só monta o diagnóstico quando isto diz que sim.
+pub fn depth_due(frame: u64, key: DepthKey) -> bool {
+    STATE.lock_recover().depth_pace.due(frame, key)
+}
+
+/// Conta ao app de controle as candidatas a profundidade da cena, o estado da regra e o diagnóstico completo (este num arquivo separado).
+/// Só nos quadros em que [`depth_due`] diz que é hora.
 pub fn set_depth(depth: Vec<ipc::DepthStatus>, passes: String, diag: ipc::DepthDiag, clears: Vec<ipc::DepthClearStatus>, pass_list: Vec<ipc::DepthPassStatus>, diagnostic: ipc::DepthDiagnostic) {
     let mut state = STATE.lock_recover();
     let changed = state.depth != depth || state.depth_passes != passes || state.depth_diag.as_ref() != Some(&diag) || state.depth_clears != clears || state.depth_pass_list != pass_list;
     if changed {
         state.depth = depth;
         state.depth_passes = passes;
-        state.depth_diag = Some(diag.clone());
+        state.depth_diag = Some(diag);
         state.depth_clears = clears;
         state.depth_pass_list = pass_list;
         publish(&mut state);
     }
     let json = diagnostic.to_json();
-    // Decisão nova grava na hora; o resto, no máximo a cada 30 quadros.
-    let key = format!("{}|{}|{}", diagnostic.state, diagnostic.capture, diagnostic.candidates.iter().find(|c| c.chosen).and_then(|c| c.signature).map_or_else(|| "none".to_string(), |s| s.text()));
-    if state.diag_written.is_empty() || key != state.diag_key || (json != state.diag_written && diag.frame.saturating_sub(state.diag_frame) >= 30) {
-        if let Some(id) = state.writer.as_ref().map(|w| w.id()) {
-            if ipc::write_depth_diagnostic_in(&ipc::state_dir(), &id, &diagnostic).is_ok() {
-                state.diag_written = json;
-                state.diag_key = key;
-                state.diag_frame = diag.frame;
-            }
-        }
+    if json != state.diag_written
+        && let Some(id) = state.writer.as_ref().map(StatusWriter::id)
+        && ipc::write_depth_diagnostic_in(&ipc::state_dir(), &id, &diagnostic).is_ok()
+    {
+        state.diag_written = json;
     }
 }
 
@@ -188,7 +207,21 @@ pub fn remove(handle: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::exe_stem;
+    use super::{DepthKey, Pace, exe_stem};
+    use crate::depth::shadow::Capture;
+
+    /// Montar o diagnóstico custa várias vezes mais que decidir a profundidade: contado a cada quadro, dobrava a CPU da layer.
+    #[test]
+    fn the_depth_is_told_at_once_when_the_decision_changes_and_now_and_then_when_it_does_not() {
+        let mut pace = Pace(None);
+        let live: DepthKey = (None, Capture::Live, "automatic");
+        let told: Vec<u64> = (0..100).filter(|&frame| pace.due(frame, live)).collect();
+        assert_eq!(told, [0, 30, 60, 90]);
+        let clear: DepthKey = (None, Capture::Clear(2), "automatic");
+        assert!(pace.due(91, clear), "decisão nova sai na hora");
+        assert!(!pace.due(92, clear));
+        assert!(pace.due(3, clear), "um dispositivo novo conta do zero, sem esperar o quadro alcançar o do anterior");
+    }
 
     #[test]
     fn the_executable_name_loses_the_directory_and_the_exe_extension() {

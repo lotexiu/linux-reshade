@@ -1,6 +1,9 @@
 //! O envio à fila e o fim do quadro: junta o que os command buffers gravaram, escolhe a candidata de profundidade e publica o resultado.
 
 use super::*;
+use crate::depth::observe::{Candidate, FrameStats};
+use crate::depth::screen::{Screen, ScreenPass};
+use crate::depth::shadow::Capture;
 
 /// Em qual passe a foto MSAA é resolvida: o pedido da pessoa, senão o último passe do quadro
 /// anterior (um resolve por quadro, com a profundidade final conhecida), senão todos os passes
@@ -144,6 +147,22 @@ pub(super) fn poll_pick(data: &DeviceData) {
     }
 }
 
+/// Os passes da imagem escolhida em uma linha, com os contadores: para entender o que o jogo desenha na profundidade e achar o ponto de usá-la.
+fn passes_text(data: &DeviceData, stats: &FrameStats, c: &Candidate, screen_passes: &[ScreenPass]) -> String {
+    let briefs: Vec<String> = stats
+        .passes_of(c.image)
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.draws > 0 || !matches!(p.load, LoadOp::Load))
+        .map(|(i, p)| format!("{}:{}d/{}i {:?}->{:?}", i + 1, p.draws, p.indirect, p.load, p.store))
+        .collect();
+    let screen = match Screen::summary(screen_passes) {
+        screen if screen.is_empty() => screen,
+        screen => format!("tela: {screen} | "),
+    };
+    format!("{} | {screen}{}", data.depth.diag.lock_recover(), briefs.join(" "))
+}
+
 /// Fim de um quadro (chamado no present): escolhe a candidata e publica a lista para o app de controle.
 pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
     if !data.depth.is_on() {
@@ -166,7 +185,6 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
     let (frame_clear_attachments, frame_clear_images) = (data.depth.frame_clear_attachments.swap(0, Ordering::Relaxed), data.depth.frame_clear_images.swap(0, Ordering::Relaxed));
     let stats = std::mem::take(&mut *data.depth.frame.lock_recover());
     let screen_passes = data.depth.screen.take_frame();
-    let screen_summary = crate::depth::screen::Screen::summary(&screen_passes);
     if stats.is_empty() {
         return;
     }
@@ -371,87 +389,61 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
     }
     *data.depth.chosen.lock_recover() = chosen;
 
-    let mut last = data.depth.last_published.lock_recover();
-    // Para entender o que o jogo desenha na profundidade (e achar o ponto certo de usá-la): os passes da escolhida.
-    let mut passes_summary = String::new();
-    if let Some(c) = &active {
-        let briefs: Vec<String> = stats
-            .passes_of(c.image)
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.draws > 0 || !matches!(p.load, crate::depth::observe::LoadOp::Load))
-            .map(|(i, p)| format!("{}:{}d/{}i {:?}->{:?}", i + 1, p.draws, p.indirect, p.load, p.store))
-            .collect();
-        passes_summary = briefs.join(" ");
-        if !screen_summary.is_empty() {
-            passes_summary = format!("tela: {screen_summary} | {passes_summary}");
-        }
-        // Os contadores mudam a cada quadro: só se atualizam de 90 em 90, para não reescrever o status sem parar.
-        {
-            let mut diag = data.depth.diag.lock_recover();
-            if data.depth.diag_frames.fetch_add(1, Ordering::Relaxed) % 90 == 0 || diag.is_empty() {
-                *diag = format!(
-                    "trocas da imagem: {}, reconstruções da cadeia: {}; um quadro: {} desenhos ({} em passes com profundidade), limpezas de profundidade fora de passe: {} de anexos e {} de imagens; limpeza escolhida: {} de {} [desenhos antes de cada uma: {}]; última mudança que reconstruiu: {}; presents sem efeito/com efeito: {}/{}; passes partidos/pulados: {}/{}; resolves MSAA: {}",
-                    data.depth.image_changes.load(Ordering::Relaxed),
-                    data.depth.chain_rebuilds.load(Ordering::Relaxed),
-                    frame_draws,
-                    frame_depth_draws,
-                    frame_clear_attachments,
-                    frame_clear_images,
-                    data.depth.snapshot_clear.load(Ordering::Relaxed),
-                    clear_count,
-                    clear_events.iter().map(|e| format!("{}{}", e.draws_before, if e.splittable { "" } else { "!" })).collect::<Vec<_>>().join(" "),
-                    data.depth.last_key_change.lock_recover(),
-                    data.depth.fx_presents[0].load(Ordering::Relaxed),
-                    data.depth.fx_presents[1].load(Ordering::Relaxed),
-                    data.depth.splits_done.load(Ordering::Relaxed),
-                    data.depth.splits_skipped.load(Ordering::Relaxed),
-                    data.depth.msaa_resolves.load(Ordering::Relaxed),
-                );
-            }
-            passes_summary = format!("{} | {passes_summary}", *diag);
-        }
-        // O resumo tem contadores e muda quase a cada quadro: só se registra de 90 em 90 e, passado o começo, bem menos (era 81% do log de
-        // uma sessão de 24 minutos). O que vale agora está sempre em `lrctl depth diag`.
-        let frame = u64::from(data.depth.diag_frames.load(Ordering::Relaxed));
-        if frame % 90 == 1 && data.depth.passes_logged.lock_recover().due(&passes_summary, frame) {
-            log!("passes da profundidade escolhida: {passes_summary}");
-        }
-    }
-    if *last != candidates {
-        if let Some(c) = &active {
-            let key = |c: &crate::depth::observe::Candidate| (c.width, c.height, c.format, c.load, c.store, c.reversed);
-            if last.iter().find(|p| p.chosen).map(key) != Some(key(c)) {
-                log!(
-                    "profundidade escolhida: {}x{} formato {} · {} desenhos, {} vértices, {} passe(s) · começa com {:?}, termina com {:?} · invertida: {:?}",
-                    c.width,
-                    c.height,
-                    c.format,
-                    c.draws,
-                    c.vertices,
-                    c.passes,
-                    c.load,
-                    c.store,
-                    c.reversed
-                );
-            }
+    // De 90 em 90 quadros: os contadores do texto dos passes se renovam, e o log recebe o que mudou. O resumo tem contadores e muda quase a
+    // cada quadro; passado o começo, sai bem menos (era 81% do log de uma sessão de 24 minutos). O que vale agora está em `lrctl depth diag`.
+    if let Some(c) = &active
+        && data.depth.diag_frames.fetch_add(1, Ordering::Relaxed).is_multiple_of(90)
+    {
+        *data.depth.diag.lock_recover() = format!(
+            "trocas da imagem: {}, reconstruções da cadeia: {}; um quadro: {} desenhos ({} em passes com profundidade), limpezas de profundidade fora de passe: {} de anexos e {} de imagens; limpeza escolhida: {} de {} [desenhos antes de cada uma: {}]; última mudança que reconstruiu: {}; presents sem efeito/com efeito: {}/{}; passes partidos/pulados: {}/{}; resolves MSAA: {}",
+            data.depth.image_changes.load(Ordering::Relaxed),
+            data.depth.chain_rebuilds.load(Ordering::Relaxed),
+            frame_draws,
+            frame_depth_draws,
+            frame_clear_attachments,
+            frame_clear_images,
+            data.depth.snapshot_clear.load(Ordering::Relaxed),
+            clear_count,
+            clear_events.iter().map(|e| format!("{}{}", e.draws_before, if e.splittable { "" } else { "!" })).collect::<Vec<_>>().join(" "),
+            data.depth.last_key_change.lock_recover(),
+            data.depth.fx_presents[0].load(Ordering::Relaxed),
+            data.depth.fx_presents[1].load(Ordering::Relaxed),
+            data.depth.splits_done.load(Ordering::Relaxed),
+            data.depth.splits_skipped.load(Ordering::Relaxed),
+            data.depth.msaa_resolves.load(Ordering::Relaxed),
+        );
+        let text = passes_text(data, &stats, c, &screen_passes);
+        if data.depth.passes_logged.lock_recover().due(&text, u64::from(data.depth.diag_frames.load(Ordering::Relaxed))) {
+            log!("passes da profundidade escolhida: {text}");
         }
         // Para entender jogos em que a comparação de profundidade não aparece: o que os pipelines criados declaram.
-        {
-            let pipelines = data.depth.pipelines.read_recover();
-            let count = |c: Compare| pipelines.values().filter(|v| v.compare == c).count();
-            let (greater, less, other) = (count(Compare::Greater), count(Compare::Less), count(Compare::Other));
-            let mut logged = data.depth.pipelines_logged.lock_recover();
-            if *logged != (greater, less, other) {
-                *logged = (greater, less, other);
-                log!("pipelines com teste de profundidade fixo: {greater} comparam 'maior', {less} 'menor', {other} outros");
-            }
+        let pipelines = data.depth.pipelines.read_recover();
+        let count = |c: Compare| pipelines.values().filter(|v| v.compare == c).count();
+        let counts = (count(Compare::Greater), count(Compare::Less), count(Compare::Other));
+        if std::mem::replace(&mut *data.depth.pipelines_logged.lock_recover(), counts) != counts {
+            log!("pipelines com teste de profundidade fixo: {} comparam 'maior', {} 'menor', {} outros", counts.0, counts.1, counts.2);
         }
-        *last = candidates.clone();
+    }
+    let key = active.as_ref().map(|c| (c.width, c.height, c.format, c.load, c.store, c.reversed));
+    if std::mem::replace(&mut *data.depth.chosen_logged.lock_recover(), key) != key
+        && let Some(c) = &active
+    {
+        log!(
+            "profundidade escolhida: {}x{} formato {} · {} desenhos, {} vértices, {} passe(s) · começa com {:?}, termina com {:?} · invertida: {:?}",
+            c.width,
+            c.height,
+            c.format,
+            c.draws,
+            c.vertices,
+            c.passes,
+            c.load,
+            c.store,
+            c.reversed
+        );
     }
     // Estado da regra + log de DECISÕES (não de quadros): só registra quando a escolha, o ponto
     // de captura ou a orientação mudam. A margem é desenhos da escolhida menos a segunda utilizável.
-    {
+    let rule = {
         let automatic = candidates.iter().find(|c| c.automatic).map(|c| c.signature);
         let margin = match &active {
             Some(c) => {
@@ -460,16 +452,12 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             }
             None => 0,
         };
-        let capture = if data.depth.snapshot_clear.load(Ordering::Relaxed) > 0 {
-            format!("clear:{}", data.depth.snapshot_clear.load(Ordering::Relaxed))
-        } else if data.depth.snapshot_pass.load(Ordering::Relaxed) == ALL_PASSES {
-            "pass:all".to_string()
-        } else if data.depth.snapshot_pass.load(Ordering::Relaxed) > 0 {
-            format!("pass:{}", data.depth.snapshot_pass.load(Ordering::Relaxed))
-        } else if chosen.is_some() {
-            "live".to_string()
-        } else {
-            "none".to_string()
+        let capture = match (data.depth.snapshot_clear.load(Ordering::Relaxed), data.depth.snapshot_pass.load(Ordering::Relaxed)) {
+            (0, 0) if chosen.is_some() => Capture::Live,
+            (0, 0) => Capture::None,
+            (0, ALL_PASSES) => Capture::PassAll,
+            (0, pass) => Capture::Pass(pass),
+            (clear, _) => Capture::Clear(clear),
         };
         let sticky = *data.depth.sticky.lock_recover();
         let auto_clear = data.depth.auto_clear.lock_recover().1;
@@ -482,7 +470,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         *rule = crate::depth::RuleState {
             chosen: chosen_sig,
             automatic,
-            capture: capture.clone(),
+            capture,
             since_frame: rule.since_frame,
             sticky_challenger: sticky.1,
             sticky_frames: sticky.2,
@@ -493,45 +481,35 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         };
         // Sem a margem: ela muda a cada quadro e o log é de decisões, não de quadros (a
         // margem corrente vai no status/diagnóstico estruturado).
-        let decision = format!(
-            "sig={} capture={} reversed={:?} state={} automatic={} challenger={}",
-            chosen_sig.map_or_else(|| "none".to_string(), |s| s.text()),
-            capture,
-            active.as_ref().and_then(|c| c.reversed),
-            rule.state,
-            rule.automatic.map_or_else(|| "none".to_string(), |s| s.text()),
-            rule.sticky_challenger.map_or_else(|| "none".to_string(), |s| s.text())
-        );
-        if data.depth.decision_log.lock_recover().due(&decision, frame_now) {
-            log!("depth-decision v1 frame={frame_now} {decision} age={}", data.depth.snapshot_age.load(Ordering::Relaxed));
+        let reversed = active.as_ref().and_then(|c| c.reversed);
+        if data.depth.decision_log.lock_recover().due(&(chosen_sig, capture, reversed, rule.state, rule.automatic, rule.sticky_challenger), frame_now) {
+            let sig = |s: Option<ipc::DepthSignature>| s.map_or_else(|| "none".to_string(), |s| s.text());
+            log!(
+                "depth-decision v1 frame={frame_now} sig={} capture={} reversed={reversed:?} state={} automatic={} challenger={} age={}",
+                sig(chosen_sig),
+                capture.text(),
+                rule.state,
+                sig(rule.automatic),
+                sig(rule.sticky_challenger),
+                data.depth.snapshot_age.load(Ordering::Relaxed)
+            );
         }
-    }
+        *rule
+    };
     // Shadow mode (fase 5, passo 1): o decisor novo roda sobre a mesma telemetria e só
     // loga/publica a divergência contra a cascata. Nada aqui alimenta `chosen`,
     // `snapshot_clear/pass` ou macros — o comportamento observável é o da cascata.
     let shadow_output = {
-        use crate::depth::shadow::{Capture as ShadowCapture, Cascade, CascadeState, Input as ShadowInput};
+        use crate::depth::shadow::{Cascade, CascadeState, Input as ShadowInput};
         let inputs: Vec<crate::depth::shadow::CandidateInput> = candidates
             .iter()
             .take(16)
             .map(|c| crate::depth::shadow::candidate_input(c, stats.passes_of(c.image), &stats.clears, &stats.transfers))
             .collect();
         let [path, direct_path] = [false, true].map(|direct| crate::depth::shadow::color_path(direct, &stats.transfers, &screen_passes));
-        let rule = data.depth.rule_state.lock_recover().clone();
-        let cascade_capture = if data.depth.snapshot_clear.load(Ordering::Relaxed) > 0 {
-            ShadowCapture::Clear(data.depth.snapshot_clear.load(Ordering::Relaxed))
-        } else if data.depth.snapshot_pass.load(Ordering::Relaxed) == ALL_PASSES {
-            ShadowCapture::PassAll
-        } else if data.depth.snapshot_pass.load(Ordering::Relaxed) > 0 {
-            ShadowCapture::Pass(data.depth.snapshot_pass.load(Ordering::Relaxed))
-        } else if chosen.is_some() {
-            ShadowCapture::Live
-        } else {
-            ShadowCapture::None
-        };
         let cascade = Cascade {
             chosen: active.as_ref().map(|c| c.signature),
-            capture: cascade_capture,
+            capture: rule.capture,
             reversed: active.as_ref().and_then(|c| c.reversed),
             state: match rule.state {
                 "manual" => CascadeState::Manual,
@@ -603,12 +581,13 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         }
         output
     };
-    {
-        let rule = data.depth.rule_state.lock_recover().clone();
+    // Montar o diagnóstico custa várias vezes mais que decidir (dezenas de textos): só nos quadros em que ele vai ser lido.
+    if crate::status::depth_due(frame_now, (rule.chosen, rule.capture, rule.state)) {
+        let passes_summary = active.as_ref().map_or_else(String::new, |c| passes_text(data, &stats, c, &screen_passes));
         let age = data.depth.snapshot_age.load(Ordering::Relaxed);
         let diag = ipc::DepthDiag {
             frame: frame_now,
-            capture: rule.capture.clone(),
+            capture: rule.capture.text(),
             since_frame: rule.since_frame,
             state: rule.state.to_string(),
             margin_draws: rule.margin_draws,
