@@ -81,9 +81,9 @@ mensagens.
 ## Próximo passo
 
 A fila viva é o `ROADMAP.md` da raiz. Em resumo (2026-12-22): decisão de nome/licença/versão do dono
-(destrava release), CI de distros e AppImage de conteúdo fixo, reteste/bisseção do Xid relatado no Proton
-Experimental ao trocar definições ao vivo (mitigação feita: detecção + aviso + modo seguro;
-GE-Proton não travava; causa desconhecida, pode nem ocorrer mais), decisão de depth por
+(destrava release), CI de distros e AppImage de conteúdo fixo, decidir se o modo seguro
+continua ligando sozinho no Proton Experimental (o Xid 69 ao trocar definições foi corrigido em 25/12/2026:
+a layer grava os comandos a cada quadro, ver `docs/arquitetura/depth.md`), decisão de depth por
 evidência com abstenção, performance medida antes de otimizar (ping-pong é o candidato grande) e
 doctor/importar preset guiado. OpenGL (via Zink) e plugins fora do processo só com demanda medida.
 

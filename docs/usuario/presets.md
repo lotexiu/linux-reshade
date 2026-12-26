@@ -74,15 +74,15 @@ seguro (`safe_mode=on|off`; sem a chave, automático).
 
 ## Proton Experimental e o modo seguro
 
-Há relato (novembro de 2026) de falha de GPU (Xid 69) segundos depois de trocar
-definições/macros ao vivo num jogo no Proton Experimental — a troca recria a cadeia de
-efeitos. No GE-Proton não acontecia. A causa é desconhecida e a direção não está provada:
-pode ter sido uma mudança do próprio linux-reshade ou uma atualização do Experimental
-(que se atualiza sozinho ao abrir o jogo, então nunca é uma versão fixa), e pode nem
-ocorrer mais. O reteste registrando a build exata e o commit da layer, e a bisseção,
-estão pendentes. Para ajustar ao vivo, a recomendação documentada é GE-Proton.
+Em novembro de 2026, trocar definições/macros ao vivo num jogo no Proton Experimental podia
+derrubar a GPU segundos depois (Xid 69; visto numa placa NVIDIA): a troca recria a cadeia de
+efeitos. Em 25/12/2026 a mesma falha foi reproduzida num jogo Vulkan nativo, sem Proton. Ela
+vinha de a layer reenviar em todos os quadros os mesmos comandos, gravados uma vez. A layer
+passou a gravá-los a cada quadro, e a falha não voltou nos testes (contagens e o que ainda é
+hipótese em `docs/arquitetura/depth.md`).
 
-Enquanto isso, existe uma mitigação — hipótese, não correção provada:
+O modo seguro nasceu como mitigação, antes de a causa ser conhecida, e continua ligando sozinho
+no Proton Experimental até a correção ter mais tempo de uso:
 
 - A layer detecta em qual Proton o próprio processo está (lendo `/proc/self`: ambiente,
   cmdline e bibliotecas carregadas) e publica a classificação com confiança e evidência;
@@ -101,8 +101,7 @@ Enquanto isso, existe uma mitigação — hipótese, não correção provada:
   quando a detecção não sabe ou erra. Desligar com pendente aplica na hora.
 - Fora do modo seguro: ligar/desligar os efeitos, `lrctl use` (troca explícita de efeito
   único), escolha de profundidade, resize do jogo e a primeira publicação de cada
-  abertura. O modo seguro não promete resolver a falha relatada; ele só evita o gesto
-  que a precedia, até o reteste dizer se ela ainda existe.
+  abertura. O modo seguro não corrige a falha; ele só evita o gesto que a precedia.
 
 ## Identificar o jogo
 

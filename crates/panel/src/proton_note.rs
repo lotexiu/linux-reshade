@@ -1,7 +1,6 @@
 //! O que dizer à pessoa sobre Proton e modo seguro do jogo escolhido, e o estado do
-//! interruptor. Nenhum texto afirma causa: é "detectado como" e "há relato", porque a causa
-//! da falha relatada ao trocar definições ao vivo no Proton Experimental é desconhecida
-//! (ver `control_core::proton`).
+//! interruptor. Os textos falam em "detectado como" e "há relato": o modo seguro é de antes de a
+//! causa da falha ser achada na layer (ver `control_core::proton`).
 
 use control_core::i18n::{fmt, tr, tr_dyn};
 use control_core::proton::{Assessment, Reason};

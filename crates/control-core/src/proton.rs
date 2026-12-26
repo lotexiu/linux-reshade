@@ -1,13 +1,14 @@
 //! O modo seguro do Proton Experimental: quando ele vale para um jogo aberto.
 //!
-//! Há relato (novembro de 2026, máquina do autor) de falha de GPU (Xid 69) segundos depois de
-//! trocar definições/macros ao vivo num jogo no Proton Experimental — a troca recria a cadeia
-//! de efeitos. A causa é desconhecida e a direção não está provada: pode ter sido uma mudança
-//! do próprio linux-reshade ou uma atualização do Experimental (que se atualiza sozinho ao
-//! abrir o jogo), e pode nem ocorrer mais. O modo seguro é mitigação por hipótese, não
-//! correção: com ele ativo, o vigia não publica plano que recriaria a cadeia com o jogo
-//! aberto; a mudança fica gravada no preset e vale na próxima abertura. Ajuste que não recria
-//! a cadeia (só valores de uniform, mesma lista de etapas) continua valendo ao vivo.
+//! Em novembro de 2026, trocar definições/macros ao vivo num jogo no Proton Experimental podia
+//! derrubar a GPU segundos depois (Xid 69 da NVIDIA) — a troca recria a cadeia de efeitos. Em
+//! 25/12/2026 a mesma falha apareceu num jogo nativo, sem Proton: vinha de a layer reenviar
+//! comandos gravados uma vez, e ela passou a gravá-los a cada quadro (ver "Xid 69" em
+//! `docs/arquitetura/depth.md`). O modo seguro foi feito antes disso, como mitigação, e continua
+//! ligando sozinho até a correção ter mais tempo de uso: com ele ativo, o vigia não publica plano
+//! que recriaria a cadeia com o jogo aberto; a mudança fica gravada no preset e vale na próxima
+//! abertura. Ajuste que não recria a cadeia (só valores de uniform, mesma lista de etapas)
+//! continua valendo ao vivo.
 //!
 //! Quem decide: o interruptor manual por jogo (`safe_mode` no `game.ini`) manda; no
 //! automático, vale a detecção da layer ([`ipc::proton`]) quando ela diz Proton Experimental

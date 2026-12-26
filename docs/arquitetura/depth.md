@@ -153,8 +153,7 @@ a seguir o ReShade nos pontos em que divergia de um jeito arriscado. Cada ponto 
   layer não saiba reconstruir, nem suspender/retomar; nenhum anexo é transitório (o conteúdo morre no fim do passe e forçar `STORE` não
   preserva); e **todos** os anexos — cor, profundidade e estêncil — são guardados ao fim da primeira metade, porque a segunda reabre
   com `LOAD` em todos eles (um `storeOp` `DONT_CARE`/`NONE` do jogo vira `STORE` no passe da imagem observada, quando a partição pode
-  acontecer; com profundidade MSAA a cor não é forçada, porque ali a foto é o resolve depois dos passes e a regra da limpeza não parte
-  o passe). O custo de guardar a cor, em GPU de tile, é escrever e reler os anexos de cor no meio do passe observado (e guardá-los no
+  acontecer; desde 25/12/2026 vale igual com profundidade MSAA). O custo de guardar a cor, em GPU de tile, é escrever e reler os anexos de cor no meio do passe observado (e guardá-los no
   fim mesmo quando o jogo os descartaria); em GPU de desktop o conteúdo já mora na memória. A partição só acontece se a cópia para a
   foto vai acontecer de fato (foto existe, formato e tamanho conferem), e `passes partidos` só conta cópia gravada. Se não é válido, o
   passe não é partido, a layer avisa no log (`passe não partido: ...`, com o motivo) e a cópia da hora dos efeitos cobre. O
@@ -212,6 +211,9 @@ presents vão para o log (extensões, filas e estruturas encadeadas) para compar
 
 ### Fechamento do dia (07/11): é o Proton Experimental, não a layer nem os shaders
 
+> **Revisto em 25/12/2026.** A mesma falha foi reproduzida num jogo Vulkan nativo, sem Proton. O que se mediu aqui continua valendo, mas a
+> conclusão do título não: ver "Xid 69: comandos gravados uma vez e reenviados", no fim deste documento.
+
 - No GE-Proton o A Hat in Time aguenta qualquer troca de definição (macros de profundidade e `DIFFUSE_GI_Q`, rápidas ou lentas), com o mesmo preset.
   No Proton Experimental, qualquer troca de definição (que recria a cadeia) leva ao Xid 69 em 2 a 35 s; o preset completo sem trocas fica estável.
 - Os 4 conjuntos de shaders que a layer carregou nos travamentos rodam 600 quadros a 1920x1080 sem erro no harness (`LINUX_RESHADE_CHAIN_BUNDLES`),
@@ -237,6 +239,9 @@ presents vão para o log (extensões, filas e estruturas encadeadas) para compar
 A Hat in Time, preset Padrão, trocas de macros: **não travou**. Logo o DXVK do Experimental não é a causa dos Xid; sobra o resto do Proton Experimental (Wine,
 `winevulkan`, o caminho do present). O GE-Proton fica como padrão; o Experimental continua sem suporte para trocas de definição ao vivo.
 
+> **Revisto em 25/12/2026.** Uma sessão sem travar não separa nada: a falha aparece em cerca de 1 a cada 4 aberturas. Ver "Xid 69: comandos
+> gravados uma vez e reenviados", no fim deste documento.
+
 ## Fase 4 (2026-12-22): coleta, assinatura e telemetria — decisão intacta
 
 A cascata de decisão **não mudou** nesta fase; o que mudou é o que se sabe e como se nomeia.
@@ -245,8 +250,9 @@ comportamento atual cenário a cenário (Sober, FSR, atlas, deferred, A Hat in T
 League, MSAA, compare, clear parcial, resize, menu→cena), inclusive onde ele erra, com o
 desejado marcado para a fase 5 (decisão nova, em shadow mode primeiro).
 
-- **Foto MSAA**: a foto do resolve é sempre D32; o formato publicado agora é o da foto, não o
-  D24/D16 do jogo (view incompatível antes).
+- **Foto MSAA**: a foto do resolve era sempre D32; o formato publicado passou a ser o da foto, não o
+  D24/D16 do jogo (view incompatível antes). Desde 25/12/2026 o resolve é um passe vazio e a foto tem o
+  formato do jogo (ver "Tela preta com anti-aliasing", no fim deste documento).
 - **Coleta nova** (tudo dentro do guard de pânico, sem alocação por desenho): anexos de cor do
   passe (formato, load/store, vai para a tela, resolve; até 4, com truncamento declarado),
   `render_area.offset`, viewport por passe (`vkCmdSetViewport*` e `pViewportState`, com a
@@ -306,7 +312,8 @@ histerese margem+K e **abstenção como estado publicado** (com motivo e margem)
   negativo (+0,8) e `preTransform` não-identidade (+0,3) juntos não passam da margem — o
   caminho fullscreen opaco abstém até a métrica de arestas (passo posterior, não feito).
 - **Divergência estruturada**: log `depth-shadow v1` só quando a chave de decisão muda
-  (margem/contadores fora da chave), contadores de concordância/divergência/abstenção por
+  (margem/contadores fora da chave) e com teto (depois de 20 linhas, uma a cada 120 quadros: há
+  cena em que o segmento oscila de quadro em quadro), contadores de concordância/divergência/abstenção por
   dimensão só em quadros informativos (escolha manual não conta como divergência), estado no
   status/diagnóstico (`lrctl depth diag`) e linha no painel ("shadow: X margem Y" /
   "shadow: abstendo (motivo)").
@@ -318,7 +325,121 @@ abstém (incumbente adotada segura), A Hat in Time decide `clear:2` (1,16), Rock
 `clear:1` (0,40), clear parcial não delimita (`live`), menu→cena decide `live` onde a cascata
 copia o menu. Isso **não** afirma acerto em jogo real: a paridade em shadow nos jogos
 conhecidos, com a escolha manual como rótulo, é o que autoriza os passos seguintes (reversed
-com abstenção mandando, candidata/segmento pontuados, arestas). Limites da coleta atual:
+com abstenção mandando, candidata/segmento pontuados, arestas). O primeiro rótulo real em que ele errou um
+segmento está em "Uma cena escondida no mesmo quadro", no fim deste documento. Limites da coleta atual:
 sem nomes debug-utils, sem write/test de pipeline (votos por desenho), sem histograma/arestas,
 anexos de cor sem tamanho, transferências sem ordem no quadro, viewport do passe final não
 coletado.
+
+## Xid 69: comandos gravados uma vez e reenviados (2026-12-25)
+
+**Em uma frase:** a layer gravava os comandos dos efeitos uma vez, na criação da cadeia, e reenviava os mesmos command buffers em todos os
+quadros; no driver da NVIDIA isso às vezes derruba a GPU pouco depois de uma cadeia nova. Gravando a cada envio, não aconteceu em nenhuma das 22 aberturas
+testadas (contra 14 em 63 antes).
+
+Ambiente: RTX 3060, driver 620.85.02, Fedora 45. Proton Experimental buildid 27566432 (`experimental-11.0-20261221`).
+
+### O que foi medido
+
+- **Não é do Proton.** Reproduz no Haste, que é Vulkan nativo, e no A Hat in Time com o Proton Experimental, com a mesma assinatura de
+  novembro: Xid 69, classe `c797`, offset `2158`, data `9e04c002`.
+- **Quando:** só depois de recriar a cadeia, de 1,1 a 2,4 s depois de a nova ficar pronta.
+- **Onde:** com marcas de diagnóstico na GPU (`VK_NV_device_diagnostic_checkpoints`), 4 de 4 quedas marcadas pararam dentro de um command
+  buffer da layer, da cadeia mais nova, ao ligar o pipeline de um passe. Foram efeitos diferentes, e os buffers já tinham rodado dezenas de vezes.
+- **O que a GPU leu:** `2158` é `SET_PIPELINE_PROGRAM_ADDRESS_B(5)`, a metade baixa do endereço do shader de pixel. No lugar do endereço veio
+  `9e04c002`, que tem a forma de um NOP da fila de comandos.
+
+### Contagens (25/12/2026)
+
+Uma "abertura" é o jogo aberto do zero, com trocas de definição que recriam a cadeia, até fechar ou cair.
+
+| Jogo | Gravados uma vez | Gravados a cada envio | p (Fisher, por abertura) |
+|---|---|---|---|
+| Haste, Vulkan nativo | 13 quedas em 56 aberturas (415 trocas) | 0 em 15 (112 trocas) | 0,033 |
+| A Hat in Time, Proton Experimental 27566432 | 1 em 5 (56 trocas) | 0 em 5 (56 trocas) | 0,50 |
+| A Hat in Time, GE-Proton11-7 | 0 em 2 (24 trocas) | 0 em 2 (24 trocas) | 1,00 |
+| Tudo | 14 em 63 (495 trocas) | 0 em 22 (192 trocas) | 0,010 |
+
+**Ressalva.** As 13 quedas do Haste foram todas até as 19:25. Dali em diante a gravação única também passou 14 aberturas seguidas sem cair. Pode
+haver um segundo fator que não foi achado, então isto é indício forte, não prova.
+
+### O que não resolveu (teve queda mesmo assim)
+
+Desligar a medição de desempenho; `VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION`; nunca destruir nada da cadeia velha; gravar uma vez, mas na thread
+do present; pool com `RESET_COMMAND_BUFFER` e gravação única.
+
+Sem queda, mas com tentativas de menos para concluir (2 a 4 aberturas cada): sem `VkPipelineCache`; `SIMULTANEOUS_USE`; pool separado para a
+inicialização das texturas.
+
+### A correção
+
+`Chain::record_next` grava os comandos do próximo uso de cada imagem logo depois do envio, com `ONE_TIME_SUBMIT`. São dois command buffers por
+efeito e por imagem, que se revezam. O ReShade também grava a cada quadro.
+
+- `LINUX_RESHADE_STATIC_COMMANDS=1` ao abrir o jogo volta ao comportamento antigo, para medir ou bissectar.
+- Custo, no título do A Hat in Time a 1080p com 9 efeitos, três medições intercaladas de cada: a CPU da layer passa de 0,26 a 0,34 ms para 0,86 a
+  0,98 ms por quadro. FPS (59,7 a 61,6 contra 60,4 a 62,1) e tempo de GPU ficam iguais.
+
+### O que não foi provado
+
+**Por que** o driver erra. A hipótese é que ele altera no lugar command buffers já gravados (por exemplo, ao trocar um shader pela versão
+otimizada em segundo plano) enquanto a GPU os lê; um buffer de um envio só não passaria por isso. Também não se sabe por que o GE-Proton não
+travava em novembro.
+
+## Xid 13: a profundidade destruída com a cópia do present na fila (2026-12-25)
+
+**Em uma frase:** ao trocar de cena, o jogo destruía a imagem de profundidade enquanto a cópia que a layer faz dela no present ainda esperava na
+fila da GPU, e a GPU lia memória já liberada.
+
+- **Sintoma:** o ATLYSS ficava congelado na passagem da abertura para o menu. No log do sistema: `Xid 13 … Graphics SM Warp Exception …
+  MMU Fault`.
+- **Por que acontece:** o jogo espera os envios dele antes de destruir a imagem, mas não conhece a cópia da layer, que vai para a fila depois do
+  último envio dele. Quanto mais pesada a cadeia, mais cópias ficam na fila: no ATLYSS eram 5, e a espera foi de 85 ms.
+- **Correção:** a layer guarda de que imagem cada cópia em andamento leu (`Built::depth_sources`) e, no `vkDestroyImage`, espera essas cópias
+  antes de repassar a chamada. A view do resolve MSAA também só sai depois.
+- **Contagem** (GE-Proton11-7-x86_64, driver 620.85.02, 1920x1080, cadeia de 9 efeitos): sem a correção, 9 de 9 aberturas com a cadeia já compilada
+  caíram (2 delas com a layer do master 9acdd91), e mais 1 do master só com o DepthView; com ela, 0 de 5.
+- **Teste:** `scripts/dev.sh smoke-dynamic` destrói e recria a profundidade a cada 5 quadros (`DYN_RECREATE`). Sem a correção, a validation layer
+  acusa `VUID-vkDestroyImage-image-01000`.
+- **Limite:** `vkFreeMemory` sem `vkDestroyImage` antes não é acompanhado.
+
+## DXVK 3: passes com estrutura encadeada nos anexos (2026-12-25)
+
+**Em uma frase:** o DXVK 3 põe uma estrutura no `pNext` de todos os anexos, a layer passou a recusar partir passes com `pNext`, e os efeitos
+recebiam uma profundidade vazia.
+
+- A partir da v3.1 (GE-Proton11-7), cada anexo traz `VkAttachmentFeedbackLoopInfoEXT`. A recusa entrou para não descartar em silêncio uma
+  estrutura que a layer não conhece ao reabrir o passe; com o DXVK 3 ela recusava **todos** os passes, e a foto caía na limpeza do começo do quadro.
+- A layer agora copia e repete as duas estruturas de anexo que conhece, `VkAttachmentFeedbackLoopInfoEXT` e `VkRenderingAttachmentFlagsInfoKHR`.
+  Uma desconhecida continua a bloquear, e o log diz o `sType`.
+- **Teste:** `DYN_FEEDBACK_LOOP` no `dynamic_clear`.
+
+## Tela preta com anti-aliasing: o resolve não pode desenhar no command buffer do jogo (2026-12-25)
+
+**Em uma frase:** para resolver uma profundidade MSAA a layer gravava um desenho no meio do command buffer do jogo, trocando o pipeline, o viewport e
+os descritores que ele tinha ligado; o jogo seguia desenhando com o estado errado e a tela saía preta.
+
+- **Onde:** ATLYSS com anti-aliasing, GE-Proton11-7. O DXVK 3 liga os heaps de descritores (`VK_EXT_descriptor_heap`) uma vez por command buffer, e
+  um `vkCmdBindDescriptorSets` invalida todos. O defeito já existia antes dos patches de dezembro.
+- **Correção:** o resolve virou um **passe vazio** com `VkSubpassDescriptionDepthStencilResolve` (Vulkan 1.2 ou `VK_KHR_depth_stencil_resolve`), que
+  não liga nada. A foto fica no formato do jogo. Onde o driver não tem isso, o desenho continua, mas só no command buffer da layer no present.
+- Como o passe vazio pode ir no meio do quadro, a regra "antes da limpeza N" passou a valer com MSAA também.
+- **Teste:** `DYN_KEEP_STATE` no `dynamic_clear`: outro passe desenha sem ligar nada de novo, e o app lê a cor final de volta.
+- **Limite:** o passe vazio usa `vkCmdBeginRenderPass`, que só pode ir num command buffer primário.
+
+## A limpeza da cena quando a cena encolhe (2026-12-25)
+
+A regra automática só adota uma limpeza que apaga pelo menos 32 desenhos. No menu do ATLYSS a câmera gira e a cena vai de 57 a 22: abaixo de 32 a
+escolha era esquecida, e os efeitos liam a profundidade de depois da limpeza, vazia, até a cena crescer. Agora uma limpeza **já adotada** continua
+valendo enquanto apaga mais do que se desenha depois da última limpeza do quadro. Adotar uma do zero ainda exige os 32 desenhos.
+
+## Uma cena escondida no mesmo quadro (2026-12-25, em aberto)
+
+Na seleção de save do A Hat in Time a profundidade entregue aos efeitos é a de outra cena. O jogo continua desenhando a do título (876 desenhos),
+limpa a **mesma** imagem de profundidade e desenha a personagem por cima (43 desenhos). A regra "o trecho com mais desenhos" fica com a primeira,
+que ninguém vê. No título e no jogo a escolha está certa.
+
+- O decisor em shadow mode erra igual: `segment=clear:2`, decidido, com margem 1,8.
+- "O último trecho" não serve de regra: no jogo, o último tem 16 desenhos, da interface em 3D, e a cena está no anterior.
+- À mão funciona (`lrctl depth pick pass 10`), mas a escolha vale para o jogo inteiro, não por tela.
+- O que decidiria é seguir a cor: a segunda cena cobre a tela toda, opaca. O shadow já coleta parte disso e ainda não usa para o segmento.

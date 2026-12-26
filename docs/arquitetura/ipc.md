@@ -62,6 +62,11 @@ app de controle, quando o usuário configura aquele jogo (`--layer`); a layer s�
 procura de tempos em tempos (a cada 30 presents) depois de criar o próprio status. Tem os mesmos dois blobs
 seqlock do canal global, a escolha de efeito e os parâmetros, e o próprio `magic`/`version` (versão 3).
 
+O nome da layer pode mudar com o jogo aberto: o status some quando a última instância Vulkan é destruída, e a
+instância seguinte cria outro, com outro instante. O Roblox (Sober) faz isso ao entrar numa experiência. A layer
+troca de canal junto, assim que houver alguma coisa publicada no novo; até lá vale o antigo. (Até 25/12/2026 ela
+abria o canal uma vez só, e dali em diante nada do que se mudava no painel chegava aos efeitos.)
+
 - **Escolha de efeito:** a do jogo vale primeiro; sem ela, a global; sem ela, `LINUX_RESHADE_BUNDLE`.
   Três estados: vazio (herda), `!none` (sem efeito neste jogo, mesmo que haja um global; nem cai no
   ambiente) ou o modelo de caminho. A layer olha as gerações dos dois canais e relê quando qualquer uma muda.
