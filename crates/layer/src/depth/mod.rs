@@ -128,6 +128,8 @@ pub(crate) enum Compare {
 pub(crate) struct RenderPassInfo {
     /// Índice do anexo de profundidade (nos anexos do framebuffer).
     pub depth_attachment: u32,
+    /// Um bit por subpasse que usa profundidade (ver [`subpass_mask`]).
+    pub depth_subpasses: u32,
     pub load: LoadOp,
     pub store: StoreOp,
     /// O layout em que o passe deixa o anexo de profundidade (o `finalLayout` do render pass).
@@ -135,6 +137,18 @@ pub(crate) struct RenderPassInfo {
     /// Os anexos do render pass (até 8; formato/load/store por índice de anexo).
     pub attachments: [ColorAttachment; 8],
     pub attachment_count: u8,
+}
+
+impl RenderPassInfo {
+    /// O subpasse `n` usa a profundidade? (Do 32º em diante os subpasses dividem o último bit.)
+    pub(crate) fn has_depth_in(&self, n: u32) -> bool {
+        self.depth_subpasses >> n.min(31) & 1 == 1
+    }
+}
+
+/// Um bit por subpasse, ligado nos que `used` diz; do 32º em diante todos dividem o último.
+pub(crate) fn subpass_mask(used: impl Iterator<Item = bool>) -> u32 {
+    used.enumerate().filter(|(_, used)| *used).fold(0, |mask, (n, _)| mask | 1 << n.min(31))
 }
 
 /// O que se sabe de um pipeline gráfico para a observação: comparação de profundidade e viewport
@@ -909,7 +923,7 @@ mod tests {
         depth.images.lock_recover().insert(100, ImageInfo { width: 8, height: 4, format: 0, samples: 1, sampled: true, usage: 32, mip_levels: 1, array_layers: 1 });
         depth.views.lock_recover().insert(101, 100);
         depth.framebuffers.lock_recover().insert(102, vec![101]);
-        depth.render_passes.lock_recover().insert(103, RenderPassInfo { depth_attachment: 0, load: LoadOp::Clear, store: StoreOp::Store, final_layout: 0, attachments: [ColorAttachment::default(); 8], attachment_count: 0 });
+        depth.render_passes.lock_recover().insert(103, RenderPassInfo { depth_attachment: 0, depth_subpasses: 1, load: LoadOp::Clear, store: StoreOp::Store, final_layout: 0, attachments: [ColorAttachment::default(); 8], attachment_count: 0 });
         depth.pipelines.write_recover().insert(104, PipelineInfo { compare: Compare::Greater, ..PipelineInfo::default() });
         depth.screen.add_view(101);
         depth.screen.add_framebuffer(102, &[101]);
