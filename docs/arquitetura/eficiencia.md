@@ -106,6 +106,10 @@ Quem é a primeira e a última muda quando uma etapa é pulada (sem suporte), en
 (`Chain::settle_places`) e só regrava os comandos de quem mudou de papel; se uma gravação falhar, `ensure_recorded` tenta de novo antes
 do envio. A medição por etapa continua valendo: a entrada conta na primeira etapa e a saída na última.
 
+Medido na RTX 3060 sem jogo (tempo de GPU da cadeia, mediana de 5 rodadas intercaladas, alvo sRGB): preset leve (SMAA, LumaSharpen,
+Vibrance) de 1077 para 947 µs a 1080p e de 1840 para 1620 µs a 1440p, 12% a menos; preset pesado (8 efeitos) de 15,25 para 14,83 ms e de
+26,83 para 26,04 ms, 3% a menos. Em UNORM não há diferença. As cópias e barreiras do leve caíram de 394 para 263 µs a 1080p.
+
 CPU do present (peças do postfx, 9 etapas, benchmark manual em `counts.rs`, release, máquina de desenvolvimento): ~1,09 µs/quadro
 antes, ~0,36–0,38 µs depois de reaproveitar as listas do envio e os buffers das fontes do runtime; os uniforms do plano e os
 publicados só são reescritos quando mudam (por imagem do swapchain).
