@@ -498,6 +498,9 @@ Nenhum valor de `RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN` serve para as três telas; 
   desliga (nas opções de inicialização, vale para sempre naquele jogo), `=1` liga em qualquer jogo, e `lrctl depth policy upside=on|off` muda na hora.
 - Medido: ATLYSS, triângulos horários/anti-horários 0/42 no menu, 90/0 na seleção sem anti-aliasing e 0/90 com, 0/988 no jogo; Haste (Vulkan
   nativo), 2/189 no menu. Com a correção a profundidade ficou de pé em todas as medidas; sem ela, só na seleção sem anti-aliasing.
+- De pé sem e com a correção, sempre com a cor e a profundidade do mesmo quadro: ATLYSS 2 de 12 e 12 de 12 (três telas, com e sem anti-aliasing);
+  Haste 0 de 6 e 6 de 6 (menu); Slime Rancher 2 0 de 4 e 4 de 4 (menu e jogo), e 18 de 18 numa rajada durante o jogo.
+- Fora da Unity o sinal engana: no A Hat in Time (Unreal) são 0 horários e 1.614 anti-horários com a imagem de pé.
 - O decisor em shadow mode deduz a orientação pelo caminho da **cor** até a tela, e um gerador de quadros muda esse caminho: no Haste com o LSFG-VK
   ele afirma "de pé" com margem 3,0 enquanto a imagem está de cabeça para baixo. A dimensão `upside` dele não deve ser promovida.
 - O diagnóstico (`lrctl layers`) diz os votos, a orientação guardada, a que os efeitos esperam e quantas fotos saíram como estavam e espelhadas.
