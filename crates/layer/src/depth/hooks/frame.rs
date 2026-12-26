@@ -305,16 +305,16 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         // Um pedido da pessoa (passe ou limpeza) manda; senão a regra da limpeza; senão a do passe (jogos sem limpezas que se
         // possa partir, como os de passes de renderização clássicos).
         let msaa = c.samples > 1;
-        // Uma imagem MSAA só serve resolvida, sem a regra de limpeza. O resolve sai uma vez: depois
-        // do último passe conhecido do quadro anterior (ou do passe pedido pela pessoa); se o quadro
-        // tiver menos passes e o ponto não chegar, o present resolve como reserva. Sem histórico
-        // (primeiro quadro, candidata nova), o reserva declarado é resolver depois de todos os passes.
-        // Num dispositivo em que o resolve não pode ir no meio do quadro do jogo, sobra só o present.
+        // Uma imagem MSAA só serve resolvida. O resolve sai uma vez: antes da limpeza escolhida, como nas
+        // outras, ou, sem limpeza que valha, depois do último passe conhecido do quadro anterior (ou do passe
+        // pedido pela pessoa); se o quadro tiver menos passes e o ponto não chegar, o present resolve como
+        // reserva. Sem histórico (primeiro quadro, candidata nova), o reserva declarado é resolver depois de
+        // todos os passes. Num dispositivo em que o resolve não pode ir no meio do quadro do jogo, sobra só o present.
         let resolve_fits = crate::depth::resolve::fits_game_commands(data);
         // Diagnóstico dos Xid 69: `LINUX_RESHADE_DEPTH_NO_SNAPSHOT=1` não parte passes nem copia a profundidade (os efeitos leem a imagem do
         // jogo, que pode estar velha ou limpa). Se os erros da GPU somem, a causa é a cópia dentro dos command buffers do jogo.
         let no_snapshot = !data.depth.snapshot_on();
-        let wanted_clear = if no_snapshot || pick.pass.is_some() || msaa { None } else { pick.clear.or_else(auto_clear) };
+        let wanted_clear = if no_snapshot || pick.pass.is_some() || (msaa && !resolve_fits) { None } else { pick.clear.or_else(auto_clear) };
         let auto_pass = || {
             // Com histerese: depois de usar a foto de um passe, só volta à imagem original se o jogo ficar muito tempo sem
             // recomeçar a imagem; o número do passe acompanha o último visto. Sem isso, a escolha trocava entre foto e
@@ -335,7 +335,13 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             }
             state.1
         };
-        let wanted_pass = if no_snapshot { None } else if msaa { resolve_fits.then(|| msaa_capture_pass(pick.pass, stats.passes_of(c.image).len())) } else if wanted_clear.is_some() { None } else { pick.pass.or_else(auto_pass) };
+        let wanted_pass = if no_snapshot || wanted_clear.is_some() {
+            None
+        } else if msaa {
+            resolve_fits.then(|| msaa_capture_pass(pick.pass, stats.passes_of(c.image).len()))
+        } else {
+            pick.pass.or_else(auto_pass)
+        };
         // Modo cópia (o do ReShade): sempre há foto, e a cópia da hora dos efeitos a renova quando nenhuma regra copiou no quadro.
         let copy_live = data.depth.copy_on() && !no_snapshot && !msaa && c.sampled && c.layout != 0;
         // A imagem viva também serve de reserva do resolve MSAA no present.
