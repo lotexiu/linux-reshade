@@ -190,22 +190,17 @@ pub(crate) struct LooseDraws {
 
 impl CmdState {
     /// Registra uma limpeza: numera na sequência e calcula os desenhos do segmento dentro deste
-    /// command buffer (passes completos desde a última limpeza da imagem + desenhos do passe
-    /// aberto, para `vkCmdClearAttachments` no meio dele).
+    /// command buffer, que são os da imagem até aqui (contando os do passe aberto, para
+    /// `vkCmdClearAttachments` no meio dele) menos os que as limpezas anteriores dela já apagaram.
     pub(crate) fn push_clear(&mut self, mut record: ClearRecord) {
         if self.clears.len() >= 256 {
             return;
         }
         self.seq += 1;
         record.seq = self.seq;
-        let last = self.clears.iter().rposition(|c| c.image == record.image).map_or(0, |i| self.clears[i].seq);
-        let mut draws: u32 = self.passes.iter().filter(|p| p.image == record.image && p.seq > last).map(|p| p.draws).sum();
-        if let Some(current) = &self.current
-            && current.image == record.image
-        {
-            draws += current.draws;
-        }
-        record.draws_before = draws;
+        let drawn: u32 = self.passes.iter().chain(&self.current).filter(|p| p.image == record.image).map(|p| p.draws).sum();
+        let erased: u32 = self.clears.iter().filter(|c| c.image == record.image).map(|c| c.draws_before).sum();
+        record.draws_before = drawn.saturating_sub(erased);
         self.clears.push(record);
     }
 
@@ -863,6 +858,26 @@ mod tests {
             None
         }
         Depth::new(no_next, vk::Device::null(), true)
+    }
+
+    #[test]
+    fn each_clear_counts_only_the_draws_since_the_previous_one() {
+        let mut state = CmdState { current: Some(PassRecord { image: 7, ..PassRecord::default() }), ..CmdState::default() };
+        let clear = ClearRecord { image: 7, ..ClearRecord::default() };
+        let draw = |state: &mut CmdState, count: u32| (0..count).for_each(|_| state.count_draw(3, false));
+        // Duas limpezas no mesmo passe, que termina depois delas; uma terceira no passe seguinte.
+        draw(&mut state, 40);
+        state.push_clear(clear);
+        draw(&mut state, 3);
+        state.push_clear(clear);
+        draw(&mut state, 1);
+        let ended = state.current.take().expect("o passe está aberto");
+        state.passes.push(ended);
+        state.current = Some(PassRecord { image: 7, ..PassRecord::default() });
+        draw(&mut state, 5);
+        state.push_clear(ClearRecord { image: 8, ..clear });
+        state.push_clear(clear);
+        assert_eq!(state.clears.iter().map(|c| (c.image, c.draws_before)).collect::<Vec<_>>(), [(7, 40), (7, 3), (8, 0), (7, 6)]);
     }
 
     /// A Unity em Vulkan nativo (Haste) grava os desenhos em secundários que continuam o passe do primário: eles são do passe aberto.

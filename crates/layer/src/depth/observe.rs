@@ -327,13 +327,13 @@ impl FrameStats {
             }
         }
         self.merge_transfers(transfers);
-        // O que sobra para o próximo command buffer: desenhos de imagens sem limpeza neste.
-        let cleared: std::collections::HashSet<u64> = clears.iter().map(|c| c.image).collect();
+        // O que sobra para o próximo command buffer: os desenhos de cada imagem que nenhuma limpeza apagou.
         for p in passes {
-            if cleared.contains(&p.image) {
-                self.pending_draws.insert(p.image, 0);
-            } else {
-                *self.pending_draws.entry(p.image).or_insert(0) += p.draws;
+            *self.pending_draws.entry(p.image).or_insert(0) += p.draws;
+        }
+        for c in &clears {
+            if let Some(pending) = self.pending_draws.get_mut(&c.image) {
+                *pending = pending.saturating_sub(c.draws_before);
             }
         }
     }
@@ -794,6 +794,21 @@ mod tests {
         s.merge_submitted(&[p], &[clear], &[], &i);
         s.merge_submitted(&[p], &[clear], &[], &i);
         assert_eq!(s.candidates((1920, 1080), &HashMap::new())[0].draws, 80);
+    }
+
+    #[test]
+    fn draws_after_the_last_clear_of_a_command_buffer_count_for_the_first_clear_of_the_next() {
+        let i = infos(&[(1, info(1920, 1080, 1))]);
+        let with_seq = |draws, seq| PassRecord { seq, ..pass(1, draws, 4000) };
+        let clear = |draws_before, seq| ClearRecord { image: 1, kind: ClearKind::Attachments, depth: true, counted: true, draws_before, splittable: true, seq, ..Default::default() };
+        let mut s = FrameStats::default();
+        // 40 desenhos apagados no meio de um passe de 100: sobram 60. O command buffer seguinte desenha mais 5 antes de limpar.
+        s.merge_submitted(&[with_seq(100, 2)], &[clear(40, 1)], &[], &i);
+        s.merge_submitted(&[with_seq(5, 1)], &[clear(5, 2)], &[], &i);
+        // Nada sobra depois dela, e um command buffer sem limpeza só acumula.
+        s.merge_submitted(&[with_seq(7, 1)], &[], &[], &i);
+        s.merge_submitted(&[with_seq(2, 1)], &[clear(2, 2)], &[], &i);
+        assert_eq!(s.clears.iter().map(|c| c.draws_before).collect::<Vec<_>>(), [40, 65, 9]);
     }
 
     #[test]
