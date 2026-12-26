@@ -72,7 +72,10 @@ fn the_depth_diagnostic_is_json_and_human_and_survives_the_file() {
         pre_transform: 1,
         submits: 100,
         candidates: vec![DepthStatus { width: 1920, height: 1080, format: 129, signature: Some(sig), chosen: true, ..Default::default() }],
-        clears: vec![DepthClearStatus { draws_before: 40, splittable: true, kind: "attachments".into(), depth: true, counted: true, ..Default::default() }],
+        clears: vec![
+            DepthClearStatus { kind: "load_clear".into(), depth: true, ..Default::default() },
+            DepthClearStatus { draws_before: 40, splittable: true, kind: "attachments".into(), depth: true, counted: true, ..Default::default() },
+        ],
         passes: vec![DepthPassStatus { draws: 40, load: "clear".into(), store: "store".into(), ..Default::default() }],
         transfers: vec!["blit flip_y=true".into()],
         shadow: Some(DepthShadow { candidate: Some(sig), candidate_state: "abstain".into(), candidate_margin_milli: 300, candidate_reason: "margin_below_adoption".into(), segment: "none".into(), segment_state: "abstain".into(), segment_reason: "candidate_abstain".into(), reversed_state: "abstain".into(), reversed_reason: "candidate_abstain".into(), upside_state: "abstain".into(), upside_reason: "candidate_abstain".into(), color_path: "fullscreen_opaque".into(), ..Default::default() }),
@@ -81,6 +84,9 @@ fn the_depth_diagnostic_is_json_and_human_and_survives_the_file() {
     let json = diagnostic.to_json();
     assert!(json.contains("\"version\":1") && json.contains("sig1:1920x1080:f129:s1:u32:m1:l1#1") && json.contains("\"snapshot_age\":1"), "{json}");
     assert!(diagnostic.to_human().contains("margin_draws=7"));
+    // O número da lista é o que `depth pick clear N` aceita: a limpeza que a layer não conta fica sem.
+    assert!(diagnostic.to_human().contains("clear -: load_clear") && diagnostic.to_human().contains("clear 1: attachments draws_before=40"), "{}", diagnostic.to_human());
+    assert!(json.contains("{\"number\":null,\"draws_before\":0") && json.contains("{\"number\":1,\"draws_before\":40"), "{json}");
     assert!(json.contains("\"shadow\":{") && json.contains("margin_below_adoption") && json.contains("candidate_scores"), "{json}");
     assert!(diagnostic.to_human().contains("shadow: candidate=") && diagnostic.to_human().contains("shadow-score:"));
     write_depth_diagnostic_in(&dir, "layer-1", &diagnostic).unwrap();

@@ -519,12 +519,13 @@ impl DepthDiagnostic {
             ));
         }
         out.push_str("],\"clears\":[");
-        for (i, c) in self.clears.iter().enumerate() {
+        for (i, (number, c)) in self.clear_numbers().zip(&self.clears).enumerate() {
             if i > 0 {
                 out.push(',');
             }
             out.push_str(&format!(
-                "{{\"draws_before\":{},\"splittable\":{},\"kind\":\"{}\",\"depth\":{},\"stencil\":{},\"partial\":{},\"counted\":{}}}",
+                "{{\"number\":{},\"draws_before\":{},\"splittable\":{},\"kind\":\"{}\",\"depth\":{},\"stencil\":{},\"partial\":{},\"counted\":{}}}",
+                number.map_or_else(|| "null".to_string(), |n| n.to_string()),
                 c.draws_before, c.splittable, json_escape(&c.kind), c.depth, c.stencil, c.partial, c.counted
             ));
         }
@@ -576,6 +577,15 @@ impl DepthDiagnostic {
         out
     }
 
+    /// O `N` de cada limpeza em `lrctl depth pick clear N` e em `capture=clear:N`. A layer só conta as que a regra dela enxerga; as outras
+    /// (a do começo de um passe clássico, por exemplo) aparecem na lista sem número, porque não dá para pedi-las.
+    fn clear_numbers(&self) -> impl Iterator<Item = Option<usize>> + '_ {
+        self.clears.iter().scan(0, |counted, c| {
+            *counted += usize::from(c.counted);
+            Some(c.counted.then_some(*counted))
+        })
+    }
+
     /// A versão legível do mesmo diagnóstico (para colar num relato).
     pub fn to_human(&self) -> String {
         let mut out = format!(
@@ -601,8 +611,9 @@ impl DepthDiagnostic {
                 c.colors, c.clears, c.scene_clears, c.partial_clears, c.stencil_only_clears, c.unusable,
             ));
         }
-        for (i, c) in self.clears.iter().enumerate() {
-            out.push_str(&format!("clear {}: {} draws_before={} splittable={} depth={} stencil={} partial={} counted={}\n", i + 1, c.kind, c.draws_before, c.splittable, c.depth, c.stencil, c.partial, c.counted));
+        for (number, c) in self.clear_numbers().zip(&self.clears) {
+            let number = number.map_or_else(|| "-".to_string(), |n| n.to_string());
+            out.push_str(&format!("clear {number}: {} draws_before={} splittable={} depth={} stencil={} partial={} counted={}\n", c.kind, c.draws_before, c.splittable, c.depth, c.stencil, c.partial, c.counted));
         }
         for (i, p) in self.passes.iter().enumerate() {
             out.push_str(&format!("pass {}: draws={} indirect={} {}->{} area={}x{}+{},{}\n", i + 1, p.draws, p.indirect, p.load, p.store, p.area.0, p.area.1, p.area_offset.0, p.area_offset.1));
