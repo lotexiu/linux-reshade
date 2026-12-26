@@ -108,7 +108,8 @@ pub(super) fn assemble_partial(old: Option<Built>, partial: Partial, steps: &[Re
     for effect in parts.effects.iter_mut().flatten() {
         unsafe { effect.destroy(device) };
     }
-    let chain = Chain::from_parts(effects, shared, origin.clone());
+    // SAFETY: as fences da cadeia aposentada foram esperadas acima, e os efeitos novos nunca foram enviados.
+    let chain = unsafe { Chain::from_parts(device, effects, shared, origin.clone()) };
     Ok(Built { chain, signature: signature(steps), origin, skipped: skipped.iter().map(|s| (s.step, s.why.clone())).collect(), depth_key, upside: steps_expect_upside(steps), params, semaphores, depth_sources: vec![0; fences.len()], fences, gpu: None, scratch: Default::default() })
 }
 

@@ -64,13 +64,16 @@ fn nine_steps_count_copies_and_barriers_in_unorm_and_srgb() {
         assert_eq!(unorm.global_barriers, 0, "{unorm:?}"); // era 9: nenhuma barreira ALL/ALL sobrou na cadeia
         assert_eq!(allocated, 9, "uma cópia por etapa");
 
-        // sRGB: entra na imagem de trabalho, copia para amostrar e volta — três cópias por etapa.
+        // sRGB: a primeira etapa traz o quadro para a imagem de trabalho e a última o devolve; no meio, uma cópia por etapa como em UNORM.
         let (srgb, allocated) = counts_of(&gpu, &nine, vk::Format::R8G8B8A8_SRGB, None);
-        assert_eq!(srgb.copies, 27, "{srgb:?}");
-        assert_eq!(srgb.barrier_calls, 81, "{srgb:?}"); // era 99: frame/trabalho já em TRANSFER_SRC não transicionam (no swapchain real o repouso é PRESENT_SRC e essa fica)
-        assert_eq!(srgb.image_barriers, 72, "{srgb:?}");
+        assert_eq!(srgb.copies, 11, "{srgb:?}"); // era 27: cada etapa trazia e devolvia o quadro
+        assert_eq!(srgb.barrier_calls, 49, "{srgb:?}"); // era 81: o mesmo que UNORM mais 2 na entrada e 2 na saída (no swapchain real o repouso é PRESENT_SRC e entra mais uma)
+        assert_eq!(srgb.image_barriers, 40, "{srgb:?}");
         assert_eq!(srgb.global_barriers, 0, "{srgb:?}");
-        assert_eq!(allocated, 18, "cópia + trabalho por etapa");
+        assert_eq!(allocated, 10, "uma cópia por etapa e uma imagem de trabalho para todas");
+        // Sozinho, o efeito traz e devolve.
+        let (alone, allocated) = counts_of(&gpu, &[step], vk::Format::R8G8B8A8_SRGB, None);
+        assert_eq!((alone.copies, alone.barrier_calls, allocated), (3, 9, 2), "{alone:?}");
 
         // Ligar o perfil por passe só acrescenta carimbos: cópias e barreiras não mudam (o custo de
         // medir é o carimbo, não trabalho novo sobre o frame).

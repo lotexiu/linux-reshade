@@ -52,6 +52,31 @@ pub fn depth_has_stencil(format: vk::Format) -> bool {
     matches!(format, vk::Format::D16_UNORM_S8_UINT | vk::Format::D24_UNORM_S8_UINT | vk::Format::D32_SFLOAT_S8_UINT)
 }
 
+/// Onde a etapa está na cadeia. Só importa com alvo sRGB: os passes trabalham numa imagem UNORM, que é uma só para a cadeia inteira; a
+/// primeira etapa traz os bytes do quadro para ela e a última os devolve. (Com cada etapa trazendo e devolvendo, uma cadeia de N etapas
+/// fazia 2N cópias de tela cheia a mais que a mesma cadeia num alvo UNORM; assim faz 2.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    pub first: bool,
+    pub last: bool,
+}
+
+impl Place {
+    /// Um efeito fora de cadeia: traz e devolve o quadro.
+    pub const ALONE: Self = Self { first: true, last: true };
+
+    /// A posição `n` de uma cadeia de `len` etapas.
+    pub fn of(n: usize, len: usize) -> Self {
+        Self { first: n == 0, last: n + 1 == len }
+    }
+}
+
+impl Default for Place {
+    fn default() -> Self {
+        Self::ALONE
+    }
+}
+
 /// O que o efeito processa.
 pub struct Target<'a> {
     /// Imagens do alvo; precisam ter `COLOR_ATTACHMENT | TRANSFER_SRC | TRANSFER_DST` no uso.
@@ -203,8 +228,11 @@ pub struct Effect {
     sets0: Vec<vk::DescriptorSet>,
     passes: Vec<PassRes>,
     target_views: Vec<vk::ImageView>,
-    /// Imagem UNORM em que os passes trabalham quando o alvo é sRGB; `image` nula nos demais casos.
+    /// Imagem UNORM em que os passes trabalham quando o alvo é sRGB; `image` nula nos demais casos. Numa cadeia é um apelido da que as
+    /// etapas compartilham.
     work: GpuImage,
+    /// Quem traz o quadro para `work` e quem o devolve (ver [`Place`]).
+    place: Place,
     depth_barrier: Option<record::DepthBarrier>,
     /// View do aspecto de profundidade da imagem do jogo (nula se nenhum passe a amostra).
     depth_view: vk::ImageView,
@@ -292,27 +320,28 @@ impl Effect {
         target: &Target<'_>,
         queue: vk::Queue,
     ) -> Result<Self, Error> {
-        unsafe { Self::new_shared(device, memory, bundle, technique, target, Some(queue), None) }
+        unsafe { Self::new_in_chain(device, memory, bundle, technique, target, Some(queue), None) }
     }
 
-    /// Como [`Effect::new`], com as texturas compartilhadas da cadeia (e, com `queue` `None`, sem usar nenhuma fila: a
+    /// Como [`Effect::new`], com as texturas compartilhadas da cadeia e o lugar da etapa nela (e, com `queue` `None`, sem usar nenhuma fila: a
     /// inicialização das texturas fica pendente para [`Effect::finish_init`], e a criação pode rodar fora da thread do jogo): uma textura que outra etapa já criou com o mesmo
     /// nome e propriedades é a mesma imagem, e as que esta etapa cria ficam à disposição das seguintes.
     ///
     /// # Safety
-    /// As mesmas de [`Effect::new`]; `shared` precisa viver (e as imagens dele) mais que o efeito.
-    pub unsafe fn new_shared(
+    /// As mesmas de [`Effect::new`]; as texturas compartilhadas precisam viver mais que o efeito.
+    pub(crate) unsafe fn new_in_chain(
         device: &ash::Device,
         memory: &vk::PhysicalDeviceMemoryProperties,
         bundle: &Bundle,
         technique: usize,
         target: &Target<'_>,
         queue: Option<vk::Queue>,
-        shared: Option<&mut Shared>,
+        chain: Option<(&mut Shared, Place)>,
     ) -> Result<Self, Error> {
+        let (shared, place) = chain.map_or((None, Place::ALONE), |(shared, place)| (Some(shared), place));
         // Antes de construir: os pipelines criados no `build` usam o cache, e a guarda garante
         // que ele existe durante a criação e é destruído quando o último efeito sai.
-        let mut effect = Self { key: (bundle.id, technique), pipeline_cache: Some(unsafe { pipeline_cache::acquire(device) }), ..Self::default() };
+        let mut effect = Self { key: (bundle.id, technique), place, pipeline_cache: Some(unsafe { pipeline_cache::acquire(device) }), ..Self::default() };
         if let Err(e) = unsafe { effect.build(device, memory, bundle, technique, target, queue, shared) } {
             unsafe { effect.destroy(device) };
             return Err(e);
@@ -349,11 +378,10 @@ impl Effect {
         self.counts
     }
 
-    /// Imagens de tela cheia que o efeito mantém além das texturas dele (cópia do frame, cópia sRGB,
-    /// espelho sRGB, imagem de trabalho): o que não é usado não deve estar aqui.
+    /// Imagens de tela cheia que o efeito mantém além das texturas dele (cópia do frame, cópia sRGB, espelho sRGB e, fora de cadeia, a
+    /// imagem de trabalho): o que não é usado não deve estar aqui.
     pub fn allocated_frame_images(&self) -> u32 {
-        let present = |image: vk::Image| u32::from(image != vk::Image::null());
-        self.copy.images.len() as u32 + present(self.copy_srgb.image) + present(self.frame_srgb.image) + present(self.work.image)
+        self.copy.images.len() as u32 + [&self.copy_srgb, &self.frame_srgb, &self.work].map(|image| u32::from(image.is_owned())).iter().sum::<u32>()
     }
 
     /// O bundle (`Bundle::id`) e a técnica deste efeito.
@@ -397,6 +425,24 @@ impl Effect {
         if self.spent[index] { unsafe { self.record_next(device, index) } } else { Ok(()) }
     }
 
+    /// Diz onde a etapa ficou na cadeia (ver [`Place`]), que muda quando uma etapa é pulada, entra ou sai. Se isso muda os comandos, regrava
+    /// os do próximo envio de cada imagem; a que falhar fica para [`Effect::ensure_recorded`].
+    ///
+    /// # Safety
+    /// A GPU não pode estar executando os command buffers deste efeito.
+    pub(crate) unsafe fn set_place(&mut self, device: &ash::Device, place: Place) {
+        if std::mem::replace(&mut self.place, place) == place || self.work.image == vk::Image::null() {
+            return;
+        }
+        for index in 0..self.command_buffers.len() {
+            // Sem `ONE_TIME_SUBMIT`, como na criação: serve também a quem reenvia sempre a mesma.
+            match unsafe { self.record_image(device, index, self.turn[index], vk::CommandBufferUsageFlags::empty()) } {
+                Ok(counts) => (self.counts, self.spent[index]) = (counts, false),
+                Err(_) => self.spent[index] = true,
+            }
+        }
+    }
+
     /// # Safety
     /// As mesmas de [`Effect::record_next`].
     unsafe fn record_image(&self, device: &ash::Device, index: usize, which: usize, usage: vk::CommandBufferUsageFlags) -> Result<FrameCounts, vk::Result> {
@@ -408,6 +454,7 @@ impl Effect {
             copy_srgb: present(self.copy_srgb.image),
             shadow: present(self.frame_srgb.image),
             work: present(self.work.image),
+            place: self.place,
             depth: self.depth_barrier,
             frame: self.kept.images[index],
             frame_extent: self.kept.extent,

@@ -75,14 +75,15 @@ buffer do jogo e o intervalo "depth copy (at present)" fica perto de zero — es
 
 Contagens gravadas por quadro numa cadeia sintética de 9 etapas que amostram `COLOR` e escrevem no frame (teste
 `crates/postfx/tests/counts.rs`, alvo em repouso `TRANSFER_SRC`; no swapchain real o repouso é `PRESENT_SRC_KHR` e a transição de
-volta fica, então lá são 6 chamadas de barreira por etapa UNORM e 10 sRGB):
+volta fica, então lá são 6 chamadas de barreira por etapa UNORM; em sRGB, 5 por etapa mais 5 na cadeia inteira):
 
 | Cadeia | Cópias | Chamadas de barreira | Barreiras globais (ALL/ALL) | Imagens de quadro alocadas |
 |---|---|---|---|---|
 | 9 etapas UNORM, antes | 9 | 54 | 9 | 9 |
 | 9 etapas UNORM, depois | 9 | 45 | 0 | 9 |
 | 9 etapas sRGB, antes | 27 | 99 | 9 | 18 |
-| 9 etapas sRGB, depois | 27 | 81 | 0 | 18 |
+| 9 etapas sRGB, depois da fase 6 | 27 | 81 | 0 | 18 |
+| 9 etapas sRGB, com a imagem de trabalho da cadeia | 11 | 49 | 0 | 10 |
 
 O que mudou: só a variante de `COLOR` que o passe lê é copiada/alocada (antes a UNORM sempre, e a sRGB se qualquer sampler fosse
 sRGB); transições para o layout em que a imagem já está saem; barreiras consecutivas com os mesmos estágios viram uma chamada; os
@@ -90,8 +91,20 @@ estágios/máscaras foram estreitados um a um (profundidade, cópia da foto, res
 validation layer limpa a cada passo; mipmaps só são gerados se algum consumidor amostra nível acima do 0; o resolve MSAA sai uma vez
 por quadro (último passe conhecido, reserva no present) em vez de depois de cada passe. Nenhum ganho em ms é afirmado aqui: tempo de
 GPU real só se mede na máquina do jogo, com o roteiro de baseline do relatório da fase. As cópias em si continuam: 9 por quadro
-UNORM e 27 sRGB nesta cadeia são, a 1080p, 74,6 MB e 223,9 MB escritos por quadro (o dobro de tráfego contando a leitura); a
-1440p, 132,7 MB e 398,1 MB; a 4K, 298,6 MB e 895,8 MB.
+UNORM e 11 sRGB nesta cadeia são, a 1080p, 74,6 MB e 91,2 MB escritos por quadro (o dobro de tráfego contando a leitura); a
+1440p, 132,7 MB e 162,2 MB; a 4K, 298,6 MB e 365,0 MB. Eram 27 cópias em sRGB (223,9 MB a 1080p) até 2026-12-26.
+
+### Alvo sRGB: uma imagem de trabalho para a cadeia inteira (2026-12-26)
+
+Alguns jogos entregam o swapchain em sRGB (dos testados, o Haste; os outros usam UNORM). Os efeitos esperam os bytes já
+codificados, como num UNORM, então trabalham numa imagem UNORM e os bytes entram e saem por cópia. Cada etapa tinha a sua e fazia as
+duas cópias, o que dava 2N cópias de tela cheia a mais que a mesma cadeia em UNORM. Agora a imagem é da cadeia (`Shared::work`): só a
+primeira etapa traz o quadro e só a última o devolve (`effect::Place`), e são 2 a mais, seja qual for o N. Entre as etapas ela repousa
+em `TRANSFER_SRC_OPTIMAL`, e a barreira global do começo de cada etapa torna visível o que a anterior escreveu.
+
+Quem é a primeira e a última muda quando uma etapa é pulada (sem suporte), entra ou sai. A cadeia acerta isso ao ficar pronta
+(`Chain::settle_places`) e só regrava os comandos de quem mudou de papel; se uma gravação falhar, `ensure_recorded` tenta de novo antes
+do envio. A medição por etapa continua valendo: a entrada conta na primeira etapa e a saída na última.
 
 CPU do present (peças do postfx, 9 etapas, benchmark manual em `counts.rs`, release, máquina de desenvolvimento): ~1,09 µs/quadro
 antes, ~0,36–0,38 µs depois de reaproveitar as listas do envio e os buffers das fontes do runtime; os uniforms do plano e os

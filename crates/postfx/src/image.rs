@@ -158,6 +158,11 @@ impl GpuImage {
         GpuImage { dims: self.dims, borrowed: true, image: self.image, view: self.view, view0: self.view0, levels: self.levels, memory: self.memory }
     }
 
+    /// Existe e é desta estrutura (não é um apelido da imagem de outro dono).
+    pub fn is_owned(&self) -> bool {
+        !self.borrowed && self.image != vk::Image::null()
+    }
+
     /// A view para usar como anexo de render pass (só o nível 0).
     pub fn attachment_view(&self) -> vk::ImageView {
         if self.view0 == vk::ImageView::null() { self.view } else { self.view0 }

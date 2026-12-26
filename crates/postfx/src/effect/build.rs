@@ -23,7 +23,7 @@ impl Effect {
             return Err(unsupported("bundle compiled without flipping Y (recompile with the current fx2spv)"));
         }
         // Um alvo sRGB (o swapchain de muitos jogos): os efeitos esperam os valores já codificados, como num UNORM.
-        // Trabalha-se numa imagem UNORM própria e os bytes entram e saem do alvo por cópia, que não converte.
+        // Trabalha-se numa imagem UNORM (uma só na cadeia: ver `Place`) e os bytes entram e saem do alvo por cópia, que não converte.
         let working_format = match convert::unorm_counterpart(target.format) {
             Some(unorm) => unorm,
             None if convert::is_srgb(target.format) => return Err(unsupported("sRGB target format without a UNORM equivalent")),
@@ -186,8 +186,10 @@ impl Effect {
         }
 
         if through_work {
-            let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST;
-            self.work = unsafe { GpuImage::new(device, memory, working_format, target.extent, usage)? };
+            self.work = match shared.as_deref_mut() {
+                Some(shared) => unsafe { shared.work(device, memory, working_format, target.extent)? },
+                None => unsafe { GpuImage::new(device, memory, working_format, target.extent, crate::shared::WORK_USAGE)? },
+            };
         } else {
             for &image in target.images {
                 let info = vk::ImageViewCreateInfo::default()

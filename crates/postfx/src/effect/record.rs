@@ -1,7 +1,7 @@
 //! Gravação do command buffer de uma imagem do alvo: a coreografia de layouts do frame, a cópia
 //! amostrável e a execução dos passes em ordem.
 
-use super::{MipChain, PassRes, pipeline::Output};
+use super::{MipChain, PassRes, Place, pipeline::Output};
 use crate::image::{ALL_LEVELS, COLOR_RANGE};
 use ash::vk;
 
@@ -64,6 +64,8 @@ pub struct Recording<'a> {
     pub shadow: Option<vk::Image>,
     /// Imagem de trabalho quando o alvo é sRGB: os passes a usam no lugar do frame, que só recebe a cópia dos bytes.
     pub work: Option<vk::Image>,
+    /// Quem traz os bytes do frame para `work` e quem os devolve.
+    pub place: Place,
     pub depth: Option<DepthBarrier>,
     pub frame: vk::Image,
     pub frame_extent: vk::Extent2D,
@@ -327,12 +329,14 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize, u
         }
         stamp(0, &mut counts);
 
-        // Com imagem de trabalho (alvo sRGB), o "frame" dos passes é ela: entra uma cópia dos bytes do alvo e, no fim,
-        // eles voltam. Copiar entre formatos UNORM e sRGB de mesmo tamanho não converte nada.
+        // Com imagem de trabalho (alvo sRGB), o "frame" dos passes é ela: a primeira etapa da cadeia copia os bytes do alvo para ela
+        // e a última os devolve. Copiar entre formatos UNORM e sRGB de mesmo tamanho não converte nada. Entre as etapas ela repousa em
+        // `TRANSFER_SRC`, e o que uma escreveu chega à seguinte pela barreira global acima.
         let layers0 = vk::ImageSubresourceLayers { aspect_mask: vk::ImageAspectFlags::COLOR, mip_level: 0, base_array_layer: 0, layer_count: 1 };
         let extent3 = vk::Extent3D { width: rec.frame_extent.width, height: rec.frame_extent.height, depth: 1 };
         let whole0 = vk::ImageCopy::default().src_subresource(layers0).dst_subresource(layers0).extent(extent3);
         let (frame, rest_layout) = match rec.work {
+            Some(work) if !rec.place.first => (work, vk::ImageLayout::TRANSFER_SRC_OPTIMAL),
             Some(work) => {
                 transitions(device, cb, &[(rec.frame, rec.rest_layout, vk::ImageLayout::TRANSFER_SRC_OPTIMAL), (work, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL)], &mut counts);
                 counts.copies += 1;
@@ -482,8 +486,8 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize, u
         {
             depth_transition(device, cb, d, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL, d.layout, &mut counts);
         }
-        if rec.work.is_some() {
-            // O resultado volta para a imagem do swapchain e ela segue para a apresentação.
+        if rec.work.is_some() && rec.place.last {
+            // O resultado volta para a imagem do swapchain (que a primeira etapa deixou em `TRANSFER_SRC`) e ela segue para a apresentação.
             transition(device, cb, rec.frame, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &mut counts);
             counts.copies += 1;
             counts.copy_bytes += frame_bytes;

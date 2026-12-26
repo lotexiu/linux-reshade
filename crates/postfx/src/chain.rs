@@ -4,9 +4,10 @@
 //! imagem no layout de repouso. Então a etapa N lê o que a N-1 escreveu e a primeira lê o frame do jogo,
 //! bastando submeter os command buffers na ordem, num único `vkQueueSubmit`. É o que o ReShade faz (copia o
 //! back buffer antes de um passe que o lê). O custo é uma cópia do frame por etapa; economizá-la (revezar
-//! duas imagens) fica para depois da medição.
+//! duas imagens) fica para depois da medição. Com alvo sRGB as etapas trabalham todas na mesma imagem UNORM, e só a
+//! primeira e a última tocam na do alvo (ver [`crate::effect::Place`]).
 
-use crate::effect::{Effect, FrameCounts, FrameInfo, Target, TimeKind};
+use crate::effect::{Effect, FrameCounts, FrameInfo, Place, Target, TimeKind};
 use crate::error::Error;
 use crate::shared::Shared;
 use ash::vk;
@@ -44,7 +45,7 @@ pub struct ChainParts {
 /// Sem usar fila: cada efeito criado fica com a inicialização pendente (ver [`Chain::finish_init`]).
 ///
 /// # Safety
-/// As mesmas de [`Effect::new_shared`]; `shared` vive mais que os efeitos criados.
+/// As mesmas de [`Effect::new`]; `shared` vive mais que os efeitos criados.
 pub unsafe fn build_missing(
     device: &ash::Device,
     memory: &vk::PhysicalDeviceMemoryProperties,
@@ -60,7 +61,7 @@ pub unsafe fn build_missing(
             built.push(None);
             continue;
         }
-        match unsafe { Effect::new_shared(device, memory, step.bundle, step.technique, target, None, Some(shared)) } {
+        match unsafe { Effect::new_in_chain(device, memory, step.bundle, step.technique, target, None, Some((&mut *shared, Place::of(n, steps.len())))) } {
             Ok(effect) => built.push(Some(effect)),
             Err(e) if e.is_unsupported() => {
                 skipped.push(Skipped { step: n, why: e.reason() });
@@ -110,7 +111,7 @@ impl Chain {
     ) -> Result<Self, Error> {
         let mut chain = Self { shared: Shared::scan(steps), ..Self::default() };
         for (n, step) in steps.iter().enumerate() {
-            match unsafe { Effect::new_shared(device, memory, step.bundle, step.technique, target, Some(queue), Some(&mut chain.shared)) } {
+            match unsafe { Effect::new_in_chain(device, memory, step.bundle, step.technique, target, Some(queue), Some((&mut chain.shared, Place::of(n, steps.len())))) } {
                 Ok(effect) => {
                     chain.effects.push(effect);
                     chain.origin.push(n);
@@ -159,7 +160,7 @@ impl Chain {
         let mut chain = Self { shared: Shared::scan(steps), ..Self::default() };
         let mut skipped = Vec::new();
         for (n, step) in steps.iter().enumerate() {
-            match unsafe { Effect::new_shared(device, memory, step.bundle, step.technique, target, queue, Some(&mut chain.shared)) } {
+            match unsafe { Effect::new_in_chain(device, memory, step.bundle, step.technique, target, queue, Some((&mut chain.shared, Place::of(n, steps.len())))) } {
                 Ok(effect) => {
                     chain.effects.push(effect);
                     chain.origin.push(n);
@@ -172,7 +173,20 @@ impl Chain {
             }
         }
         crate::effect::pipeline_cache::save(device);
+        // Uma etapa pulada numa das pontas passa o papel dela à vizinha.
+        unsafe { chain.settle_places(device) };
         Ok((chain, skipped))
+    }
+
+    /// Acerta quem é a primeira e quem é a última etapa (ver [`Place`]). Não faz nada para quem já está certo.
+    ///
+    /// # Safety
+    /// A GPU não pode estar executando os command buffers da cadeia.
+    unsafe fn settle_places(&mut self, device: &ash::Device) {
+        let len = self.effects.len();
+        for (n, effect) in self.effects.iter_mut().enumerate() {
+            unsafe { effect.set_place(device, Place::of(n, len)) };
+        }
     }
 
     /// Termina a inicialização das texturas das etapas criadas sem fila (ver [`Chain::new_lenient_with`]).
@@ -208,8 +222,13 @@ impl Chain {
     }
 
     /// Monta uma cadeia com efeitos prontos (a ordem de execução é a da lista), as texturas que eles apelidam e a origem de cada um.
-    pub fn from_parts(effects: Vec<Effect>, shared: Shared, origin: Vec<usize>) -> Self {
-        Self { effects, shared, origin }
+    ///
+    /// # Safety
+    /// A GPU não pode estar executando os command buffers dos efeitos: os que mudaram de lugar na cadeia são regravados.
+    pub unsafe fn from_parts(device: &ash::Device, effects: Vec<Effect>, shared: Shared, origin: Vec<usize>) -> Self {
+        let mut chain = Self { effects, shared, origin };
+        unsafe { chain.settle_places(device) };
+        chain
     }
 
     /// De qual etapa da lista original vem o efeito `position` da cadeia.
@@ -263,9 +282,9 @@ impl Chain {
         total
     }
 
-    /// Imagens de tela cheia mantidas pelas etapas (cópias/espelho/trabalho).
+    /// Imagens de tela cheia mantidas pela cadeia: as das etapas (cópias/espelho) e a de trabalho, que é uma só.
     pub fn allocated_frame_images(&self) -> u32 {
-        self.effects.iter().map(Effect::allocated_frame_images).sum()
+        self.shared.frame_images() + self.effects.iter().map(Effect::allocated_frame_images).sum::<u32>()
     }
 
     /// Escreve nos uniforms da etapa `step` (ver [`Effect::write_uniforms`]). Etapa inexistente é ignorada.

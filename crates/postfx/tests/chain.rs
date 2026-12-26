@@ -6,7 +6,7 @@ use ash::vk;
 use common::*;
 use fx_bundle::Bundle;
 use postfx::effect::Target;
-use postfx::{Chain, Error, Step};
+use postfx::{build_missing, Chain, Error, Step};
 use std::path::Path;
 
 fn bundle(name: &str) -> Bundle {
@@ -238,5 +238,124 @@ fn a_chain_built_without_a_queue_finishes_its_texture_setup_later() {
         }
         chain.destroy(&gpu.device);
         gpu.destroy_targets(targets);
+    }
+}
+
+/// Num alvo sRGB as etapas trabalham todas na mesma imagem UNORM, que só a primeira enche e só a última devolve. Os bytes que saem têm de
+/// ser os mesmos da cadeia num alvo UNORM, com qualquer caminho de gravação nas pontas e no meio: um passe, textura intermediária, mipmaps,
+/// compute, textura que guarda o quadro anterior, `discard` com escrita sRGB e efeito que não lê o quadro.
+#[test]
+fn an_srgb_chain_gives_the_same_bytes_as_a_unorm_one() {
+    let gpu = gpu_or_skip!();
+    let names = ["Invert", "Sepia", "TwoPass", "Mip", "Compute", "Volume", "Ipc", "Discard", "Timer"];
+    let bundles: Vec<Bundle> = names.iter().map(|n| bundle(n)).collect();
+    let frames = |steps: &[Step<'_>], format: vk::Format| unsafe {
+        let targets = gpu.targets_in(format, 2, input);
+        let mut chain = Chain::new(&gpu.device, &gpu.memory, steps, &Target { format, ..target(&targets.images, &gpu) }, gpu.queue).expect("criar a cadeia");
+        let out: Vec<_> = (0..4)
+            .map(|frame| {
+                gpu.submit_all(&chain.command_buffers(frame % 2));
+                chain.record_next(&gpu.device, frame % 2).expect("gravar o próximo quadro");
+                gpu.read(targets.images[frame % 2])
+            })
+            .collect();
+        chain.destroy(&gpu.device);
+        gpu.destroy_targets(targets);
+        out
+    };
+    for shift in 0..bundles.len() {
+        // Cada efeito passa uma vez pela primeira posição, pelo meio e pela última.
+        let steps: Vec<Step<'_>> = (0..3).map(|n| Step { bundle: &bundles[(shift + n) % bundles.len()], technique: 0 }).collect();
+        let who: Vec<&str> = (0..3).map(|n| names[(shift + n) % names.len()]).collect();
+        assert_eq!(frames(&steps, FORMAT), frames(&steps, vk::Format::R8G8B8A8_SRGB), "{who:?}");
+    }
+}
+
+/// Uma etapa que o runtime pula não pode levar com ela a entrada ou a saída do quadro: a vizinha assume.
+#[test]
+fn a_skipped_first_or_last_step_leaves_the_srgb_frame_right() {
+    let gpu = gpu_or_skip!();
+    let (sepia_fx, invert_fx, mip_fx) = (bundle("Sepia"), bundle("Invert"), mipmap_bundle());
+    let format = vk::Format::R8G8B8A8_SRGB;
+    let (unsupported, inv, sep) = (Step { bundle: &mip_fx, technique: 0 }, Step::named(&invert_fx, "Invert").unwrap(), Step::named(&sepia_fx, "Sepia").unwrap());
+    unsafe {
+        for steps in [vec![unsupported, inv, sep], vec![inv, sep, unsupported], vec![unsupported, inv, sep, unsupported]] {
+            let targets = gpu.targets_in(format, 1, input);
+            let (mut chain, skipped) = Chain::new_lenient(&gpu.device, &gpu.memory, &steps, &Target { format, ..target(&targets.images, &gpu) }, gpu.queue).unwrap();
+            assert_eq!((chain.len(), skipped.len()), (2, steps.len() - 2));
+            assert_eq!(chain.frame_counts().copies, 4, "uma por etapa, a entrada e a saída");
+            assert_eq!(chain.allocated_frame_images(), 3, "uma cópia por etapa e uma imagem de trabalho");
+            gpu.submit_all(&chain.command_buffers(0));
+            for (n, got) in gpu.read(targets.images[0]).into_iter().enumerate() {
+                let s = input(n as u32 % W, n as u32 / W);
+                assert_pixel(got, sepia(invert(s)), 3, &format!("inverter e depois sépia, pixel {n}"));
+            }
+            chain.destroy(&gpu.device);
+            gpu.destroy_targets(targets);
+        }
+    }
+}
+
+/// Ligar, desligar e reordenar efeitos reaproveita os que já existem (`assemble_partial` na layer). Quem passa a ser a primeira ou a última
+/// etapa, ou deixa de ser, assume o papel novo: a imagem sai igual à de uma cadeia criada do zero, e as cópias são as mesmas.
+#[test]
+fn reused_effects_take_their_new_place_in_the_chain() {
+    let gpu = gpu_or_skip!();
+    let (sepia_fx, invert_fx, two_fx) = (bundle("Sepia"), bundle("Invert"), bundle("TwoPass"));
+    let (sep, inv, two) = (Step::named(&sepia_fx, "Sepia").unwrap(), Step::named(&invert_fx, "Invert").unwrap(), Step { bundle: &two_fx, technique: 0 });
+    // As etapas novas e de que posição da cadeia antiga (sépia, inverter, sépia) vem cada uma (`None`: criada agora).
+    type Case<'a> = (Vec<Step<'a>>, Vec<Option<usize>>);
+    let cases: [Case<'_>; 6] = [
+        (vec![inv, sep], vec![Some(1), Some(0)]),
+        (vec![inv], vec![Some(1)]),
+        (vec![sep, sep], vec![Some(0), Some(2)]),
+        (vec![two, sep, inv, sep], vec![None, Some(0), Some(1), Some(2)]),
+        (vec![sep, inv, sep, two], vec![Some(0), Some(1), Some(2), None]),
+        (vec![two, inv, two], vec![None, Some(1), None]),
+    ];
+    for format in [FORMAT, vk::Format::R8G8B8A8_SRGB] {
+        for (n, (steps, reuse)) in cases.iter().enumerate() {
+            unsafe {
+                let targets = gpu.targets_in(format, 2, input);
+                let view = Target { format, ..target(&targets.images, &gpu) };
+                let mut old = Chain::new(&gpu.device, &gpu.memory, &[sep, inv, sep], &view, gpu.queue).unwrap();
+                for index in 0..2 {
+                    gpu.submit_all(&old.command_buffers(index));
+                    old.record_next(&gpu.device, index).unwrap();
+                }
+                let before = gpu.read(targets.images[0]);
+
+                let mut parts = old.into_parts();
+                assert!(parts.shared.merge_scan(steps));
+                let flags: Vec<bool> = reuse.iter().map(Option::is_some).collect();
+                let (mut built, skipped) = build_missing(&gpu.device, &gpu.memory, steps, &flags, &view, &mut parts.shared).unwrap();
+                assert!(skipped.is_empty());
+                let effects = reuse.iter().enumerate().map(|(k, from)| from.map_or_else(|| built[k].take(), |i| parts.effects[i].take()).unwrap()).collect();
+                for effect in parts.effects.iter_mut().flatten() {
+                    effect.destroy(&gpu.device);
+                }
+                let mut chain = Chain::from_parts(&gpu.device, effects, parts.shared, (0..steps.len()).collect());
+                chain.finish_init(&gpu.device, gpu.queue).unwrap();
+
+                // Do zero, partindo da imagem que a cadeia antiga deixou.
+                let again = gpu.targets_in(format, 2, |x, y| before[(y * W + x) as usize]);
+                let mut fresh = Chain::new(&gpu.device, &gpu.memory, steps, &Target { format, ..target(&again.images, &gpu) }, gpu.queue).unwrap();
+                assert_eq!(chain.frame_counts(), fresh.frame_counts(), "caso {n} em {format:?}");
+                assert_eq!(chain.allocated_frame_images(), fresh.allocated_frame_images(), "caso {n} em {format:?}");
+                for frame in 0..4 {
+                    let index = frame % 2;
+                    chain.ensure_recorded(&gpu.device, index).unwrap();
+                    for chain in [&mut chain, &mut fresh] {
+                        gpu.submit_all(&chain.command_buffers(index));
+                        chain.record_next(&gpu.device, index).unwrap();
+                    }
+                    assert_eq!(gpu.read(targets.images[index]), gpu.read(again.images[index]), "caso {n}, quadro {frame}, em {format:?}");
+                }
+                chain.destroy(&gpu.device);
+                fresh.destroy(&gpu.device);
+                gpu.destroy_targets(targets);
+                gpu.destroy_targets(again);
+            }
+        }
     }
 }

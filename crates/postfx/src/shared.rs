@@ -4,6 +4,7 @@
 
 use crate::chain::Step;
 use crate::image::GpuImage;
+use ash::vk;
 use fx_bundle::manifest::{Texture, TextureFormat, TextureType};
 use std::collections::HashMap;
 
@@ -45,7 +46,13 @@ pub struct Shared {
     /// efeitos já construídos ainda apelidam a antiga, então ela só é destruída no `destroy`
     /// (antes, sobrescrever a entrada vazava a imagem e a memória dela para sempre).
     retired: Vec<GpuImage>,
+    /// Com alvo sRGB, a imagem UNORM em que todas as etapas trabalham (ver [`crate::effect::Place`]), com o formato e o tamanho dela.
+    work: Option<(vk::Format, vk::Extent2D, GpuImage)>,
 }
+
+/// O que se faz com a imagem de trabalho: os passes desenham nela, e os bytes do quadro entram e saem por cópia.
+pub(crate) const WORK_USAGE: vk::ImageUsageFlags =
+    vk::ImageUsageFlags::from_raw(vk::ImageUsageFlags::COLOR_ATTACHMENT.as_raw() | vk::ImageUsageFlags::TRANSFER_SRC.as_raw() | vk::ImageUsageFlags::TRANSFER_DST.as_raw());
 
 /// Os usos que as etapas fazem de cada textura.
 fn uses_of(steps: &[Step<'_>]) -> HashMap<String, Uses> {
@@ -134,8 +141,31 @@ impl Shared {
         alias
     }
 
+    /// A imagem de trabalho da cadeia: a primeira etapa que precisa dela a cria e as outras recebem um apelido da mesma.
+    ///
+    /// # Safety
+    /// `device` válido e `memory` do mesmo dispositivo físico; quem recebe o apelido não vive mais que esta estrutura.
+    pub(crate) unsafe fn work(&mut self, device: &ash::Device, memory: &vk::PhysicalDeviceMemoryProperties, format: vk::Format, extent: vk::Extent2D) -> Result<GpuImage, vk::Result> {
+        if let Some((f, e, image)) = &self.work
+            && (*f, *e) == (format, extent)
+        {
+            return Ok(image.alias());
+        }
+        let image = unsafe { GpuImage::new(device, memory, format, extent, WORK_USAGE)? };
+        let alias = image.alias();
+        if let Some((_, _, old)) = self.work.replace((format, extent, image)) {
+            self.retired.push(old);
+        }
+        Ok(alias)
+    }
+
+    /// Imagens de tela cheia que são da cadeia, e não de uma etapa (hoje, a de trabalho).
+    pub(crate) fn frame_images(&self) -> u32 {
+        u32::from(self.work.is_some())
+    }
+
     /// A imagem guardada sob este nome (diagnóstico).
-    pub(crate) fn image(&self, name: &str) -> Option<ash::vk::Image> {
+    pub(crate) fn image(&self, name: &str) -> Option<vk::Image> {
         self.entries.get(name).map(|(_, image)| image.image)
     }
 
@@ -146,6 +176,9 @@ impl Shared {
             unsafe { image.destroy(device) };
         }
         for mut image in self.retired.drain(..) {
+            unsafe { image.destroy(device) };
+        }
+        if let Some((_, _, mut image)) = self.work.take() {
             unsafe { image.destroy(device) };
         }
     }
