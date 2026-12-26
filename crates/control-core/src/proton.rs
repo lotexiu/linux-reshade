@@ -69,6 +69,11 @@ pub fn assess_layer(presets_dir: &Path, layer: &LiveLayer, detection: &Detection
     assess(preset::game::safe_mode(presets_dir, layer.status.game_id()), detection)
 }
 
+/// O jogo está aberto com o modo seguro valendo? Então o que refaz a cadeia fica para a próxima abertura, e quem pediu a mudança precisa saber.
+pub fn defers_changes(presets_dir: &Path, layers: &[LiveLayer], game: &str) -> bool {
+    layers.iter().any(|layer| layer.status.game_id().eq_ignore_ascii_case(game) && assess_layer(presets_dir, layer, &detection_of(layer)).active)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,5 +106,23 @@ mod tests {
             let a = assess(SafeMode::Auto, &d);
             assert!(!a.active && a.reason == Reason::NotDetected, "{d:?}");
         }
+    }
+
+    #[test]
+    fn a_change_is_deferred_only_for_an_open_game_in_safe_mode() {
+        let presets = std::env::temp_dir().join(format!("lr-proton-defers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&presets);
+        let open = |app: &str, kind: Kind| {
+            let mut status = ipc::LayerStatus { app: app.into(), ..Default::default() };
+            status.proton = Some(detection(kind, Confidence::High));
+            LiveLayer { id: format!("layer-{app}"), status }
+        };
+        let layers = [open("Jogo", Kind::Experimental), open("Outro", Kind::Ge)];
+        assert!(defers_changes(&presets, &layers, "jogo"));
+        assert!(!defers_changes(&presets, &layers, "Outro"));
+        assert!(!defers_changes(&presets, &layers, "Fechado"), "sem o jogo aberto não há o que adiar");
+        preset::game::set_safe_mode(&presets, "Jogo", SafeMode::Off).unwrap();
+        assert!(!defers_changes(&presets, &layers, "Jogo"));
+        let _ = std::fs::remove_dir_all(&presets);
     }
 }

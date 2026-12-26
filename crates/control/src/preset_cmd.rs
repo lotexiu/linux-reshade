@@ -41,6 +41,13 @@ fn show(preset: &Preset, path: &Path) {
     }
 }
 
+/// Com o jogo aberto em modo seguro, o comando grava e nada muda na tela: sem este aviso, parece que ele não funcionou.
+fn note_safe_mode(dir: &Path, game: &str) {
+    if control_core::proton::defers_changes(dir, &ipc::live_layers().unwrap_or_default(), game) {
+        println!("{}", fmt("safe mode is on for {}: a change that rebuilds the effect chain applies on the next opening, or now with 'lrctl proton --game {} off'", &[&game, &game]));
+    }
+}
+
 pub fn run(action: PresetAction, game: Option<String>, file: Option<PathBuf>) -> ExitCode {
     match run_inner(action, game, file) {
         Ok(()) => ExitCode::SUCCESS,
@@ -53,8 +60,10 @@ fn run_inner(action: PresetAction, game: Option<String>, file: Option<PathBuf>) 
     match &action {
         PresetAction::New(name) => {
             let id = game.ok_or(tr("'preset new' needs --game <id>"))?;
-            let path = presets::new_for_game(&presets_dir()?, &id, name)?;
+            let dir = presets_dir()?;
+            let path = presets::new_for_game(&dir, &id, name)?;
             println!("{}", fmt("created and chosen for {}: {}", &[&id, &path.display()]));
+            note_safe_mode(&dir, &id);
             return Ok(());
         }
         PresetAction::Use(name) => {
@@ -65,6 +74,7 @@ fn run_inner(action: PresetAction, game: Option<String>, file: Option<PathBuf>) 
                 Some((path, _)) => println!("{id} usa {}", path.display()),
                 None => println!("{}", fmt("{} has no preset", &[&id])),
             }
+            note_safe_mode(&dir, &id);
             return Ok(());
         }
         _ => {}
@@ -76,6 +86,7 @@ fn run_inner(action: PresetAction, game: Option<String>, file: Option<PathBuf>) 
         Target::File(p) => p.clone(),
     };
     let mut preset = presets::load(&path)?;
+    let only_values = matches!(action, PresetAction::Set { .. });
     match action {
         PresetAction::Show => {
             show(&preset, &path);
@@ -132,5 +143,8 @@ fn run_inner(action: PresetAction, game: Option<String>, file: Option<PathBuf>) 
     }
     preset.save(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     show(&preset, &path);
+    if let Target::Game(id) = &target && !only_values {
+        note_safe_mode(&presets_dir()?, id);
+    }
     Ok(())
 }

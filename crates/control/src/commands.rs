@@ -176,8 +176,7 @@ fn proton(game: Option<String>, mode: Option<preset::game::SafeMode>) -> ExitCod
                     &if assessment.active { tr("on") } else { tr("off") },
                     &match assessment.setting {
                         preset::game::SafeMode::Auto => tr("automatic"),
-                        preset::game::SafeMode::On => tr("manual on"),
-                        preset::game::SafeMode::Off => tr("manual off"),
+                        preset::game::SafeMode::On | preset::game::SafeMode::Off => tr("set by hand"),
                     },
                     &if pending { tr("; a change is pending for the next opening") } else { "" },
                     &detection.evidence.join("; "),

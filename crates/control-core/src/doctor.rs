@@ -501,11 +501,13 @@ pub fn collect(version: &str) -> Report {
             ));
             if let Some(proton) = &layer.status.proton {
                 if matches!(proton.kind, ipc::proton::Kind::Experimental) {
+                    // Só avisa que as mudanças ficam para a próxima abertura quando o modo seguro está mesmo valendo.
+                    let deferred = config.presets_dir.as_deref().is_some_and(|dir| crate::proton::assess_layer(dir, layer, proton).active);
                     checks.push(Check::new(
                         &fmt("proton {}", &[&game]),
-                        Status::Warn,
+                        if deferred { Status::Warn } else { Status::Ok },
                         fmt("detected as Proton Experimental ({})", &[&proton.detail]),
-                        tr("safe mode applies chain changes on the next opening; see 'lrctl proton'"),
+                        if deferred { tr("safe mode applies chain changes on the next opening; see 'lrctl proton'") } else { "" },
                     ));
                 }
             }

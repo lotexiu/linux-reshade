@@ -382,8 +382,6 @@ linux-reshade: turn the effects on/off	linux-reshade: ligar/desligar efeitos
 linux-reshade: turn {} on/off ({})	linux-reshade: ligar/desligar {} ({})
 low confidence	confiança baixa
 lrctl: could not open {}: {}	lrctl: não consegui abrir {}: {}
-manual off	manual desligado
-manual on	manual ligado
 medium confidence	confiança média
 memory	memória
 mipmaps	Usa mipmaps
@@ -439,6 +437,7 @@ reversed	invertida
 sRGB	Usa sRGB
 sRGB target format without a UNORM equivalent	alvo em formato sRGB sem equivalente UNORM
 safe mode for {}: {}	modo seguro de {}: {}
+safe mode is on for {}: a change that rebuilds the effect chain applies on the next opening, or now with 'lrctl proton --game {} off'	modo seguro ligado em {}: a mudança que refaz a cadeia de efeitos vale na próxima abertura, ou já, com 'lrctl proton --game {} off'
 safe mode: recompiled bundle for {} was not republished with the game open; it applies on the next opening	modo seguro: o bundle recompilado de {} não foi republicado com o jogo aberto; vale na próxima abertura
 safe mode: the change for {} was saved but not applied with the game open; it applies on the next opening	modo seguro: a mudança de {} foi gravada, mas não aplicada com o jogo aberto; vale na próxima abertura
 sampleable	amostrável
@@ -450,6 +449,7 @@ screenshot saved: {}	captura de tela salva: {}
 screenshots go to {}	as capturas vão para {}
 semantic {} of texture {}	semântica {} da textura {}
 semaphore	semáforo
+set by hand	escolhido na mão
 shortcut keys changed (config.ini or presets): restarting the daemon	teclas de atalho mudaram (config.ini ou presets): reiniciando o daemon
 shortcut {}: {}	atalho {}: {}
 shortcuts backend: {}	backend de atalhos: {}
