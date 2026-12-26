@@ -65,6 +65,15 @@ pub(super) const STORE_BLOCKED: Blocked = Blocked::Reason("um anexo não guarda 
 /// - `VkRenderingAttachmentFlagsInfoKHR` (`flags`), de `VK_KHR_maintenance10`.
 const REPEATABLE: [vk::StructureType; 2] = [vk::StructureType::from_raw(1_000_527_001), vk::StructureType::from_raw(1_000_630_002)];
 
+/// As flags de `VkRenderingInfo` que valem iguais nas duas metades de um passe partido: descrevem o passe, não um momento dele, e a
+/// reabertura as repete. Ficam de fora suspender e retomar (0x2, 0x4) e as de resolve próprio (0x40, 0x80), que têm antes e depois.
+/// O `ash` desta versão só conhece a primeira.
+/// - 0x1 `CONTENTS_SECONDARY_COMMAND_BUFFERS` e 0x10 `CONTENTS_INLINE`: de onde vêm os comandos do passe.
+/// - 0x8 `ENABLE_LEGACY_DITHERING`.
+/// - 0x100 `LOCAL_READ_CONCURRENT_ACCESS_CONTROL`, de `VK_KHR_maintenance10`: o DXVK 3.1 a liga quando um alvo do passe também pode ser
+///   lido como input attachment. Recusar esse passe deixava os efeitos do Rocket League com a profundidade do quadro anterior.
+const REPEATABLE_FLAGS: u32 = 0x1 | 0x8 | 0x10 | 0x100;
+
 /// O formato comum das estruturas de `REPEATABLE`.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -129,7 +138,7 @@ fn reopened(copies: &[AttachmentCopy]) -> (Vec<vk::RenderingAttachmentInfo<'stat
 ///
 /// - Estrutura encadeada (`pNext`) no passe, ou num anexo e fora de `REPEATABLE`: a layer não sabe o que ela significa nem
 ///   como repeti-la, então não parte (antes ela era zerada em silêncio na reabertura).
-/// - Suspender/retomar e flags que esta versão não conhece: idem.
+/// - Suspender/retomar e flags fora de `REPEATABLE_FLAGS`: idem.
 /// - Anexo transitório: o conteúdo morre no fim do passe por definição, e forçar `STORE` não o preserva.
 /// - Anexo com `storeOp` diferente de `STORE` (`DONT_CARE`/`NONE`): a primeira metade seria descartada e a segunda
 ///   leria lixo com `LOAD`. Quem começa o passe observado força `STORE` nos anexos (ver `passes.rs`); se isso não
@@ -154,9 +163,9 @@ unsafe fn split_blocked(
     if !info_p_next.is_null() {
         return Some(Blocked::Struct { owner: "o passe", s_type: unsafe { (*(info_p_next as *const vk::BaseInStructure)).s_type }.as_raw() });
     }
-    let known = vk::RenderingFlags::CONTENTS_SECONDARY_COMMAND_BUFFERS | vk::RenderingFlags::SUSPENDING | vk::RenderingFlags::RESUMING;
-    if flags.intersects(vk::RenderingFlags::SUSPENDING | vk::RenderingFlags::RESUMING) || flags.as_raw() & !known.as_raw() != 0 {
-        return Some(Blocked::Reason("o passe suspende/retoma ou tem flag que a layer não conhece"));
+    let unknown = flags.as_raw() & !REPEATABLE_FLAGS;
+    if unknown != 0 {
+        return Some(Blocked::Flags(unknown));
     }
     let Some(depth) = depth else { return Some(Blocked::Reason("o passe não tem anexo de profundidade")) };
     let mut attachments = colors.iter().chain([depth]).chain(stencil);
@@ -523,12 +532,26 @@ mod tests {
         // O motivo leva o `sType`: é ele que diz o que falta ensinar à layer.
         assert!(blocked(&[], &depth).is_none());
         assert_eq!(Blocked::Struct { owner: "um anexo", s_type: UNKNOWN.as_raw() }.to_string(), format!("um anexo tem estrutura encadeada (pNext, sType {}) que a layer não sabe reconstruir", UNKNOWN.as_raw()));
-        // pNext no VkRenderingInfo (mesmo de um tipo que ela repete num anexo) e suspender/retomar também não são reconstruíveis.
+        // pNext no VkRenderingInfo (mesmo de um tipo que ela repete num anexo) também não é reconstruível.
         let known = chained(FEEDBACK_LOOP, 1, None);
         let on_the_pass = unsafe { split_blocked(vk::RenderingFlags::empty(), std::ptr::from_ref(&known).cast(), &[], Some(&depth), None, |_| false) };
         assert_eq!(on_the_pass, Some(Blocked::Struct { owner: "o passe", s_type: FEEDBACK_LOOP.as_raw() }));
-        assert!(check(vk::RenderingFlags::SUSPENDING, &[], &depth, None).is_some());
-        assert!(check(vk::RenderingFlags::from_raw(1 << 20), &[], &depth, None).is_some());
+    }
+
+    #[test]
+    fn only_the_flags_that_describe_the_whole_pass_survive_the_split() {
+        let depth = attachment(2, vk::AttachmentStoreOp::STORE);
+        let with = |flags: u32| check(vk::RenderingFlags::from_raw(flags), &[], &depth, None);
+        // 0x100 é a que o DXVK 3.1 liga: recusá-la deixava o Rocket League com a profundidade do quadro anterior.
+        for repeated in [0x1, 0x8, 0x10, 0x100, 0x1 | 0x8 | 0x10 | 0x100] {
+            assert_eq!(with(repeated), None, "0x{repeated:x}");
+        }
+        let (suspending, resuming) = (vk::RenderingFlags::SUSPENDING.as_raw(), vk::RenderingFlags::RESUMING.as_raw());
+        for refused in [suspending, resuming, 0x40, 0x80, 1 << 20] {
+            // O motivo leva só o que impede: é o que falta ensinar à layer.
+            assert_eq!(with(refused | 0x100), Some(Blocked::Flags(refused)), "0x{refused:x}");
+        }
+        assert!(Blocked::Flags(0x40).to_string().ends_with("(0x40)"));
     }
 
     #[test]

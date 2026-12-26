@@ -739,6 +739,11 @@ cmd_smoke_dynamic() {
   local tl outl; tl="$(mktemp -d)"
   outl="$(DYN_FEEDBACK_LOOP=1 DYN_COLOR_DONTCARE=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tl" LINUX_RESHADE_LOG="$tl/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
   check "anexos como os do DXVK 3: o passe foi partido, a cor final confere e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$tl/log.txt" && grep -q "cor final canto BGRA=\[230, 153, 51, 255\]" <<<"$outl" && ! grep -qE "VUID|Validation Error" <<<"$outl"'
+  # A flag que o DXVK 3.1 põe no passe quando um alvo também pode ser lido como input attachment: descreve o passe inteiro e a layer a repete.
+  # Quando recusava, os efeitos do Rocket League liam a profundidade do quadro anterior.
+  local tg outg; tg="$(mktemp -d)"
+  outg="$(DYN_LOCAL_READ=1 DYN_FEEDBACK_LOOP=1 DYN_COLOR_DONTCARE=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tg" LINUX_RESHADE_LOG="$tg/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "passe com a flag do DXVK 3.1: foi partido, a cor final confere e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$tg/log.txt" && grep -q "cor final canto BGRA=\[230, 153, 51, 255\]" <<<"$outg" && ! grep -qE "VUID|Validation Error" <<<"$outg"'
   # Cor transitória: o conteúdo não sobrevive ao fim do passe e forçar `STORE` não preserva; não partir.
   local tt outt; tt="$(mktemp -d)"
   outt="$(DYN_COLOR_TRANSIENT=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tt" LINUX_RESHADE_LOG="$tt/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
