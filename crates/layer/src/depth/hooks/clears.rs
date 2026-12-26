@@ -275,6 +275,14 @@ pub(super) unsafe extern "system" fn cmd_clear_attachments(cmd: vk::CommandBuffe
                 Some(state) => (state.current.map_or(0, |p| p.image), state.rendering.clone(), state.open_scopes),
                 None => (0, None, 0),
             };
+            // Partir o passe só se pedido: o ReShade não copia dentro de um passe ativo (é inválido, e consultas ou renderização condicional
+            // abertas no passe não sobrevivem ao fim dele). O "antes da limpeza N" explícito da pessoa vale como pedido.
+            let pick_clear = data.depth.pick.lock_recover().clear.is_some();
+            let wanted = copy.is_some() && (data.depth.split_on() || pick_clear);
+            // Só se parte com o passe válido de partir: nenhuma consulta, renderização condicional ou transform feedback
+            // aberta nele, e nenhum motivo estrutural (ver `split_blocked`).
+            let blocked = copy.as_ref().and_then(|c| c.blocked);
+            let allow = wanted && scopes == 0 && blocked.is_none();
             // Evento certo (D10): aspecto, retângulo e parcialidade. Só-estêncil e parcial não
             // apagam a cena e não podem contar como a limpeza que delimita o segmento.
             if image != 0 {
@@ -298,21 +306,14 @@ pub(super) unsafe extern "system" fn cmd_clear_attachments(cmd: vk::CommandBuffe
                             base_layer: rect.map_or(0, |r| r.base_array_layer),
                             layer_count: rect.map_or(0, |r| r.layer_count),
                             partial,
-                            splittable: scopes == 0 && copy.as_ref().is_some_and(|c| c.blocked.is_none()),
+                            // A regra automática não pode escolher uma limpeza que a política não deixa copiar: a foto ficaria parada.
+                            splittable: allow,
                             counted: true,
                             ..Default::default()
                         });
                     }
                 }
             }
-            // Partir o passe só se pedido: o ReShade não copia dentro de um passe ativo (é inválido, e consultas ou renderização condicional
-            // abertas no passe não sobrevivem ao fim dele). O "antes da limpeza N" explícito da pessoa vale como pedido.
-            let pick_clear = data.depth.pick.lock_recover().clear.is_some();
-            let wanted = copy.is_some() && (data.depth.split_on() || pick_clear);
-            // Só se parte com o passe válido de partir: nenhuma consulta, renderização condicional ou transform feedback
-            // aberta nele, e nenhum motivo estrutural (ver `split_blocked`).
-            let blocked = copy.as_ref().and_then(|c| c.blocked);
-            let allow = wanted && scopes == 0 && blocked.is_none();
             // Contar e avisar só quando a partição está em jogo (há limpeza escolhida ou pedido manual): nos quadros de
             // aprendizado, e quando a foto sai depois de um passe, não partir é o esperado, não uma recusa.
             let in_play = pick_clear || data.depth.snapshot_clear.load(Ordering::Relaxed) != 0;

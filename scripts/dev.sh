@@ -752,6 +752,11 @@ cmd_smoke_dynamic() {
   local tn outn; tn="$(mktemp -d)"
   outn="$(LINUX_RESHADE_DEPTH_NO_SNAPSHOT=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tn" LINUX_RESHADE_LOG="$tn/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
   check "sem foto: nenhum passe partido e a validation layer não reclamou" '! grep -q "foto da profundidade gravada antes da limpeza" "$tn/log.txt" && grep -q "passes partidos/pulados: 0/0" "$tn/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outn"'
+  # Sem partição (`split=off`): a limpeza da cena, no meio do passe, não pode ser copiada; a regra automática cai na que pode (a do começo do
+  # quadro) e a foto segue sendo gravada, em vez de ficar parada à espera de uma cópia que não vem.
+  local tw outw; tw="$(mktemp -d)"
+  outw="$(LINUX_RESHADE_DEPTH_NO_SPLIT=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tw" LINUX_RESHADE_LOG="$tw/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "sem partição: a foto sai antes da limpeza 1 e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 1" "$tw/log.txt" && grep -q "passes partidos/pulados: 0/0" "$tw/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outw"'
   # MSAA com profundidade D24 e D16: a foto e a view que os efeitos usam têm de ter o mesmo formato.
   for fmt in d24 d16; do
     local tf outf; tf="$(mktemp -d)"
