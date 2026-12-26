@@ -66,8 +66,6 @@ pub unsafe extern "system" fn create_instance(
             // Carrega as funções a partir do próximo elo da cadeia (não do loader).
             let instance = ash::Instance::load(&ash::StaticFn { get_instance_proc_addr: next_gipa }, handle);
             let surface = ash::khr::surface::InstanceFn::load(|name| std::mem::transmute(next_gipa(handle, name.as_ptr())));
-            INSTANCES.insert(dispatch_key(handle.as_raw()), InstanceData { instance, surface, next_gipa });
-
             let (app_name, api) = match (*p_create_info).p_application_info.as_ref() {
                 Some(a) if !a.p_application_name.is_null() => {
                     (CStr::from_ptr(a.p_application_name).to_string_lossy().into_owned(), a.api_version)
@@ -75,6 +73,7 @@ pub unsafe extern "system" fn create_instance(
                 Some(a) => ("?".into(), a.api_version),
                 None => ("?".into(), 0),
             };
+            INSTANCES.insert(dispatch_key(handle.as_raw()), InstanceData { instance, api_version: api, surface, next_gipa });
             crate::status::instance_created(&app_name);
             log!("vkCreateInstance ok: app={app_name:?} api={}.{}", vk::api_version_major(api), vk::api_version_minor(api));
         });

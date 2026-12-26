@@ -14,49 +14,34 @@ pub(super) fn register_clear_event(data: &DeviceData, image: u64, splittable: bo
     ordinal == data.depth.snapshot_clear.load(Ordering::Relaxed)
 }
 
-/// A cópia para a foto aconteceria de fato, com o que se sabe agora? Partir o passe sem copiar é só risco (fechar e
-/// reabrir o passe do jogo à toa), então quem parte confere antes. `foto` é `(formato, largura, altura, tem resolve)`.
-fn copy_will_happen(info: Option<ImageInfo>, foto: Option<(i32, u32, u32, bool)>, layout: vk::ImageLayout) -> bool {
-    let (Some(info), Some((format, width, height, has_resolve))) = (info, foto) else { return false };
-    if layout == vk::ImageLayout::UNDEFINED || width != info.width || height != info.height {
-        return false;
-    }
-    if info.samples > 1 {
-        // MSAA: a foto é o resolve numa imagem D32 de uma amostra (ver `resolve.rs`).
-        has_resolve && format == crate::depth::resolve::RESOLVED_FORMAT.as_raw()
-    } else {
-        format == info.format
-    }
+/// A cópia para a foto pode ser gravada num command buffer do jogo, com o que se sabe agora? Partir o passe sem copiar é só risco
+/// (fechar e reabrir o passe do jogo à toa), então quem parte confere antes. `foto` é `(formato, largura, altura, tem resolve)`;
+/// `resolve_fits`: o resolve MSAA não mexe no que o jogo ligou (ver `resolve::fits_game_commands`).
+fn copy_fits(info: ImageInfo, foto: (i32, u32, u32, bool), layout: vk::ImageLayout, resolve_fits: bool) -> bool {
+    let (format, width, height, has_resolve) = foto;
+    layout != vk::ImageLayout::UNDEFINED && (width, height, format) == (info.width, info.height, info.format) && (info.samples <= 1 || (has_resolve && resolve_fits))
 }
 
-/// Idem, lendo o estado atual da layer.
-fn snapshot_will_copy(data: &DeviceData, image: u64, layout: vk::ImageLayout) -> bool {
-    if !data.depth.snapshot_on() {
-        return false;
-    }
-    let info = data.depth.images.lock_recover().get(&image).copied();
-    let foto = data.depth.snapshot.lock_recover().as_ref().map(|s| (s.format.as_raw(), s.width, s.height, s.resolve.is_some()));
-    copy_will_happen(info, foto, layout)
+/// A imagem e a foto de destino, se a cópia pode ser gravada num command buffer do jogo (ver `copy_fits`).
+fn copy_target(data: &DeviceData, image: u64, layout: vk::ImageLayout) -> Option<(ImageInfo, vk::Image)> {
+    let info = data.depth.images.lock_recover().get(&image).copied()?;
+    let (dst, foto) = data.depth.snapshot.lock_recover().as_ref().map(|s| (s.image, (s.format.as_raw(), s.width, s.height, s.resolve.is_some())))?;
+    copy_fits(info, foto, layout, crate::depth::resolve::fits_game_commands(data)).then_some((info, dst))
 }
 
 /// Grava a cópia da profundidade de `image` (no layout `layout`) para a foto da layer, fora de um passe de renderização.
 /// Devolve se a cópia foi gravada de fato (sem foto, ou com formato/tamanho que não confere, não grava nada).
 pub(super) unsafe fn snapshot_now(data: &DeviceData, cmd: vk::CommandBuffer, image: u64, layout: vk::ImageLayout) -> bool {
-    let Some(info) = data.depth.images.lock_recover().get(&image).copied() else { return false };
-    let Some((dst, format, width, height)) = data.depth.snapshot.lock_recover().as_ref().map(|s| (s.image, s.format, s.width, s.height)) else { return false };
-    if layout == vk::ImageLayout::UNDEFINED || width != info.width || height != info.height {
-        return false;
-    }
+    let Some((info, dst)) = copy_target(data, image, layout) else { return false };
+    let (image, format) = (vk::Image::from_raw(image), vk::Format::from_raw(info.format));
     if info.samples > 1 {
-        // MSAA: o resolve desenha a amostra 0 de cada pixel na foto de uma amostra.
-        if format != crate::depth::resolve::RESOLVED_FORMAT || !unsafe { crate::depth::resolve::record(data, cmd, vk::Image::from_raw(image), layout, vk::Format::from_raw(info.format), info.width, info.height) } {
+        // MSAA: o resolve guarda a amostra 0 de cada pixel na foto, que tem uma só.
+        let source = crate::depth::resolve::Source { image, layout, format, samples: info.samples, width: info.width, height: info.height };
+        if !unsafe { crate::depth::resolve::record(data, cmd, &source) } {
             return false;
         }
     } else {
-        if format.as_raw() != info.format {
-            return false;
-        }
-        unsafe { crate::depth::snapshot::record_copy(data, cmd, vk::Image::from_raw(image), layout, dst, format, info.width, info.height) };
+        unsafe { crate::depth::snapshot::record_copy(data, cmd, image, layout, dst, format, info.width, info.height) };
     }
     data.depth.copied_frame.store(true, Ordering::Relaxed);
     if !data.depth.snapshot_written.swap(true, Ordering::Relaxed) {
@@ -234,7 +219,7 @@ pub(super) unsafe fn split_rendering(data: &DeviceData, cmd: vk::CommandBuffer, 
         let (Some(end), Some(begin)) = (data.depth.next.cmd_end_rendering, data.depth.next.cmd_begin_rendering) else { return false };
         let Some(depth) = copy.depth else { return false };
         let layout = depth.info.image_layout;
-        if copy.blocked.is_some() || !snapshot_will_copy(data, copy.image, layout) {
+        if copy.blocked.is_some() || !data.depth.snapshot_on() || copy_target(data, copy.image, layout).is_none() {
             return false;
         }
         // Reabre com `LOAD`: o conteúdo (cor, profundidade e estêncil) segue como estava — todos os anexos guardaram
@@ -598,19 +583,23 @@ mod tests {
     fn the_copy_only_happens_with_a_matching_snapshot() {
         let info = ImageInfo { width: 256, height: 256, format: vk::Format::D32_SFLOAT_S8_UINT.as_raw(), samples: 1, sampled: true };
         let layout = vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        let foto = Some((info.format, 256, 256, false));
-        assert!(copy_will_happen(Some(info), foto, layout));
-        // Sem foto, sem imagem conhecida, layout indefinido, formato ou tamanho diferente: não copia, não parte.
-        assert!(!copy_will_happen(Some(info), None, layout));
-        assert!(!copy_will_happen(None, foto, layout));
-        assert!(!copy_will_happen(Some(info), foto, vk::ImageLayout::UNDEFINED));
-        assert!(!copy_will_happen(Some(info), Some((vk::Format::D24_UNORM_S8_UINT.as_raw(), 256, 256, false)), layout));
-        assert!(!copy_will_happen(Some(info), Some((info.format, 128, 256, false)), layout));
-        // MSAA: a foto tem de ser a D32 do resolve, com o alvo do resolve pronto.
-        let msaa = ImageInfo { samples: 4, ..info };
-        let resolved = crate::depth::resolve::RESOLVED_FORMAT.as_raw();
-        assert!(copy_will_happen(Some(msaa), Some((resolved, 256, 256, true)), layout));
-        assert!(!copy_will_happen(Some(msaa), Some((resolved, 256, 256, false)), layout));
-        assert!(!copy_will_happen(Some(msaa), Some((info.format, 256, 256, true)), layout));
+        let foto = (info.format, 256, 256, false);
+        assert!(copy_fits(info, foto, layout, true));
+        assert!(copy_fits(info, foto, layout, false), "sem MSAA é uma cópia: o resolve não entra");
+        // Layout indefinido, formato ou tamanho diferente: não copia, não parte.
+        assert!(!copy_fits(info, foto, vk::ImageLayout::UNDEFINED, true));
+        assert!(!copy_fits(info, (vk::Format::D24_UNORM_S8_UINT.as_raw(), 256, 256, false), layout, true));
+        assert!(!copy_fits(info, (info.format, 128, 256, false), layout, true));
+    }
+
+    #[test]
+    fn an_msaa_resolve_only_goes_into_the_games_commands_when_it_keeps_their_state() {
+        let info = ImageInfo { width: 256, height: 256, format: vk::Format::D24_UNORM_S8_UINT.as_raw(), samples: 4, sampled: true };
+        let layout = vk::ImageLayout::GENERAL;
+        assert!(copy_fits(info, (info.format, 256, 256, true), layout, true));
+        assert!(!copy_fits(info, (info.format, 256, 256, false), layout, true), "a foto ainda não recebe resolve");
+        // O resolve por desenho trocaria o pipeline e os descritores do jogo: ele espera o present.
+        assert!(!copy_fits(info, (info.format, 256, 256, true), layout, false));
+        assert!(!copy_fits(info, (vk::Format::D32_SFLOAT.as_raw(), 256, 256, true), layout, false));
     }
 }

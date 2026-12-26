@@ -8,8 +8,10 @@
 //! desenha), `DYN_ATTACH_PNEXT` (estrutura encadeada que a layer não conhece no anexo de cor: não partir), `DYN_FEEDBACK_LOOP`
 //! (`VkAttachmentFeedbackLoopInfoEXT` em todos os anexos, como o DXVK 3: partir e repeti-la), `DYN_STENCIL_DONTCARE` (anexo de
 //! estêncil separado `DONT_CARE`), `DYN_COLOR_TRANSIENT` (cor transitória `DONT_CARE`: não dá para preservar, não partir), `DYN_DEPTH_FORMAT=d24|d16`
-//! (formato da profundidade; com `DYN_MSAA`, a foto resolvida da layer é D32 e o formato publicado tem de ser o dela) e
-//! `DYN_RECREATE=N` (um passe só, sem limpezas no meio, e a profundidade destruída e recriada a cada N quadros, depois de um quadro sem cena).
+//! (formato da profundidade; com `DYN_MSAA`, a foto resolvida da layer e o formato publicado têm de concordar),
+//! `DYN_RECREATE=N` (um passe só, sem limpezas no meio, e a profundidade destruída e recriada a cada N quadros, depois de um quadro sem cena) e
+//! `DYN_KEEP_STATE` (depois da cena, outro passe apaga a cor e desenha sem ligar nada de novo, como o DXVK: o que a layer grava entre os
+//! dois não pode trocar o pipeline, o viewport nem os descritores do aplicativo; readback do pixel final).
 
 use ash::{ext, khr, vk};
 use std::ffi::CStr;
@@ -38,6 +40,11 @@ fn samples() -> vk::SampleCountFlags {
 
 fn flag(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|v| v != "0")
+}
+
+/// O pixel do triângulo, (0,2; 0,6; 0,9), em BGRA.
+fn is_triangle_color(px: [u8; 4]) -> bool {
+    px[0].abs_diff(230) <= 2 && px[1].abs_diff(153) <= 2 && px[2].abs_diff(51) <= 2 && px[3] == 255
 }
 
 /// `DYN_RECREATE=N`: a cada N quadros a profundidade é destruída e recriada, como um motor faz ao trocar de cena. O aplicativo
@@ -138,7 +145,7 @@ unsafe fn run() {
                     .image_color_space(vk::ColorSpaceKHR::SRGB_NONLINEAR)
                     .image_extent(SIZE)
                     .image_array_layers(1)
-                    .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST | if flag("DYN_COLOR_DONTCARE") { vk::ImageUsageFlags::TRANSFER_SRC } else { vk::ImageUsageFlags::empty() })
+                    .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST | if flag("DYN_COLOR_DONTCARE") || flag("DYN_KEEP_STATE") { vk::ImageUsageFlags::TRANSFER_SRC } else { vk::ImageUsageFlags::empty() })
                     .pre_transform(vk::SurfaceTransformFlagsKHR::IDENTITY)
                     .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
                     .present_mode(vk::PresentModeKHR::FIFO)
@@ -252,11 +259,14 @@ unsafe fn run() {
             (vk::Image::null(), vk::DeviceMemory::null(), vk::ImageView::null())
         };
 
-        // Readback da cor (`DYN_COLOR_DONTCARE`): copia a imagem do swapchain para um buffer visível à CPU depois do
-        // passe, para conferir o pixel que só os desenhos da primeira metade tocaram.
+        // Readback da cor (`DYN_COLOR_DONTCARE` e `DYN_KEEP_STATE`): copia a imagem do swapchain para um buffer visível à CPU depois do
+        // último passe, para conferir a cor final.
         let color_dontcare = flag("DYN_COLOR_DONTCARE");
+        let keep_state = flag("DYN_KEEP_STATE");
+        assert!(!keep_state || !(color_dontcare || color_transient), "DYN_KEEP_STATE não combina com DYN_COLOR_DONTCARE nem DYN_COLOR_TRANSIENT");
+        let readback = color_dontcare || keep_state;
         let readback_size = u64::from(SIZE.width) * u64::from(SIZE.height) * 4;
-        let (readback_buffer, readback_memory) = if color_dontcare {
+        let (readback_buffer, readback_memory) = if readback {
             let buffer = device.create_buffer(&vk::BufferCreateInfo::default().size(readback_size).usage(vk::BufferUsageFlags::TRANSFER_DST).sharing_mode(vk::SharingMode::EXCLUSIVE), None).unwrap();
             let req = device.get_buffer_memory_requirements(buffer);
             let type_index = (0..memory.memory_type_count)
@@ -332,6 +342,9 @@ unsafe fn run() {
         let query = std::env::var_os("DYN_QUERY").is_some_and(|v| v != "0");
         let query_pool = if query { Some(device.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::OCCLUSION).query_count(1), None).expect("pool de consultas")) } else { None };
         let recreate = recreate_every();
+        // A profundidade do segundo passe de `DYN_KEEP_STATE`: outra imagem, com um desenho só, para o ponto de captura da layer continuar
+        // sendo o fim da cena.
+        let overlay = keep_state.then(&create_depth);
         for frame in 0..FRAMES {
             let new_depth = frame == 0 || recreate.is_some_and(|n| frame % n == 0);
             if new_depth && frame > 0 {
@@ -438,7 +451,16 @@ unsafe fn run() {
                 }
                 device.cmd_end_rendering(cb);
             }
-            if color_dontcare {
+            if let Some((overlay_image, _, overlay_view)) = overlay {
+                device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(overlay_image, depth_aspect, vk::ImageLayout::UNDEFINED, vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)]);
+                let overlay_attachment = vk::RenderingAttachmentInfo { image_view: overlay_view, ..depth_attachment };
+                let overlay_info = vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&color_attachment).depth_attachment(&overlay_attachment);
+                // Apaga a cor e desenha: o pipeline, o viewport e o recorte são os que o aplicativo ligou no passe da cena.
+                device.cmd_begin_rendering(cb, &overlay_info);
+                device.cmd_draw(cb, 3, 1, 0, 0);
+                device.cmd_end_rendering(cb);
+            }
+            if readback {
                 device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(color, vk::ImageAspectFlags::COLOR, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL)]);
                 device.cmd_copy_image_to_buffer(
                     cb,
@@ -465,18 +487,18 @@ unsafe fn run() {
             let _ = swapchain_fn.queue_present(queue, &vk::PresentInfoKHR::default().wait_semaphores(&signals).swapchains(&swapchains).image_indices(&indices));
             device.wait_for_fences(&[fence], true, u64::MAX).unwrap();
             device.reset_fences(&[fence]).unwrap();
-            if color_dontcare && frame == FRAMES - 1 {
+            if readback && frame == FRAMES - 1 {
                 let ptr = device.map_memory(readback_memory, 0, readback_size, vk::MemoryMapFlags::empty()).unwrap() as *const u8;
                 let pixel = |x: usize, y: usize| {
                     let offset = (y * SIZE.width as usize + x) * 4;
                     [*ptr.add(offset), *ptr.add(offset + 1), *ptr.add(offset + 2), *ptr.add(offset + 3)]
                 };
-                // O triângulo pinta (0.2, 0.6, 0.9): em BGRA, [230, 153, 51, 255]. O canto (200, 200) só foi desenhado
-                // antes da limpeza; o (8, 8) foi desenhado nas duas metades.
+                // `DYN_COLOR_DONTCARE`: o canto (200, 200) só foi desenhado antes da limpeza; o (8, 8), nas duas metades. `DYN_KEEP_STATE`:
+                // os dois só pelo segundo passe.
                 let (corner, center) = (pixel(200, 200), pixel(8, 8));
                 println!("dynamic_clear: cor final canto BGRA={corner:?} centro BGRA={center:?}");
                 for (name, px) in [("canto", corner), ("centro", center)] {
-                    assert!(px[0].abs_diff(230) <= 2 && px[1].abs_diff(153) <= 2 && px[2].abs_diff(51) <= 2 && px[3] == 255, "cor final do {name} errada: {px:?}");
+                    assert!(is_triangle_color(px), "cor final do {name} errada: {px:?}");
                 }
                 device.unmap_memory(readback_memory);
             }
@@ -507,7 +529,12 @@ unsafe fn run() {
             device.destroy_image(transient_image, None);
             device.free_memory(transient_memory, None);
         }
-        if color_dontcare {
+        if let Some((image, memory, view)) = overlay {
+            device.destroy_image_view(view, None);
+            device.destroy_image(image, None);
+            device.free_memory(memory, None);
+        }
+        if readback {
             device.destroy_buffer(readback_buffer, None);
             device.free_memory(readback_memory, None);
         }

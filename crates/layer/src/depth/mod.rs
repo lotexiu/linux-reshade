@@ -254,7 +254,7 @@ pub(crate) struct Snapshot {
     pub format: vk::Format,
     pub width: u32,
     pub height: u32,
-    /// Se a foto é o resultado de um resolve de profundidade MSAA: a view e o framebuffer onde o resolve desenha.
+    /// Se a foto recebe o resolve de uma profundidade MSAA: a view e os framebuffers por onde ele a grava.
     pub resolve: Option<resolve::ResolveTarget>,
 }
 
@@ -274,6 +274,8 @@ pub struct Depth {
     /// Layout atual de cada imagem de profundidade (depois do último envio à fila).
     pub(crate) image_layouts: Mutex<HashMap<u64, i32>>,
     pub(crate) next: NextFns,
+    /// Um passe de renderização do dispositivo pode resolver a profundidade (ver `resolve`).
+    pub(crate) depth_resolve: bool,
     pub(crate) images: Mutex<HashMap<u64, ImageInfo>>,
     /// view -> imagem (só views de imagens de profundidade).
     pub(crate) views: Mutex<HashMap<u64, u64>>,
@@ -387,6 +389,7 @@ pub struct Policy {
 pub(crate) struct Live {
     pub image: u64,
     pub format: i32,
+    pub samples: u32,
     pub width: u32,
     pub height: u32,
 }
@@ -404,7 +407,7 @@ unsafe fn load<T: Copy>(gdpa: vk::PFN_vkGetDeviceProcAddr, device: vk::Device, n
 }
 
 impl Depth {
-    pub fn new(gdpa: vk::PFN_vkGetDeviceProcAddr, device: vk::Device) -> Self {
+    pub fn new(gdpa: vk::PFN_vkGetDeviceProcAddr, device: vk::Device, depth_resolve: bool) -> Self {
         let flag = |name: &str| std::env::var_os(name).is_some_and(|v| v != "0");
         // Armado pela variável de ambiente ou pelo marcador que o app de controle deixa para jogos cujo preset usa profundidade.
         let armed = flag("LINUX_RESHADE_DEPTH") || ipc::depth_arm_wanted(&crate::status::game_id());
@@ -438,6 +441,7 @@ impl Depth {
             formats: Mutex::new(HashMap::new()),
             image_layouts: Mutex::new(HashMap::new()),
             next,
+            depth_resolve: depth_resolve && !flag("LINUX_RESHADE_TEST_MSAA_DRAW"),
             images: Mutex::new(HashMap::new()),
             views: Mutex::new(HashMap::new()),
             transient_images: Mutex::new(std::collections::HashSet::new()),
@@ -695,7 +699,7 @@ mod tests {
         unsafe extern "system" fn no_next(_: vk::Device, _: *const std::ffi::c_char) -> vk::PFN_vkVoidFunction {
             None
         }
-        Depth::new(no_next, vk::Device::null())
+        Depth::new(no_next, vk::Device::null(), true)
     }
 
     /// Criar, destruir e reusar o mesmo handle: o objeto novo não herda registro nenhum do velho.
@@ -712,7 +716,7 @@ mod tests {
         depth.screen.add_framebuffer(102, &[101]);
         depth.screen.add_render_pass(103, vec![LoadOp::Clear]);
         assert!(depth.screen.is_image(100, || true));
-        *depth.live.lock_recover() = Some(Live { image: 100, format: 0, width: 8, height: 4 });
+        *depth.live.lock_recover() = Some(Live { image: 100, format: 0, samples: 1, width: 8, height: 4 });
         *depth.chosen.lock_recover() = Some(Chosen { image: 100, format: 0, layout: 1, width: 8, height: 4, linear: false });
         depth.watched_image.store(100, Ordering::Relaxed);
 

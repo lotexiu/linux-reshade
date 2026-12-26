@@ -266,7 +266,9 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         // Um pedido da pessoa (passe ou limpeza) manda; senão a regra da limpeza; senão a do passe (jogos sem limpezas que se
         // possa partir, como os de passes de renderização clássicos).
         let msaa = c.samples > 1;
-        // Uma imagem MSAA só serve resolvida: a foto depois de TODOS os passes (o último vale), sem a regra de limpeza.
+        // Uma imagem MSAA só serve resolvida: a foto depois de TODOS os passes (o último vale), sem a regra de limpeza. Num dispositivo em que
+        // o resolve não pode ir no meio do quadro do jogo, ele sai só no present.
+        let resolve_fits = crate::depth::resolve::fits_game_commands(data);
         // Diagnóstico dos Xid 69: `LINUX_RESHADE_DEPTH_NO_SNAPSHOT=1` não parte passes nem copia a profundidade (os efeitos leem a imagem do
         // jogo, que pode estar velha ou limpa). Se os erros da GPU somem, a causa é a cópia dentro dos command buffers do jogo.
         let no_snapshot = !data.depth.snapshot_on();
@@ -291,27 +293,29 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             }
             state.1
         };
-        let wanted_pass = if no_snapshot { None } else if msaa { Some(ALL_PASSES) } else if wanted_clear.is_some() { None } else { pick.pass.or_else(auto_pass) };
+        let wanted_pass = if no_snapshot { None } else if msaa { resolve_fits.then_some(ALL_PASSES) } else if wanted_clear.is_some() { None } else { pick.pass.or_else(auto_pass) };
         // Modo cópia (o do ReShade): sempre há foto, e a cópia da hora dos efeitos a renova quando nenhuma regra copiou no quadro.
         let copy_live = data.depth.copy_on() && !no_snapshot && !msaa && c.sampled && c.layout != 0;
-        *data.depth.live.lock_recover() = copy_live.then_some(crate::depth::Live { image: c.image, format: c.format, width: c.width, height: c.height });
-        let snapshot = (wanted_pass.is_some() || wanted_clear.is_some() || copy_live).then_some(()).and_then(|()| {
+        // A imagem viva também serve de reserva do resolve MSAA no present.
+        let resolved = msaa && !no_snapshot;
+        *data.depth.live.lock_recover() = (copy_live || resolved).then_some(crate::depth::Live { image: c.image, format: c.format, samples: c.samples, width: c.width, height: c.height });
+        // O formato publicado aos efeitos é o da FOTO, não o da imagem do jogo.
+        let foto_format = crate::depth::resolve::photo_format(c.samples, c.format, resolve_fits);
+        let snapshot = (wanted_pass.is_some() || wanted_clear.is_some() || copy_live || resolved).then_some(()).and_then(|()| {
             // A foto: precisa da imagem da foto, e a imagem original precisa ter TRANSFER_SRC (armado). MSAA: foto de uma amostra.
-            let format = if msaa { crate::depth::resolve::RESOLVED_FORMAT } else { vk::Format::from_raw(c.format) };
-            unsafe { crate::depth::snapshot::ensure(data, format, c.width, c.height, msaa) }
+            unsafe { crate::depth::snapshot::ensure(data, vk::Format::from_raw(foto_format), c.width, c.height, msaa) }
         });
         match snapshot {
             Some(image) => {
                 data.depth.snapshot_pass.store(wanted_pass.unwrap_or(0), Ordering::Relaxed);
                 data.depth.snapshot_clear.store(wanted_clear.unwrap_or(0), Ordering::Relaxed);
                 // Antes da primeira foto a imagem não tem layout: os efeitos só a recebem depois.
-                if data.depth.snapshot_written.load(Ordering::Relaxed) || copy_live {
-                    // O formato publicado é o da FOTO: com MSAA ela é o resolve D32 da layer, não o D24/D16 do jogo.
-                    let foto_format = crate::depth::observe::published_snapshot_format(c.samples, c.format);
+                if data.depth.snapshot_written.load(Ordering::Relaxed) || copy_live || msaa {
                     chosen = Some(crate::depth::Chosen { image: image.as_raw(), format: foto_format, layout: vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL.as_raw(), width: c.width, height: c.height, linear: linear(foto_format) });
                 }
             }
-            None if c.sampled && c.layout != 0 => {
+            // Sem foto, os efeitos leem a imagem do jogo. A MSAA não serve: eles esperam uma amostra por pixel.
+            None if c.sampled && c.layout != 0 && !msaa => {
                 chosen = Some(crate::depth::Chosen { image: c.image, format: c.format, layout: c.layout, width: c.width, height: c.height, linear: linear(c.format) });
             }
             None => {}
