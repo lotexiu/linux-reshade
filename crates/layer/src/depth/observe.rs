@@ -64,7 +64,11 @@ pub fn unity_vote(clockwise: u32, counter_clockwise: u32) -> i32 {
 /// A orientação de cada imagem de profundidade (`true` = guardada de cabeça para baixo), pela soma dos votos dos quadros. Uma cena cheia
 /// decide no primeiro quadro; uma tela de carregamento, com meia dúzia de objetos, em poucos.
 #[derive(Debug, Default)]
-pub struct Orientations(HashMap<u64, (i32, Option<bool>)>);
+pub struct Orientations {
+    votes: HashMap<u64, (i32, Option<bool>)>,
+    /// A da última imagem que os efeitos usaram: uma imagem nova começa com ela, e a troca de cena não pisca enquanto os votos não chegam.
+    last: Option<bool>,
+}
 
 impl Orientations {
     /// Anota o voto de um quadro.
@@ -72,19 +76,24 @@ impl Orientations {
         if vote == 0 {
             return;
         }
-        let (sum, known) = self.0.entry(image).or_default();
+        let (sum, known) = self.votes.entry(image).or_default();
         *sum = (*sum + vote).clamp(-FIRM, FIRM);
         if sum.abs() >= DECISIVE {
             *known = Some(*sum > 0);
         }
     }
 
+    /// Os efeitos usam esta imagem.
+    pub fn used(&mut self, image: u64) {
+        self.last = self.of(image);
+    }
+
     pub fn of(&self, image: u64) -> Option<bool> {
-        self.0.get(&image).and_then(|(_, upside_down)| *upside_down)
+        self.votes.get(&image).and_then(|(_, upside_down)| *upside_down).or(self.last)
     }
 
     pub fn forget(&mut self, image: u64) {
-        self.0.remove(&image);
+        self.votes.remove(&image);
     }
 }
 
@@ -1171,6 +1180,18 @@ mod tests {
         assert_eq!(o.of(7), Some(false), "mudou de vez");
         o.forget(7);
         assert_eq!(o.of(7), None, "o identificador pode ser reusado por outra imagem");
+    }
+
+    #[test]
+    fn a_new_image_starts_with_the_orientation_of_the_last_one_in_use() {
+        let mut o = Orientations::default();
+        o.note(7, unity_vote(0, 900));
+        o.note(8, unity_vote(90, 0)); // outra imagem do quadro, que os efeitos não usam
+        o.used(7);
+        assert_eq!(o.of(9), Some(true), "a cena nova não pisca");
+        o.note(9, unity_vote(90, 0));
+        o.used(9);
+        assert_eq!((o.of(9), o.of(7)), (Some(false), Some(true)), "e passa a valer a dela assim que a cena aparece");
     }
 
     #[test]

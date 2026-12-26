@@ -490,7 +490,7 @@ Nenhum valor de `RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN` serve para as três telas; 
   `vkCmdSetFrontFace`/`vkCmdSetCullMode`), sem ler nenhum pixel. Desenhos sem descarte (interface, telas cheias) não votam.
 - **A decisão** (`observe::unity_vote` e `Orientations`): três quartos dos triângulos de um quadro para um lado são um voto, e os votos somam por
   imagem. Uma cena cheia decide no primeiro quadro; a tela de carregamento do Haste, com 4 objetos, em dois. Uma orientação firme só muda depois de
-  vários quadros seguidos do outro lado.
+  vários quadros seguidos do outro lado. Uma imagem nova começa com a da última usada, para a troca de cena não piscar.
 - **A correção**: a foto da profundidade sai espelhada (`vkCmdBlitImage` com o Y invertido no lugar de `vkCmdCopyImage`; com MSAA, o resolve cai
   numa imagem intermediária e é ela que se copia espelhada) quando a orientação guardada discorda da que os efeitos esperam, isto é, da definição com
   que os bundles foram compilados. Por isso um preset com `UPSIDE_DOWN=1` e outro sem dão a mesma imagem.
@@ -500,4 +500,5 @@ Nenhum valor de `RESHADE_DEPTH_INPUT_IS_UPSIDE_DOWN` serve para as três telas; 
   nativo), 2/189 no menu. Com a correção a profundidade ficou de pé em todas as medidas; sem ela, só na seleção sem anti-aliasing.
 - O decisor em shadow mode deduz a orientação pelo caminho da **cor** até a tela, e um gerador de quadros muda esse caminho: no Haste com o LSFG-VK
   ele afirma "de pé" com margem 3,0 enquanto a imagem está de cabeça para baixo. A dimensão `upside` dele não deve ser promovida.
+- O diagnóstico (`lrctl layers`) diz os votos, a orientação guardada, a que os efeitos esperam e quantas fotos saíram como estavam e espelhadas.
 - Falta conferir: um jogo da Unity que use a mesma imagem de profundidade nas duas orientações (a troca leva cerca de 9 quadros).

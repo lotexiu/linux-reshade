@@ -171,12 +171,14 @@ fn orientation_text(data: &DeviceData, c: &Candidate) -> String {
         None => "não sei",
     };
     format!(
-        "{} horários/{} anti-horários, guardada {}, efeitos esperam {}, cópia {}",
+        "{} horários/{} anti-horários, guardada {}, efeitos esperam {}, cópia {} (até agora {} como estavam, {} espelhadas)",
         c.clockwise,
         c.counter_clockwise,
         name(data.depth.stored_upside_down(c.image)),
         name(data.depth.effects_expect_upside()),
-        if data.depth.flip_for(c.image) { "espelhada" } else { "como está" }
+        if data.depth.flip_for(c.image) { "espelhada" } else { "como está" },
+        data.depth.photos[0].load(Ordering::Relaxed),
+        data.depth.photos[1].load(Ordering::Relaxed)
     )
 }
 
@@ -192,8 +194,8 @@ fn note_orientations(data: &DeviceData, candidates: &[Candidate]) {
 }
 
 /// Escreve no log a orientação da profundidade escolhida, quando ela muda.
-fn log_orientation(data: &DeviceData, active: Option<&Candidate>, frame: u64) {
-    let Some((c, upside_down)) = active.and_then(|c| Some((c, data.depth.stored_upside_down(c.image)?))) else { return };
+fn log_orientation(data: &DeviceData, c: &Candidate, frame: u64) {
+    let Some(upside_down) = data.depth.stored_upside_down(c.image) else { return };
     if data.depth.orientation_log.lock_recover().due(&(c.signature, upside_down), frame) {
         log!(
             "profundidade: {} está guardada {} (triângulos à vista: {} horários, {} anti-horários)",
@@ -287,7 +289,10 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         }
     }
     let active = candidates.iter().find(|c| c.chosen).cloned();
-    log_orientation(data, active.as_ref(), frame_now);
+    if let Some(c) = &active {
+        data.depth.orientations.lock_recover().used(c.image);
+        log_orientation(data, c, frame_now);
+    }
     let now_image = active.as_ref().map_or(0, |c| c.image);
     data.depth.watched_image.store(now_image, Ordering::Relaxed);
     if data.depth.last_image.swap(now_image, Ordering::Relaxed) != now_image {

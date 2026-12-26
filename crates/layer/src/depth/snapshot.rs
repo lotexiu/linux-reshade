@@ -182,6 +182,7 @@ pub(super) struct Source {
 pub(super) unsafe fn record(data: &DeviceData, cmd: vk::CommandBuffer, source: &Source, dst: vk::Image) -> bool {
     let format = vk::Format::from_raw(super::resolve::photo_format(source.samples, source.format.as_raw(), super::resolve::fits_game_commands(data)));
     let flip = data.depth.flip_for(source.image.as_raw()) && unsafe { can_flip(data, format) };
+    data.depth.photos[usize::from(flip)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if source.samples <= 1 {
         unsafe { record_copy(data, cmd, source, dst, flip) };
         return true;

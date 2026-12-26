@@ -581,6 +581,8 @@ pub struct Depth {
     pub(crate) auto_upside: bool,
     /// Como cada imagem de profundidade está guardada.
     pub(crate) orientations: Mutex<observe::Orientations>,
+    /// Fotos gravadas como a imagem está e espelhadas (diagnóstico).
+    pub(crate) photos: [AtomicU64; 2],
     /// A orientação já escrita no log.
     pub(crate) orientation_log: Mutex<change_log::ChangeLog<(ipc::DepthSignature, bool)>>,
     /// Como a cadeia em uso espera a profundidade (0 = não sei, 1 = de pé, 2 = de cabeça para baixo).
@@ -736,6 +738,7 @@ impl Depth {
             decision_log: Mutex::default(),
             auto_upside: std::env::var("LINUX_RESHADE_AUTO_UPSIDE").map_or_else(|_| unity_game(), |v| v != "0"),
             orientations: Mutex::default(),
+            photos: Default::default(),
             orientation_log: Mutex::default(),
             effects_upside: std::sync::atomic::AtomicU8::new(0),
             shadow: Mutex::new(shadow::ShadowDecider::default()),
