@@ -249,7 +249,16 @@ impl ParamSource for ChannelReader {
     }
 }
 
-/// Apaga os canais cujo status de layer não existe mais (o jogo fechou). Devolve quantos apagou.
+/// O sufixo da layer a que um arquivo de controle pertence: o canal, os pedidos de profundidade e o diagnóstico somem com o jogo.
+fn owner(name: &str) -> Option<&str> {
+    if let Some(rest) = name.strip_prefix(CHANNEL_PREFIX) {
+        return Some(rest);
+    }
+    let rest = ["depth-pick-", "depth-policy-", "depth-diag-"].iter().find_map(|kind| name.strip_prefix(kind))?;
+    rest.strip_suffix(".json").unwrap_or(rest).strip_prefix(LAYER_PREFIX)
+}
+
+/// Apaga os canais (e o que mais era de uma layer, ver [`owner`]) cujo status não existe mais: o jogo fechou. Devolve quantos apagou.
 pub fn prune() -> usize {
     prune_in(&state_dir())
 }
@@ -260,8 +269,7 @@ pub fn prune_in(dir: &Path) -> usize {
     let mut removed = 0;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        // O pedido de profundidade de um jogo (`depth-pick-<id da layer>`) também some com o jogo.
-        let Some(rest) = name.strip_prefix(CHANNEL_PREFIX).or_else(|| name.strip_prefix("depth-pick-layer-")) else { continue };
+        let Some(rest) = owner(&name) else { continue };
         if dir.join(format!("{LAYER_PREFIX}{rest}")).exists() {
             continue;
         }
@@ -416,5 +424,21 @@ mod tests {
         assert_eq!(prune_in(&d), 1);
         assert!(d.join("ctl-1-1").exists());
         assert!(!d.join("ctl-2-2").exists());
+    }
+
+    #[test]
+    fn prune_takes_every_file_of_a_closed_game_and_nothing_else() {
+        let d = dir("prune-owned");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("layer-1-1"), "").unwrap(); // a 1-1 está aberta; a 2-2 fechou
+        let of = |id: &str| ["ctl-{}", "depth-pick-layer-{}", "depth-policy-layer-{}", "depth-diag-layer-{}.json"].map(|name| name.replace("{}", id));
+        let shared = ["state", "daemon.lock", "stats-on", "depth-arm-Jogo", "depth-diag-outra-coisa"].map(String::from);
+        for name in of("1-1").iter().chain(&of("2-2")).chain(&shared) {
+            fs::write(d.join(name), "").unwrap();
+            File::options().write(true).open(d.join(name)).unwrap().set_modified(SystemTime::now() - Duration::from_secs(60)).unwrap();
+        }
+        assert_eq!(prune_in(&d), 4);
+        assert!(of("1-1").iter().chain(&shared).all(|name| d.join(name).exists()));
+        assert!(!of("2-2").iter().any(|name| d.join(name).exists()));
     }
 }
