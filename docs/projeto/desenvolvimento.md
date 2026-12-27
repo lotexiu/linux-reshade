@@ -39,6 +39,9 @@ scripts/package-test.sh  # instala os pacotes de dist/release em 7 distros limpa
 scripts/appimage.sh      # só um AppImage, desta máquina e para esta máquina
 ```
 
+**Lançar uma versão:** suba `version` no `Cargo.toml`, escreva `packaging/notas/v<versão>.md` e envie a tag `v<versão>`. A CI monta os
+pacotes, instala-os em três distros limpas e publica a release com essas notas. Se algo falhar, nada é publicado.
+
 O `package.sh` compila em contêineres, porque um programa só abre em distro com glibc pelo menos tão nova quanto a de quem o compilou: a
 layer sai do Debian 11 (`GLIBC_2.31`, a do runtime da Steam) e o resto do Ubuntu 24.04 (`GLIBC_2.39`). Ele leva só os efeitos que podem ser
 redistribuídos. O `appimage.sh` sem `--strict` inclui tudo o que estiver em `third_party/`: é para uso próprio, não para distribuir.

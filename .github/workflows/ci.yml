@@ -80,7 +80,6 @@ jobs:
         run: scripts/ci/run.sh ${{ matrix.sem-gui }}
   pacotes:
     # Só em tag: AppImage, .deb, .rpm, .tar.gz, extensão Flatpak e SHA256SUMS, os mesmos do scripts/package.sh local.
-    # Publicar a release continua sendo ato do dono.
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     steps:
@@ -89,7 +88,31 @@ jobs:
         env:
           ENGINE: docker
         run: scripts/package.sh
+      - name: instalar em distros limpas e aplicar um efeito
+        env:
+          ENGINE: docker
+        run: scripts/package-test.sh ubuntu2404 fedora44 arch-appimage
       - uses: actions/upload-artifact@v4
         with:
           name: pacotes
           path: dist/release/*
+  publicar:
+    # Criar a tag é o ato do dono: com os pacotes montados e testados, a release sai com as notas de packaging/notas/<tag>.md.
+    # Sem esse arquivo, nada é publicado.
+    needs: pacotes
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pacotes
+          path: pacotes
+      - name: conferir e publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd pacotes && sha256sum -c SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" pacotes/* --verify-tag --title "linux-reshade ${GITHUB_REF_NAME#v}" --notes-file "packaging/notas/$GITHUB_REF_NAME.md"
