@@ -123,3 +123,25 @@ pub struct HomeSnapshot {
     /// A última mensagem para o usuário; some na próxima ação.
     pub notice: Option<String>,
 }
+
+#[cfg(test)]
+mod caption_tests {
+    use super::*;
+
+    fn effect(name: &str, labels: &[&str]) -> EffectGroup {
+        let techniques = labels
+            .iter()
+            .map(|l| TechniqueView { id: TechId { name: (*l).into(), file: Some(format!("{name}.fx")) }, label: (*l).into(), file: format!("{name}.fx"), enabled: true, controls: Vec::new(), runtime: None, gpu_us: None, problem: None, key: String::new() })
+            .collect();
+        EffectGroup { file: format!("{name}.fx"), name: name.into(), techniques, controls: Vec::new(), macros: String::new() }
+    }
+
+    #[test]
+    fn the_second_line_only_exists_when_it_adds_something_to_the_file_name() {
+        assert_eq!(effect("Sepia", &["Sepia"]).caption(), None);
+        assert_eq!(effect("MartysMods_LAUNCHPAD", &["MartysMods_Launchpad"]).caption(), None, "só a caixa das letras muda");
+        assert_eq!(effect("Vazio", &[" "]).caption(), None);
+        assert_eq!(effect("DOF", &["Profundidade de campo"]).caption().as_deref(), Some("Profundidade de campo"));
+        assert_eq!(effect("Blur", &["Blur", "Horizontal", "Vertical"]).caption().as_deref(), Some("Horizontal · Vertical"));
+    }
+}
