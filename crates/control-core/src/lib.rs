@@ -3,6 +3,7 @@
 //!
 //! - [`action`]: as ações do usuário (ligar/desligar efeitos) sobre o estado compartilhado
 //! - [`analysis`]: o que cada efeito pede e se o runtime dá conta (lista "Adicionar efeito")
+//! - [`community`]: os efeitos do repositório do ReShade, baixados na primeira vez
 //! - [`compiler`]: compilação sob demanda dos efeitos por resolução, com cache
 //! - [`game_plan`]: do preset do jogo ao plano que a layer executa
 //! - [`games`]: o preset de cada jogo aberto vira o plano da layer dele
@@ -19,6 +20,7 @@ pub use i18n;
 pub mod action;
 pub mod analysis;
 mod util;
+pub mod community;
 pub mod compiler;
 pub mod doctor;
 pub mod flatpak;

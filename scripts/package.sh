@@ -4,7 +4,8 @@
 #   - a layer no Debian 11 (glibc 2.31): ela é carregada dentro dos jogos, no runtime da Steam;
 #   - o resto no Ubuntu 24.04 (glibc 2.39, GTK 4.14).
 # O conteúdo é o do commit atual (`git archive`): mudanças sem commit não entram. Só vão os efeitos que podem ser redistribuídos: os do
-# projeto (effects/) e o ReShade.fxh (CC0). Os outros do reshade-shaders têm licença própria, ou nenhuma: a pessoa baixa (docs/usuario/instalacao.md).
+# projeto (effects/) e o ReShade.fxh (CC0). Os outros do reshade-shaders têm licença própria, ou nenhuma: o programa os baixa na primeira vez
+# (crates/control-core/src/community.rs).
 #
 # Uso: scripts/package.sh       (JOBS=N limita as compilações em paralelo)
 set -euo pipefail

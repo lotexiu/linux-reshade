@@ -146,13 +146,12 @@ fn main() -> glib::ExitCode {
             let Some(state) = state.borrow_mut().take() else { return };
             apply_dark_theme();
             shared::icons::install();
-            // Analisa os efeitos em segundo plano (compila cada um uma vez): a lista de adicionar mostra os incompatíveis.
-            let _ = panel::start_analysis();
             // Quem abre o painel não precisa abrir um terminal: num pacote a camada do Vulkan é instalada para o usuário (a biblioteca vai
             // para uma pasta fixa, pois o AppImage monta noutra a cada execução) e o daemon é iniciado se não há um rodando.
             if !options.is_test_run() {
                 if control_core::install::is_packaged() {
                     let _ = control_core::install::first_run();
+                    control_core::community::download_if_missing();
                     if !control_core::install::layer_installed() {
                         let _ = control_core::install::install_layer();
                     }
@@ -160,6 +159,9 @@ fn main() -> glib::ExitCode {
                 control_core::install::ensure_desktop_entry();
                 control_core::install::ensure_daemon_current();
             }
+            // Analisa os efeitos em segundo plano (compila cada um uma vez): a lista de adicionar mostra os incompatíveis. Depois da primeira
+            // execução, que é quem cria as pastas onde eles estão.
+            let _ = panel::start_analysis();
             // Enquanto o painel está aberto o daemon também liga os atalhos globais (é aqui que se configuram e que o KDE pede a confirmação).
             if !options.is_test_run() {
                 if let Some(hold) = ipc::hold_panel_open() {

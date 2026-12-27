@@ -6,16 +6,16 @@ ReShade FX effects (.fx) in Vulkan games on Linux, and in Windows games through 
 
 PT-BR
 1. Abra o painel: "linux-reshade" no menu, o AppImage com dois cliques, ou bin/lrpanel nesta pasta.
-2. Na Steam, nas opções de inicialização do jogo:  LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 %command%
+2. Na Steam, nas opções de inicialização do jogo:  LINUX_RESHADE=1 %command%
 3. Abra o jogo, escolha-o no painel e adicione efeitos. Ctrl+Shift+F10 liga e desliga.
-Os efeitos da comunidade não vêm juntos (têm licenças próprias): veja em docs/usuario/instalacao.md, no repositório, como baixá-los.
+Na primeira vez, o painel baixa os efeitos do repositório oficial do ReShade (eles têm licenças próprias e não vêm no pacote).
 Jogos online com anti-cheat podem banir quem carrega uma layer. Use por sua conta e risco.
 Problemas: rode  lrctl doctor export relatorio.txt --yes  e anexe o arquivo em https://github.com/lotexiu/linux-reshade/issues
 
 EN
 1. Open the panel: "linux-reshade" in the menu, double-click the AppImage, or bin/lrpanel in this folder.
-2. On Steam, in the game's launch options:  LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 %command%
+2. On Steam, in the game's launch options:  LINUX_RESHADE=1 %command%
 3. Start the game, pick it in the panel and add effects. Ctrl+Shift+F10 toggles them.
-Community effects are not included (they have their own licenses): see docs/usuario/instalacao.md in the repository to download them.
+The first time, the panel downloads the effects from the official ReShade repository (they have their own licenses and are not included).
 Online games with anti-cheat may ban players who load a layer. Use at your own risk.
 Problems: run  lrctl doctor export report.txt --yes  and attach the file at https://github.com/lotexiu/linux-reshade/issues

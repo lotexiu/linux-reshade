@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="302" viewBox="0 0 760 302" font-family="system-ui, -apple-system, Segoe UI, Noto Sans, sans-serif" font-size="14">
+<text x="0" y="18" fill="#f0f6fc" font-size="16" font-weight="600">Tentativas em que o jogo caía</text>
+<text x="0" y="38" fill="#9198a1" font-size="13">Antes e depois das correções; barra cheia = todas as tentativas</text>
+<text x="0" y="72" fill="#f0f6fc" >Trocar um ajuste com o jogo aberto (Haste)</text>
+<text x="66" y="94" fill="#9198a1" text-anchor="end" font-size="13">antes</text>
+<path d="M78 82h256.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-256.0z" fill="#e07a45"/>
+<text x="346.0" y="94" fill="#f0f6fc" font-size="13" font-weight="600">10 de 20</text>
+<text x="66" y="114" fill="#9198a1" text-anchor="end" font-size="13">depois</text>
+<rect x="78" y="102" width="3" height="14" fill="#4c94e8"/>
+<text x="89" y="114" fill="#f0f6fc" font-size="13" font-weight="600">0 de 20</text>
+<path d="M77.5 79v40" stroke="#3d444d" stroke-width="1"/>
+<text x="0" y="150" fill="#f0f6fc" >Recriar a janela do jogo (teste próprio, 20 vezes por execução)</text>
+<text x="66" y="172" fill="#9198a1" text-anchor="end" font-size="13">antes</text>
+<path d="M78 160h451.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-451.0z" fill="#e07a45"/>
+<text x="541.0" y="172" fill="#f0f6fc" font-size="13" font-weight="600">35 de 40</text>
+<text x="66" y="192" fill="#9198a1" text-anchor="end" font-size="13">depois</text>
+<rect x="78" y="180" width="3" height="14" fill="#4c94e8"/>
+<text x="89" y="192" fill="#f0f6fc" font-size="13" font-weight="600">0 de 40</text>
+<path d="M77.5 157v40" stroke="#3d444d" stroke-width="1"/>
+<text x="0" y="228" fill="#f0f6fc" >Passar da abertura para o menu (ATLYSS)</text>
+<text x="66" y="250" fill="#9198a1" text-anchor="end" font-size="13">antes</text>
+<path d="M78 238h516.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-516.0z" fill="#e07a45"/>
+<text x="606.0" y="250" fill="#f0f6fc" font-size="13" font-weight="600">10 de 10</text>
+<text x="66" y="270" fill="#9198a1" text-anchor="end" font-size="13">depois</text>
+<rect x="78" y="258" width="3" height="14" fill="#4c94e8"/>
+<text x="89" y="270" fill="#f0f6fc" font-size="13" font-weight="600">0 de 5</text>
+<path d="M77.5 235v40" stroke="#3d444d" stroke-width="1"/>
+</svg>

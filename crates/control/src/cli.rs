@@ -18,6 +18,7 @@ usage: lrctl <command> [options]
   use inherit --layer <game>      the game goes back to following the choice for all
   current                         show the chosen effect
   effects                         list the effects that can be chosen by name
+  effects download                get the effects of the ReShade repository into your data folder
   layers                          show the games with the layer active: resolution, format, state
   doctor [--json]                 named checks (ok/warning/failure) with what to do: layer installed,
                                   data folder, compiler, daemon, open games, recent Xid
@@ -115,6 +116,8 @@ pub enum Command {
     Flatpak(FlatpakAction),
     Watch,
     Effects,
+    /// Baixa os efeitos do repositório do ReShade para a pasta de dados.
+    EffectsDownload,
     /// Mostra a configuração de pastas (`init: false`) ou prepara uma pasta de dados (`dir`, ou a padrão).
     Config { init: bool, dir: Option<PathBuf> },
     /// Escolhe o efeito (`Some`) ou desfaz a escolha (`None`). Com `layer`, só para aquele jogo.
@@ -377,6 +380,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         }
         "current" => no_args(Command::Current { layer }),
         "layers" => no_args(Command::Layers),
+        "effects" if tail.len() == 1 && tail[0] == "download" => Ok(Command::EffectsDownload),
         "effects" => no_args(Command::Effects),
         "watch" => no_args(Command::Watch),
         "config" => match tail {
@@ -413,6 +417,13 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_help_text_has_its_portuguese_translation() {
+        // A chave é o texto inteiro: um comando novo na ajuda, sem mexer na tradução, a fazia sair em inglês.
+        let key = USAGE.replace('\n', "\\n");
+        assert!(include_str!("../../i18n/locales/pt_BR.tsv").lines().any(|line| line.split('\t').next() == Some(&key)));
+    }
     use ipc::SelectionRead;
 
     fn args(list: &[&str]) -> Vec<String> {

@@ -27,8 +27,15 @@ impl Activity {
         Rc::new(Self { root, spinner, label })
     }
 
-    /// Os efeitos em compilação agora (vazio: esconde o indicador).
-    pub fn set(&self, names: &[String]) {
+    /// Os efeitos em compilação agora, e se os do ReShade estão sendo baixados (nada disso: esconde o indicador).
+    pub fn set(&self, names: &[String], downloading: bool) {
+        if downloading {
+            self.label.set_text(tr("Downloading the ReShade effects..."));
+            self.label.set_tooltip_text(Some(tr("They come from the official ReShade repository, only the first time")));
+            self.spinner.start();
+            self.root.set_visible(true);
+            return;
+        }
         if names.is_empty() {
             self.spinner.stop();
             self.root.set_visible(false);

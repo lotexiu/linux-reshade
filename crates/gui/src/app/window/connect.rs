@@ -140,7 +140,7 @@ impl Ui {
         // Lê o estado de tempos em tempos: jogos que abrem e fecham, o atalho global, o `lrctl`, o arquivo editado à mão.
         glib::timeout_add_local(REFRESH, move || match weak.upgrade() {
             Some(ui) => {
-                ui.activity.set(&crate::shared::activity::compiling(&ui.cache_dir));
+                ui.activity.set(&crate::shared::activity::compiling(&ui.cache_dir), control_core::community::downloading());
                 let t0 = std::time::Instant::now();
                 ui.home.borrow_mut().refresh();
                 let t1 = std::time::Instant::now();

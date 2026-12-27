@@ -68,7 +68,7 @@ pub fn first_run() -> Result<(), String> {
 }
 
 /// Copia `from` para dentro de `to` sem sobrescrever o que já existe.
-fn copy_tree(from: &Path, to: &Path) {
+pub(crate) fn copy_tree(from: &Path, to: &Path) {
     let Ok(entries) = std::fs::read_dir(from) else { return };
     let _ = std::fs::create_dir_all(to);
     for entry in entries.flatten() {

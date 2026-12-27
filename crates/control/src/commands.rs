@@ -338,6 +338,13 @@ pub fn run(command: Command, state: &ipc::Writer) -> ExitCode {
         Command::Proton { game, mode } => proton(game, mode),
         Command::Doctor { json } => doctor(json),
         Command::DoctorExport { path, json, yes } => doctor_export(path, json, yes),
+        Command::EffectsDownload => match control_core::community::download(&config::Config::load()) {
+            Ok(count) => {
+                println!("{}", fmt("{} effects downloaded from the ReShade repository", &[&count]));
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(e),
+        },
         Command::Effects => match Compiler::from_env() {
             Ok(compiler) => {
                 let available = compiler.available();

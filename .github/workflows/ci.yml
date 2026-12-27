@@ -78,24 +78,18 @@ jobs:
           key: ${{ matrix.distro }}-${{ hashFiles('Cargo.lock') }}
       - name: build, testes com lavapipe, manifesto e gate de glibc
         run: scripts/ci/run.sh ${{ matrix.sem-gui }}
-  appimage:
-    # Só em tag: conteúdo fixo (--strict) montado no Ubuntu 24.04 (piso de glibc declarado
-    # pelo gate), com checksum ao lado. Publicar a release continua sendo ato do dono.
+  pacotes:
+    # Só em tag: AppImage, .deb, .rpm, .tar.gz, extensão Flatpak e SHA256SUMS, os mesmos do scripts/package.sh local.
+    # Publicar a release continua sendo ato do dono.
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: dependências de sistema
-        run: sudo scripts/ci/install-deps.sh
-      - name: rust fixado (MSRV do painel)
-        run: scripts/ci/install-rust.sh
-      - name: AppImage de conteúdo fixo
+      - name: pacotes, compilados em contêineres
         env:
-          LINUX_RESHADE_GLIBC_MAX: "2.39"
-        run: scripts/appimage.sh --strict
+          ENGINE: docker
+        run: scripts/package.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: appimage
-          path: |
-            dist/*.AppImage
-            dist/*.AppImage.sha256
+          name: pacotes
+          path: dist/release/*

@@ -1,0 +1,36 @@
+name: Problema / Bug report
+description: Algo não funcionou como deveria · Something did not work
+body:
+  - type: input
+    id: jogo
+    attributes:
+      label: Jogo e como você o abre · Game and how you run it
+      placeholder: Hollow Knight, Steam, Proton 11
+    validations:
+      required: true
+  - type: textarea
+    id: aconteceu
+    attributes:
+      label: O que aconteceu, e o que você esperava · What happened, and what you expected
+      description: Uma imagem ajuda muito. Diga também se acontece sempre · A screenshot helps a lot. Say if it always happens
+    validations:
+      required: true
+  - type: textarea
+    id: relatorio
+    attributes:
+      label: Relatório · Report
+      description: |
+        Com o jogo aberto, rode `lrctl doctor export relatorio.txt --yes` (no AppImage: `./linux-reshade-*.AppImage --lrctl doctor export relatorio.txt --yes`) e arraste o arquivo para cá.
+        With the game running, run `lrctl doctor export report.txt --yes` and drop the file here.
+    validations:
+      required: true
+  - type: input
+    id: maquina
+    attributes:
+      label: Distro, placa de vídeo e driver · Distro, GPU and driver
+      placeholder: Ubuntu 26.04, RX 7600, Mesa 26.1
+  - type: dropdown
+    id: pacote
+    attributes:
+      label: Qual arquivo você baixou · Which file you downloaded
+      options: [AppImage, .deb, .rpm, .tar.gz, Compilei do fonte · Built from source]
