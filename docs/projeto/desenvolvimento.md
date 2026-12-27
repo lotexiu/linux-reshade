@@ -35,6 +35,7 @@ Uso do dia a dia: `lrctl on|off|toggle|status`, `lrctl layers` (jogos com a laye
 
 ```sh
 scripts/package.sh       # AppImage, .deb, .rpm, .tar.gz e extensão Flatpak em dist/release/ (precisa de podman ou docker)
+scripts/package-test.sh  # instala os pacotes de dist/release em 7 distros limpas (contêineres) e aplica efeitos num programa Vulkan
 scripts/appimage.sh      # só um AppImage, desta máquina e para esta máquina
 ```
 
@@ -59,7 +60,7 @@ redistribuídos. O `appimage.sh` sem `--strict` inclui tudo o que estiver em `th
 | `crates/i18n`, `crates/image-file` | traduções (en/pt-BR) e decodificação PNG/JPEG das texturas |
 | `tools/fx2spv` | compilador FX → bundle (C++, separado; baixa o `reshadefx` BSD-3 para `third_party/`) |
 | `effects/` | efeitos próprios que vêm com o programa |
-| `scripts/` | `dev.sh` (setup/doctor/build/smokes), `package.sh`, `appimage.sh`, `check-glibc.sh`, `ci/` |
+| `scripts/` | `dev.sh` (setup/doctor/build/smokes), `package.sh`, `package-test.sh`, `appimage.sh`, `check-glibc.sh`, `ci/` |
 | `dev/gnome-placement` | extensão do GNOME para posicionar janelas de teste (**desativada**: já derrubou o GNOME) |
 
 ## Testes
