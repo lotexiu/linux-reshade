@@ -231,8 +231,10 @@ impl AddEffectView {
         })
     }
 
-    /// Leva o foco ao campo de busca (ao abrir a página).
+    /// Leva o foco ao campo de busca (ao abrir a página), vazio: com a busca anterior nele, o nome do segundo efeito era digitado junto do
+    /// primeiro e a lista ficava vazia.
     pub fn focus_search(&self) {
+        self.search.set_text("");
         self.search.grab_focus();
     }
 
