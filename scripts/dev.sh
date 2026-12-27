@@ -728,6 +728,14 @@ cmd_smoke_dynamic() {
   outg="$(DYN_QUERY=bursts DYN_STENCIL_CLEAR=1 DYN_SECOND_SCENE=corner LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_BUNDLE="$ROOT/build/bundles/DepthView-{W}x{H}" LINUX_RESHADE_STATE_DIR="$tg" LINUX_RESHADE_LOG="$tg/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
   check "rajadas e a profundidade apagada depois: nenhum quadro ficou com a foto de outro" 'grep -q "dynamic_clear: 150 quadros" <<<"$outg" && grep -qE "com efeito: [0-9]+/[1-9][0-9]*;.*partidos/pulados: [1-9][0-9]*/[1-9][0-9]*; quadros com a foto de outro quadro: 0;" <<<"$(grep "partidos/pulados" "$tg/log.txt" | tail -1)"'
   check "rajadas e a profundidade apagada depois: a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" <<<"$outg"'
+  # A troca de câmera do Rocket League: por alguns quadros só há a limpeza do começo, e a cena vem depois dela. Copiar antes dessa limpeza seria
+  # entregar a profundidade do quadro anterior (e o contador não veria: a cópia é deste quadro, o que ela pega é que não).
+  local tn outn; tn="$(mktemp -d)"
+  LINUX_RESHADE_STATE_DIR="$tn" "$ROOT/target/release/lrctl" on >/dev/null
+  outn="$(DYN_LONE_CLEAR=1 DYN_STENCIL_CLEAR=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_BUNDLE="$ROOT/build/bundles/DepthView-{W}x{H}" LINUX_RESHADE_STATE_DIR="$tn" LINUX_RESHADE_LOG="$tn/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "só a limpeza do começo por alguns quadros: nenhum quadro ficou com a foto de outro" 'grep -q "dynamic_clear: 150 quadros" <<<"$outn" && grep -qE "com efeito: [0-9]+/[1-9][0-9]*;.*quadros com a foto de outro quadro: 0;" <<<"$(grep "partidos/pulados" "$tn/log.txt" | tail -1)"'
+  check "só a limpeza do começo por alguns quadros: a cópia nunca saiu antes dela" 'grep -q "capture=clear:2" "$tn/log.txt" && ! grep -q "capture=clear:1" "$tn/log.txt"'
+  check "só a limpeza do começo por alguns quadros: a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" <<<"$outn"'
   local td outd; td="$(mktemp -d)"
   outd="$(DYN_DONTCARE=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$td" LINUX_RESHADE_LOG="$td/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
   check "storeOp DONT_CARE: o passe foi partido e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$td/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outd"'

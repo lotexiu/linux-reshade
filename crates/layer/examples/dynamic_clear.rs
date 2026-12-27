@@ -16,7 +16,8 @@
 //! dois não pode trocar o pipeline, o viewport nem os descritores do aplicativo; readback do pixel final) e `DYN_WINDING=cw|ccw` (a cena só
 //! na metade de cima, com os triângulos à vista no sentido horário ou, como a Unity numa textura, no anti-horário; no fim lê de volta o que o
 //! efeito deixou em cima e embaixo da imagem apresentada) e `DYN_SECOND_SCENE=full|corner|flat` (depois da cena, outro passe apaga a
-//! profundidade e desenha por cima, na mesma cor: na tela toda, num canto, ou na tela toda com uma profundidade só).
+//! profundidade e desenha por cima, na mesma cor: na tela toda, num canto, ou na tela toda com uma profundidade só) e `DYN_LONE_CLEAR` (em 6
+//! de cada 20 quadros não há limpeza no meio do passe, só a do começo do quadro, como numa troca de câmera do Rocket League).
 //!
 //! `DYN_SESSIONS=N` roda tudo N vezes no mesmo processo, criando e destruindo a instância Vulkan a cada vez, como o Roblox ao entrar numa
 //! experiência. Com `DYN_PLAN_TEMPLATE` o app faz também o papel do app de controle: publica em cada sessão um plano com uma etapa a mais
@@ -411,6 +412,7 @@ unsafe fn run(session: usize) {
         // sendo o fim da cena.
         let overlay = keep_state.then(&create_depth);
         let second_scene = std::env::var("DYN_SECOND_SCENE").ok();
+        let lone_clear = std::env::var_os("DYN_LONE_CLEAR").is_some_and(|v| v != "0");
         for frame in 0..FRAMES {
             if frame == 5 {
                 publish_plan(session);
@@ -515,7 +517,7 @@ unsafe fn run(session: usize) {
                     device.cmd_draw(cb, 3, 1, 0, 0);
                 }
                 // Com `DYN_RECREATE` não há limpeza no meio: sem ponto de captura dentro do quadro, a layer copia a profundidade no present.
-                if recreate.is_none() {
+                if recreate.is_none() && !(lone_clear && frame % 20 >= 14) {
                     device.cmd_clear_attachments(cb, &clear_depth, &rect);
                     if color_dontcare {
                         // Depois da limpeza escolhida, só um canto é desenhado: o resto da cor final é o que a primeira metade

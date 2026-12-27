@@ -380,8 +380,11 @@ fn scene_is_whole(data: &DeviceData, image: u64) -> bool {
     if pick.pass.is_some() || pick.clear.is_some() {
         return false;
     }
-    let events = data.depth.frame.lock_recover().clear_events(image);
-    super::observe::scene_depth(&events) == super::observe::SceneDepth::Kept
+    let frame = data.depth.frame.lock_recover();
+    let (events, passes) = (frame.clear_events(image), frame.passes_of(image));
+    // Um passe que recomeça a imagem pode não estar entre as limpezas: com ele, as contas de desenhos não provam nada.
+    let after_the_clears = || super::observe::scene_pass(passes).is_none() && super::observe::drawn_after_the_clears(&events, passes.iter().map(|p| p.draws).sum());
+    super::observe::scene_depth(&events) == super::observe::SceneDepth::Kept || after_the_clears()
 }
 
 /// O command buffer da imagem `index` do swapchain para o que a layer grava antes dos efeitos.

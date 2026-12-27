@@ -329,11 +329,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
                 let name = |clear: Option<u32>| clear.map_or_else(|| "a do quadro atual".to_string(), |n| format!("antes da limpeza {n}"));
                 crate::log::log!("profundidade: a escolha automática mudou de {} para {} (desenhos antes de cada limpeza: {:?}; cobertura do fim do quadro: {})", name(from), name(to), clear_events.iter().map(|e| e.draws_before).collect::<Vec<_>>(), data.depth.coverage.lock_recover().text());
             }
-            // O quadro pode ter menos limpezas que o número escolhido (o Rocket League alterna entre 2 e 3, por exemplo): o pedido vale pelo que o
-            // último quadro teve (a última limpeza que existe), e a foto continua sendo gravada todo quadro. Antes a regra não copiava nesses quadros,
-            // a profundidade ficava congelada na foto antiga por 30 quadros e depois a escolha era largada e refeita (a profundidade ao vivo,
-            // errada, aparecia nos 8 quadros seguintes).
-            state.adopted.map(|n| if clear_count > 0 { n.min(clear_count as u32) } else { n })
+            state.adopted.map(|n| crate::depth::observe::clear_to_ask(n, &clear_events, c.draws))
         };
         // Um pedido da pessoa (passe ou limpeza) manda; senão a regra da limpeza; senão a do passe (jogos sem limpezas que se
         // possa partir, como os de passes de renderização clássicos).

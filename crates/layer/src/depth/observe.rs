@@ -654,9 +654,13 @@ pub enum SceneDepth {
     Unknown,
 }
 
-/// A primeira limpeza que vem depois de uma parte relevante dos desenhos do quadro (1/8 da maior ou mais, e pelo menos 32), entre as aceitas.
+/// Menos desenhos que isto não são uma cena.
+const SCENE_DRAWS: u32 = 32;
+
+/// A primeira limpeza que vem depois de uma parte relevante dos desenhos do quadro (1/8 da maior ou mais, e pelo menos `SCENE_DRAWS`), entre as
+/// aceitas.
 fn first_relevant(events: &[ClearEvent], accepted: impl Fn(usize) -> bool) -> Option<usize> {
-    let threshold = (events.iter().enumerate().filter(|(i, _)| accepted(*i)).map(|(_, e)| e.draws_before).max()? / 8).max(32);
+    let threshold = (events.iter().enumerate().filter(|(i, _)| accepted(*i)).map(|(_, e)| e.draws_before).max()? / 8).max(SCENE_DRAWS);
     events.iter().enumerate().position(|(i, e)| accepted(i) && e.draws_before >= threshold)
 }
 
@@ -689,6 +693,22 @@ pub fn scene_depth(events: &[ClearEvent]) -> SceneDepth {
 pub fn clear_still_holds(events: &[ClearEvent], adopted: u32, total: u32) -> bool {
     let after_the_last = total.saturating_sub(events.iter().map(|e| e.draws_before).sum());
     adopted.checked_sub(1).and_then(|index| events.get(index as usize)).is_some_and(|e| e.splittable && e.draws_before > after_the_last)
+}
+
+/// A cena do quadro foi desenhada depois da última limpeza, e nada relevante antes de nenhuma? Então a imagem do fim do quadro a tem inteira.
+/// `total` = desenhos do quadro na imagem. É o quadro do Rocket League numa troca de câmera: uma limpeza só, no começo.
+pub fn drawn_after_the_clears(events: &[ClearEvent], total: u32) -> bool {
+    let before: u32 = events.iter().map(|e| e.draws_before).sum();
+    !events.is_empty() && before < SCENE_DRAWS && total.saturating_sub(before) >= SCENE_DRAWS
+}
+
+/// A limpeza a pedir ao próximo quadro, com `adopted` (de 1) em uso e as limpezas do último. Ele pode ter tido menos que o número adotado (o
+/// Rocket League alterna entre 2 e 3, por exemplo): vale então a última que existe, e a foto segue sendo gravada todo quadro. Menos quando ela
+/// está no começo e a cena vem depois: copiar ali daria aos efeitos a profundidade que sobrou do quadro anterior. O pedido fica como está, e no
+/// quadro em que ele não acontecer a cópia da hora dos efeitos pega a cena inteira.
+pub fn clear_to_ask(adopted: u32, events: &[ClearEvent], total: u32) -> u32 {
+    let last = u32::try_from(events.len()).unwrap_or(u32::MAX);
+    if last == 0 || drawn_after_the_clears(events, total) { adopted } else { adopted.min(last) }
 }
 
 /// A limpeza que a regra automática adotou, com histerese: a escolha só muda depois de vários quadros seguidos pedindo a mesma coisa.
@@ -855,6 +875,24 @@ mod tests {
         assert!(!clear_still_holds(&small, 0, 24));
         assert!(!clear_still_holds(&small[..1], 2, 24));
         assert!(!clear_still_holds(&[(0, true), (22, false)], 2, 24));
+    }
+
+    #[test]
+    fn a_frame_with_only_the_opening_clear_does_not_ask_for_a_copy_before_it() {
+        // Rocket League num replay (27/12/2026): numa troca de câmera o quadro só tem a limpeza do começo, e a cena vem depois dela.
+        let (cut, play) = (erasing(&[(0, true)]), stencil_after_the_first(&[(0, true), (211, true)]));
+        assert!(drawn_after_the_clears(&cut, 469));
+        assert_eq!(clear_to_ask(2, &cut, 469), 2);
+        // Com menos limpezas que o número adotado, mas com a cena antes da última: é ela.
+        assert_eq!(clear_to_ask(3, &play, 469), 2);
+        assert_eq!(clear_to_ask(2, &play, 469), 2);
+        assert_eq!(clear_to_ask(2, &erasing(&[(500, true)]), 510), 1);
+        // Uma cena apagada antes do fim, ou uma tela quase vazia, não é uma cena inteira; sem nenhuma limpeza não se sabe.
+        assert!(!drawn_after_the_clears(&play, 469));
+        assert!(!drawn_after_the_clears(&erasing(&[(0, true), (22, true)]), 24));
+        assert!(!drawn_after_the_clears(&cut, 31));
+        assert!(!drawn_after_the_clears(&[], 469));
+        assert_eq!(clear_to_ask(2, &[], 469), 2);
     }
 
     /// O mesmo que `erasing`, com as limpezas depois da primeira só de estêncil.
