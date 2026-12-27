@@ -28,6 +28,7 @@ fn quit_when_output_closes() {
 }
 
 fn main() -> ExitCode {
+    control_core::install::restore_outer_library_path();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = match cli::parse(&args) {
         Ok(c) => c,

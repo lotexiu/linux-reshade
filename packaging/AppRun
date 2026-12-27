@@ -4,6 +4,9 @@
 HERE="$(dirname "$(readlink -f "${0}")")"
 export APPDIR="${APPDIR:-$HERE}"
 export PATH="$HERE/usr/bin:$PATH"
+# As bibliotecas do AppImage valem só para os programas dele: o painel e o lrctl devolvem o valor de fora (guardado aqui) ao abrir, para os
+# programas do sistema que eles chamam, como o `flatpak`, não as carregarem no lugar das suas.
+export LINUX_RESHADE_OUTER_LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
 export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 # Uma biblioteca que este sistema não tem e que o AppImage leva de reserva (ver scripts/appimage.sh).
 if [ -d "$HERE/usr/lib/reserva" ]; then

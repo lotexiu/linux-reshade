@@ -11,6 +11,27 @@ const LAYER_LIB: &str = "liblinux_reshade_layer.so";
 const MANIFEST_NAME: &str = "VK_LAYER_LOTEXIU_linux_reshade.json";
 const AUTOSTART_NAME: &str = "linux-reshade-daemon.desktop";
 
+/// Onde o `AppRun` guarda o `LD_LIBRARY_PATH` que a pessoa tinha (vazio se não tinha). Só existe dentro do AppImage.
+const OUTER_LIBRARY_PATH: &str = "LINUX_RESHADE_OUTER_LD_LIBRARY_PATH";
+
+/// Dentro do AppImage, devolve o `LD_LIBRARY_PATH` de fora. Sem isso, os programas do sistema que o painel e o daemon chamam (`flatpak`,
+/// `curl`, o navegador) carregam as bibliotecas do AppImage, mais antigas que as deles, e nem abrem: o painel dizia que não há Flatpak.
+/// Este processo não perde nada: o carregador lê a variável uma vez, antes do `main`, e os programas do AppImage acham as suas pelo RUNPATH.
+///
+/// Chame na primeira linha do `main`, antes de qualquer thread.
+pub fn restore_outer_library_path() {
+    let Some(outer) = std::env::var_os(OUTER_LIBRARY_PATH) else { return };
+    // SAFETY: primeira linha do `main`: nenhuma outra thread existe para ler o ambiente ao mesmo tempo.
+    unsafe {
+        if outer.is_empty() {
+            std::env::remove_var("LD_LIBRARY_PATH");
+        } else {
+            std::env::set_var("LD_LIBRARY_PATH", outer);
+        }
+        std::env::remove_var(OUTER_LIBRARY_PATH);
+    }
+}
+
 fn data_dir() -> PathBuf {
     paths::data_home().unwrap_or_else(|| PathBuf::from("."))
 }

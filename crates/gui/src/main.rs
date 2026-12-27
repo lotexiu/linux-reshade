@@ -119,6 +119,7 @@ fn apply_dark_theme() {
 }
 
 fn main() -> glib::ExitCode {
+    control_core::install::restore_outer_library_path();
     count_gtk_warnings();
     let options = match parse_args() {
         Ok(o) => o,

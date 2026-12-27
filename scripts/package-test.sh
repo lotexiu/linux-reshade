@@ -18,6 +18,7 @@ if [ "${1:-}" = "--dentro" ]; then
     rpm) if command -v dnf >/dev/null; then dnf install -y -q ./linux-reshade-*.rpm mesa-vulkan-drivers vulkan-tools xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon procps-ng >/tmp/inst.log 2>&1
          else zypper -q -n --no-gpg-checks install --allow-unsigned-rpm ./linux-reshade-*.rpm Mesa-vulkan-device-select libvulkan_lvp vulkan-tools xvfb-run xauth dbus-1-daemon curl tar gzip procps >/tmp/inst.log 2>&1; fi || { tail -8 /tmp/inst.log; exit 1; } ;;
     appimage|tar) pacman -Syu --noconfirm --needed vulkan-swrast vulkan-tools xorg-server-xvfb xorg-xauth dbus fontconfig ttf-dejavu >/tmp/inst.log 2>&1 || { tail -5 /tmp/inst.log; exit 1; }
+         pacman -S --noconfirm --needed flatpak >>/tmp/inst.log 2>&1
          [ "$kind" = appimage ] || { pacman -S --noconfirm --needed gtk4 >>/tmp/inst.log 2>&1; mkdir -p /opt/lr; tar -xzf linux-reshade-*-x86_64.tar.gz -C /opt/lr --strip-components=1; } ;;
   esac
   export APPIMAGE_EXTRACT_AND_RUN=1
@@ -38,6 +39,8 @@ if [ "${1:-}" = "--dentro" ]; then
   ok "baixou os efeitos do ReShade" '[ "$(ls $data/Shaders/reshade-shaders/*.fx | wc -l)" -ge 20 ]'
   ok "lista os efeitos do projeto e os baixados" 'lrctl effects >/tmp/efeitos.txt; grep -q "^BasicSharpen " /tmp/efeitos.txt && grep -q "^LR_GI " /tmp/efeitos.txt && grep -q "^Deband " /tmp/efeitos.txt'
   ok "a ajuda e o doctor respondem" 'lrctl doctor >/tmp/doctor.txt 2>&1; [ "$(wc -l </tmp/doctor.txt)" -ge 5 ]'
+  # O flatpak do sistema usa as bibliotecas do sistema: com as do AppImage no caminho ele nem abre, e o painel diz que não há Flatpak.
+  ! command -v flatpak >/dev/null || ok "enxerga o Flatpak do sistema" 'lrctl flatpak list >/tmp/flatpak.txt 2>&1 && ! grep -qiE "não está instalado|not installed" /tmp/flatpak.txt'
   game() { LINUX_RESHADE=1 LINUX_RESHADE_LOG=/tmp/layer$1.log vkcube >/tmp/vkcube.log 2>&1 & game=$!; sleep 3; }
   applied() { for _ in $(seq 40); do lrctl layers | grep -qE "^vkcube .* pronto" && grep -q "bundle carregado: .*/$1-" /tmp/layer$2.log && return; sleep 0.5; done; return 1; }
   game 1
