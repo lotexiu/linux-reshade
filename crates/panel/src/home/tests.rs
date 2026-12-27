@@ -363,6 +363,8 @@ fn choosing_the_game_changes_what_is_shown_and_an_unknown_id_is_ignored() {
 #[test]
 fn the_global_enable_switch_goes_through_the_shared_state() {
     let (mut h, _) = home(env("switch"), vec![]);
+    assert!(h.snapshot().enabled, "os efeitos nascem ligados");
+    h.set_enabled(false);
     assert!(!h.snapshot().enabled);
     h.set_enabled(true);
     assert!(h.snapshot().enabled);

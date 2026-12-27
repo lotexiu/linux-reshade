@@ -244,7 +244,7 @@ mod tests {
         let s = m.snapshot();
         assert_eq!(s.effects, ["Sepia"]);
         assert_eq!(s.selection, Selection::None);
-        assert!(s.controls.is_empty() && !s.enabled && s.notice.is_none());
+        assert!(s.controls.is_empty() && s.enabled && s.notice.is_none());
     }
 
     #[test]
@@ -308,14 +308,14 @@ mod tests {
     fn a_change_made_from_outside_shows_up_on_the_next_refresh() {
         let (mut m, root) = model(env("outside"), game(1280, 720));
         m.select_effect("Sepia");
-        // Outro processo (o lrctl) altera o parâmetro e liga os efeitos.
+        // Outro processo (o lrctl) altera o parâmetro e desliga os efeitos.
         let other = ipc::Writer::create_at(&root.join("state-dir/state")).unwrap();
         let bundle = Bundle::load(&golden()).unwrap();
         params::set(&bundle, &other, "Strength", &[0.6]).unwrap();
-        other.set_effects_enabled(true);
-        assert!(!m.snapshot().enabled, "ainda não olhou");
+        other.set_effects_enabled(false);
+        assert!(m.snapshot().enabled, "ainda não olhou");
         m.refresh();
-        assert!(m.snapshot().enabled);
+        assert!(!m.snapshot().enabled);
         assert!((m.snapshot().controls[0].value[0] - 0.6).abs() < 1e-6);
     }
 
