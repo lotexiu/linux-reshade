@@ -1,6 +1,13 @@
 //! O que acontece a cada present: aplicar a cadeia (`process`) e as consultas sobre os swapchains.
 
 use super::*;
+use vk_layer::guard::MutexRecover as _;
+
+/// Atraso de teste da thread de criação (ver o uso em `process`); lido uma vez só.
+fn test_build_delay() -> Option<std::time::Duration> {
+    static DELAY: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
+    *DELAY.get_or_init(|| std::env::var("LINUX_RESHADE_TEST_BUILD_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()).filter(|ms| *ms > 0).map(std::time::Duration::from_millis))
+}
 
 /// Trata um present: atualiza o estado do efeito do swapchain (sempre) e, com os efeitos ligados,
 /// aplica o efeito. Devolve o semáforo que o present deve esperar no lugar dos originais; `None`
@@ -15,23 +22,40 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
     }
     unsafe {
         reap_semaphores(&data.device, false);
+        // Cadeias aposentadas por fence que não sinalizou: destruídas assim que sinalizarem.
+        reap_retired_chains(&data.device, false);
         let swapchain = *info.p_swapchains;
         let index = *info.p_image_indices as usize;
 
-        let mut swapchains = data.swapchains.lock().unwrap();
-        let fx = swapchains.get_mut(&swapchain.as_raw())?;
-        CHAIN_BUILDING.store(matches!(fx.fx, Fx::Building(_)), std::sync::atomic::Ordering::Relaxed);
+        // O mutex do mapa só acha o swapchain; quem serializa o present é o mutex dele. Os outros
+        // swapchains (e o destroy deles) não esperam a carga de bundle, a fence ou o envio daqui.
+        let fx_arc = data.swapchains.lock_recover().get(&swapchain.as_raw()).cloned()?;
 
         // Mesmo com os efeitos desligados: é aqui que se descobre que falta um bundle para esta
-        // resolução, e o app de controle só sabe a tempo de compilá-lo se a layer avisar já.
+        // resolução, e o app de controle só sabe a tempo de compilá-lo se a layer avisar já. A
+        // resolução lê o disco, então roda sem nenhum lock de swapchain; a aplicação, sob o dele.
         let epoch = bundle::epoch();
+        let to_resolve = {
+            let fx = fx_arc.lock_recover();
+            (fx.seen_epoch != epoch && fx.unusable.is_none()).then_some((fx.extent.width, fx.extent.height))
+        };
+        let resolved = to_resolve.map(|(width, height)| bundle::resolve(width, height));
+        let mut fx_guard = fx_arc.lock_recover();
+        let fx = &mut *fx_guard;
         if fx.seen_epoch != epoch {
-            fx.on_epoch(data, epoch);
+            match resolved {
+                // A época avançou durante a carga: este present segue com a cadeia atual e o
+                // próximo resolve a escolha nova (aplicar a velha aposentaria a cadeia à toa).
+                Some(resolved) if bundle::epoch() == epoch => fx.on_epoch(data, epoch, resolved),
+                Some(_) => {}
+                None => fx.seen_epoch = epoch, // swapchain inutilizável: nada a resolver
+            }
         }
+        CHAIN_BUILDING.store(matches!(fx.fx, Fx::Building(_)), std::sync::atomic::Ordering::Relaxed);
         if !enabled || fx.unusable.is_some() || index >= fx.images.len() {
             if !enabled && crate::stats::enabled() {
                 // Sem efeitos rodando, a medição da GPU de antes não vale mais.
-                crate::stats::set_gpu(Vec::new());
+                crate::stats::set_gpu(None, &[]);
             }
             return None;
         }
@@ -48,8 +72,8 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
                 let old = built.depth_key;
                 fx.retire(&data.device);
                 data.depth.chain_rebuilds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                *data.depth.last_key_change.lock().unwrap() = format!("{old:x?} -> {now:x?}");
-                log!("profundidade para os efeitos mudou: cadeia será reconstruída");
+                *data.depth.last_key_change.lock_recover() = format!("{old:x?} -> {now:x?}");
+                log!("cadeia: reconstrução pedida (motivo=profundidade escolhida mudou {old:x?} -> {now:x?}, swapchain={:#x})", fx.handle);
             }
         }
 
@@ -61,7 +85,7 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
             if fx.steps.is_empty() {
                 return None; // sem bundle para esta resolução: nada a desenhar
             }
-            let family = *data.queues.lock().unwrap().get(&queue.as_raw())?;
+            let family = *data.queues.lock_recover().get(&queue.as_raw())?;
             // A criação (a compilação dos shaders pelo driver leva segundos) roda noutra thread: o jogo continua sem o efeito
             // até ela terminar, em vez de parar.
             let depth = if steps_need_depth(&fx.steps) { data.depth.chosen() } else { None };
@@ -106,16 +130,29 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
             }
             let incremental = plan.is_some();
             let steps_for_job = fx.steps.clone();
+            let (result_tx, result_rx) = std::sync::mpsc::channel();
+            let owner = swapchain.as_raw();
             let work = move || {
-                SendOut(match plan {
+                // Teste do resize durante a criação (`scripts/dev.sh smoke-resize`):
+                // `LINUX_RESHADE_TEST_BUILD_DELAY_MS` segura a thread de criação antes de ela
+                // tocar nas imagens, para a recriação do swapchain cair no meio da criação
+                // de forma determinística, sem depender do tempo de compilação do driver.
+                if let Some(delay) = test_build_delay() {
+                    std::thread::sleep(delay);
+                }
+                let out = SendOut(match plan {
                     Some(SendPlan(reuse, shared)) => build_partial(args, reuse, shared),
                     None => build_chain(args).map(Output::Full).map_err(|why| Failure { why, shared: None }),
-                })
+                });
+                // Antes de entregar: quem espera o resultado (present, destroy, resize) só
+                // acorda depois desta linha, e o log separa "ainda criando" de "terminou".
+                log!("criação da cadeia terminou (swapchain={owner:#x})");
+                let _ = result_tx.send(out);
             };
             match std::thread::Builder::new().name("lr-build".into()).spawn(work) {
                 Ok(thread) => {
-                    log!("criação da cadeia iniciada noutra thread ({} etapa(s){})", fx.steps.len(), if incremental { ", só as que mudaram" } else { "" });
-                    fx.fx = Fx::Building(Job { thread: Some(thread), steps: steps_for_job, incremental, signature, depth_image: depth.map(|d| d.image), depth_key: depth_key_now, started: Instant::now() });
+                    log!("criação da cadeia iniciada noutra thread ({} etapa(s){}, epoch={epoch}, swapchain={:#x} {}x{}, profundidade={:?})", fx.steps.len(), if incremental { ", só as que mudaram" } else { "" }, swapchain.as_raw(), fx.extent.width, fx.extent.height, depth.map(|d| d.image));
+                    fx.fx = Fx::Building(Job { thread: Some(thread), result: Some(result_rx), steps: steps_for_job, incremental, signature, depth_image: depth.map(|d| d.image), depth_key: depth_key_now, started: Instant::now() });
                 }
                 Err(e) => {
                     log!("não consegui criar a thread da cadeia: {e}");
@@ -137,10 +174,18 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
             let built_with = job.depth_key;
             let job_steps = std::mem::take(&mut job.steps);
             let incremental = job.incremental;
-            let result = job.thread.take().map(|t| t.join()).unwrap_or(Err(Box::new("sem thread")));
+            // A thread já terminou (conferido acima): o resultado está no canal e o join não espera.
+            let result = match (job.result.take(), job.thread.take()) {
+                (Some(result), Some(thread)) => {
+                    let out = result.recv();
+                    let _ = thread.join();
+                    out.map_err(|_| -> Box<dyn std::any::Any + Send> { Box::new("sem resultado") })
+                }
+                _ => Err(Box::new("sem thread") as Box<dyn std::any::Any + Send>),
+            };
             let outcome: Result<Built, (String, Option<postfx::shared::Shared>)> = match result {
                 Ok(SendOut(Ok(Output::Full(built)))) => Ok(built),
-                Ok(SendOut(Ok(Output::Partial(partial)))) => assemble_partial(fx.retiring.take(), partial, &job_steps, built_with, &data.device),
+                Ok(SendOut(Ok(Output::Partial(partial)))) => assemble_partial(fx.retiring.take(), partial, &job_steps, built_with, &data.device, fx.handle),
                 Ok(SendOut(Err(failure))) => Err((failure.why, failure.shared)),
                 Err(_) => Err(("the chain creation thread failed".to_string(), None)),
             };
@@ -178,7 +223,7 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
                             let why = e.to_string();
                             log!("efeito indisponível no swapchain {:#x}: {why}", swapchain.as_raw());
                             let mut dead = Fx::Ready(built);
-                            SwapchainFx::destroy_fx(&mut dead, &data.device);
+                            SwapchainFx::destroy_fx(&mut dead, &data.device, fx.handle);
                             fx.failed_depth = built_with;
                             fx.set_state(EffectState::Failed(why.clone()));
                             Fx::Failed(why)
@@ -221,7 +266,7 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
         // A execução anterior desta imagem precisa ter terminado antes de reenviar o mesmo buffer.
         let fence = built.fences[index];
         if data.device.wait_for_fences(&[fence], true, FENCE_TIMEOUT_NS).is_err() || data.device.reset_fences(&[fence]).is_err() {
-            log!("efeito pulado: a execução anterior da imagem {index} não terminou");
+            log!("efeito pulado: a execução anterior da imagem {index} não terminou (fence não sinalizou em {} ms)", FENCE_TIMEOUT_NS / 1_000_000);
             return None;
         }
 
@@ -229,7 +274,7 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
         let measure = crate::stats::enabled();
         if measure {
             if built.gpu.is_none() {
-                let family = data.queues.lock().unwrap().get(&queue.as_raw()).copied();
+                let family = data.queues.lock_recover().get(&queue.as_raw()).copied();
                 let names: Vec<String> = built
                     .origin
                     .iter()
@@ -240,7 +285,7 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
             if let Some(timer) = built.gpu.as_mut() {
                 timer.collect(&data.device, index);
                 if data.presents.load(std::sync::atomic::Ordering::Relaxed) % 30 == 0 {
-                    crate::stats::set_gpu(timer.steps.clone());
+                    crate::stats::set_gpu(Some(timer.depth_us), &timer.steps);
                 }
             }
         }
@@ -264,31 +309,25 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
         built.chain.set_active_control(active_control().as_deref());
         built.chain.update_sources(index, &frame_info(now, previous, data.presents.load(std::sync::atomic::Ordering::Relaxed)));
 
-        let waits = std::slice::from_raw_parts(info.p_wait_semaphores, info.wait_semaphore_count as usize);
-        // ALL_COMMANDS: nada do efeito pode começar antes de o jogo terminar de desenhar o frame.
-        let stages = vec![vk::PipelineStageFlags::ALL_COMMANDS; waits.len()];
-        let mut command_buffers = built.chain.command_buffers(index);
-        let mut timed = false;
-        if measure && let Some(timer) = &built.gpu && timer.stamps.get(index).is_some_and(|c| c.len() == command_buffers.len() + 1) {
-            // Um carimbo antes do primeiro efeito e um depois de cada um.
-            let stamps = &timer.stamps[index];
-            let mut all = Vec::with_capacity(command_buffers.len() * 2 + 1);
-            all.push(stamps[0]);
-            for (i, cb) in command_buffers.iter().enumerate() {
-                all.push(*cb);
-                all.push(stamps[i + 1]);
-            }
-            command_buffers = all;
-            timed = true;
+        // Os comandos deste quadro foram gravados depois do envio anterior desta imagem (ver o fim desta função). Se aquilo falhou, tenta
+        // de novo; vem antes da cópia de profundidade, que marca a foto como escrita, porque sem comandos nada deste quadro é enviado.
+        if let Err(e) = built.chain.ensure_recorded(&data.device, index) {
+            log!("efeito pulado: a gravação dos comandos da imagem {index} falhou: erro {}", e.as_raw());
+            // A fence já foi resetada: um lote vazio a sinaliza de novo.
+            let _ = crate::queue_lock::with(queue.as_raw(), || data.device.queue_submit(queue, &[vk::SubmitInfo::default()], fence));
+            return None;
         }
+
         // A profundidade que a cadeia lê é a foto: se nenhuma regra copiou neste quadro, copia agora (como o ReShade faz na hora dos
         // efeitos), com o layout de agora, no mesmo envio e antes dos efeitos.
+        let mut depth_copy = None;
+        let mut depth_source = 0;
         if let (Some(key), Some(snapshot)) = (built.depth_key, data.depth.snapshot_raw())
             && key.0 == snapshot
         {
-            let family = data.queues.lock().unwrap().get(&queue.as_raw()).copied().unwrap_or(0);
+            let family = data.queues.lock_recover().get(&queue.as_raw()).copied().unwrap_or(0);
             match crate::depth::copy_for_present(data, family, index) {
-                crate::depth::PresentCopy::Recorded(cb) => command_buffers.insert(0, cb),
+                crate::depth::PresentCopy::Recorded(cb, source) => (depth_copy, depth_source) = (Some(cb), source),
                 crate::depth::PresentCopy::NotNeeded => {}
                 crate::depth::PresentCopy::Unavailable => {
                     // Sem cópia nunca gravada a foto está sem layout: não dá para os efeitos a lerem. A fence já foi resetada: um lote
@@ -299,6 +338,29 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
                     }
                 }
             }
+        }
+
+        let waits = std::slice::from_raw_parts(info.p_wait_semaphores, info.wait_semaphore_count as usize);
+        // ALL_COMMANDS: nada do efeito pode começar antes de o jogo terminar de desenhar o frame.
+        let stages = vec![vk::PipelineStageFlags::ALL_COMMANDS; waits.len()];
+        let effects = built.chain.command_buffers(index);
+        let mut command_buffers = Vec::with_capacity(effects.len() * 2 + 3);
+        let mut timed = false;
+        if measure && let Some(timer) = &built.gpu && timer.stamps.get(index).is_some_and(|c| c.len() == effects.len() + 2) {
+            // Carimbos: antes da cópia de profundidade, depois dela (o intervalo dela é o primeiro) e
+            // depois de cada efeito. A soma dos intervalos fecha com o total da cadeia.
+            let stamps = &timer.stamps[index];
+            command_buffers.push(stamps[0]);
+            command_buffers.extend(depth_copy);
+            command_buffers.push(stamps[1]);
+            for (i, cb) in effects.iter().enumerate() {
+                command_buffers.push(*cb);
+                command_buffers.push(stamps[i + 2]);
+            }
+            timed = true;
+        } else {
+            command_buffers.extend(depth_copy);
+            command_buffers.extend(effects);
         }
         // Modo "ressinalizar": o envio dos efeitos espera os semáforos do jogo e os sinaliza DE NOVO, e o present segue esperando os mesmos
         // semáforos que o jogo entregou (a lista de espera do present não é trocada). O DXVK novo (3.x) usa `VK_EXT_swapchain_maintenance1`
@@ -312,8 +374,19 @@ pub unsafe fn process(data: &DeviceData, queue: vk::Queue, info: &vk::PresentInf
             .signal_semaphores(&signal);
         match crate::queue_lock::with(queue.as_raw(), || data.device.queue_submit(queue, &[submit], fence)) {
             Ok(()) => {
-                if timed && let Some(timer) = built.gpu.as_mut() {
-                    timer.written[index] = true;
+                // Depois do submit os semáforos do jogo já foram consumidos/ressinalizados:
+                // nada aqui pode panicar, senão o present original esperaria semáforo gasto.
+                if timed && let Some(timer) = built.gpu.as_mut() && let Some(written) = timer.written.get_mut(index) {
+                    *written = true;
+                }
+                if let Some(source) = built.depth_sources.get_mut(index) {
+                    *source = depth_source;
+                }
+                // Com a GPU já trabalhando neste quadro, grava os comandos do próximo uso desta imagem: cada gravação é enviada uma vez só,
+                // como faz o ReShade, porque reenviar as da criação da cadeia derruba a GPU no driver da NVIDIA (ver `Effect::record_next`).
+                // O erro não se perde: `ensure_recorded` tenta de novo antes do próximo envio.
+                if !static_commands() {
+                    let _ = built.chain.record_next(&data.device, index);
                 }
                 if resignal {
                     data.depth.resignal_applied.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -343,25 +416,63 @@ pub(super) fn steps_need_depth(steps: &[ResolvedStep]) -> bool {
     })
 }
 
-/// O jogo vai destruir uma imagem de profundidade: os efeitos que a usam saem antes (têm uma view dela).
-pub fn on_depth_image_destroyed(data: &DeviceData, image: u64) {
-    let mut swapchains = data.swapchains.lock().unwrap();
-    for fx in swapchains.values_mut() {
+/// O jogo vai destruir uma imagem de profundidade: os efeitos que a usam saem antes (têm uma view
+/// dela) e as cópias de profundidade em andamento que a leem terminam antes. `Retired` = alguma
+/// cadeia ficou aposentada/pendente referenciando a imagem: quem ia destruí-la vaza ela em vez de
+/// destruir debaixo da view ou da cópia.
+pub fn on_depth_image_destroyed(data: &DeviceData, image: u64) -> DestroyOutcome {
+    // Sem o mutex do mapa (e quem chama nunca segura o `snapshot`: ver a ordem em `state.rs`):
+    // cada swapchain é travado por vez, e um present de outro swapchain não espera este aviso.
+    let mut outcome = DestroyOutcome::Done;
+    let swapchains: Vec<_> = data.swapchains.lock_recover().values().cloned().collect();
+    for fx_arc in swapchains {
+        let mut fx_guard = fx_arc.lock_recover();
+        let fx = &mut *fx_guard;
+        outcome = outcome.and(unsafe { fx.finish_depth_copies(&data.device, image) });
         if fx.retiring.as_ref().is_some_and(|b| b.depth_key.is_some_and(|k| k.0 == image)) {
-            unsafe { fx.drop_retiring(&data.device) };
+            outcome = outcome.and(unsafe { fx.drop_retiring(&data.device) });
         }
         if matches!(&fx.fx, Fx::Ready(b) if b.depth_key.is_some_and(|k| k.0 == image)) || matches!(&fx.fx, Fx::Building(j) if j.depth_image == Some(image)) {
-            unsafe { SwapchainFx::destroy_fx(&mut fx.fx, &data.device) };
+            outcome = outcome.and(unsafe { SwapchainFx::destroy_fx(&mut fx.fx, &data.device, fx.handle) });
             fx.fx = Fx::Unbuilt;
             log!("efeito descartado: o jogo destruiu a imagem de profundidade que ele usava");
         }
+        // Cadeias guardadas (LATE_FREE) também têm view da imagem.
+        if fx.graveyard.iter().any(|(b, _)| b.depth_key.is_some_and(|k| k.0 == image)) {
+            outcome = outcome.and(unsafe { fx.flush_graveyard(&data.device, true) });
+        }
     }
+    if retired_chains_touching(data.device.handle().as_raw(), None, Some(image)) > 0 {
+        outcome = DestroyOutcome::Retired;
+    }
+    outcome
+}
+
+/// Resize: antes de o `vkCreateSwapchainKHR` com `oldSwapchain` aposentar o antigo no driver,
+/// encerra o que ainda mexe nas imagens dele fora da thread do jogo — a criação de cadeia em
+/// andamento e uma criação já descartada para a limpeza em segundo plano (troca de escolha no
+/// meio da criação). Sem isso, a thread `lr-build` grava command buffers sobre imagens de um
+/// swapchain aposentado, que é o segfault visto na RTX 3060. Só o swapchain antigo espera: o
+/// mutex dele é o único segurado, e present de outro swapchain não para.
+pub fn settle_old_swapchain(data: &DeviceData, old: u64) {
+    let device = data.device.handle().as_raw();
+    // O mutex do antigo fica segurado durante a espera toda: um present dele não começa uma
+    // criação nova no meio do resize. A limpeza em segundo plano não precisa desse mutex.
+    let fx_arc = data.swapchains.lock_recover().get(&old).cloned();
+    let mut fx = fx_arc.as_ref().map(|fx| fx.lock_recover());
+    if let Some(fx) = fx.as_mut() {
+        unsafe { fx.settle_pending_build(&data.device) };
+    }
+    while !wait_cleanups_owner(device, old, std::time::Duration::from_secs(10)) {
+        log!("resize: ainda esperando a limpeza da criação descartada do swapchain antigo {old:#x}");
+    }
+    drop(fx);
 }
 
 /// A imagem que o swapchain apresenta agora (para a captura de tela); `None` se o swapchain não aceita o uso extra.
 pub fn frame_target(data: &DeviceData, swapchain: u64, index: usize) -> Option<crate::screenshot::Target> {
-    let swapchains = data.swapchains.lock().unwrap();
-    let fx = swapchains.get(&swapchain)?;
+    let fx_arc = data.swapchains.lock_recover().get(&swapchain).cloned()?;
+    let fx = fx_arc.lock_recover();
     if fx.unusable.is_some() {
         return None;
     }
@@ -370,10 +481,58 @@ pub fn frame_target(data: &DeviceData, swapchain: u64, index: usize) -> Option<c
 
 /// O tamanho do maior swapchain do dispositivo (a "tela" a que a profundidade deve se parecer); 0x0 se não há.
 pub fn largest_extent(data: &DeviceData) -> (u32, u32) {
-    data.swapchains.lock().unwrap().values().map(|fx| (fx.extent.width, fx.extent.height)).max_by_key(|(w, h)| u64::from(*w) * u64::from(*h)).unwrap_or((0, 0))
+    let swapchains: Vec<_> = data.swapchains.lock_recover().values().cloned().collect();
+    swapchains.iter().map(|fx| fx.lock_recover().extent).map(|e| (e.width, e.height)).max_by_key(|(w, h)| u64::from(*w) * u64::from(*h)).unwrap_or((0, 0))
 }
 
 /// A imagem é de um swapchain deste dispositivo?
 pub fn is_swapchain_image(data: &DeviceData, image: u64) -> bool {
-    data.swapchains.lock().unwrap().values().any(|fx| fx.images.iter().any(|i| i.as_raw() == image))
+    let swapchains: Vec<_> = data.swapchains.lock_recover().values().cloned().collect();
+    swapchains.iter().any(|fx| fx.lock_recover().images.iter().any(|i| i.as_raw() == image))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Barrier, Mutex};
+    use vk_layer::guard::MutexRecover as _;
+
+    /// A ordem de locks nova (mapa -> swapchain -> snapshot; a troca da foto solta o `snapshot`
+    /// antes de avisar os efeitos) não trava mesmo com o interleave forçado por barreira a cada
+    /// volta — a ordem antiga (snapshot -> swapchains no aviso) travava neste mesmo desenho.
+    #[test]
+    fn present_and_snapshot_swap_do_not_deadlock() {
+        let map: Arc<Mutex<HashMap<u64, Arc<Mutex<()>>>>> = Arc::new(Mutex::new(HashMap::from([(1, Arc::new(Mutex::new(())))])));
+        let snapshot: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(Some(7)));
+        let barrier = Arc::new(Barrier::new(2));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        for present in [true, false] {
+            let (map, snapshot, barrier, done_tx) = (map.clone(), snapshot.clone(), barrier.clone(), done_tx.clone());
+            std::thread::spawn(move || {
+                for _ in 0..50 {
+                    barrier.wait(); // as voltas não desencontram
+                    if present {
+                        // `process`: clona o Arc, trava o swapchain, depois lê o snapshot.
+                        let fx = map.lock_recover().get(&1).cloned().unwrap();
+                        let _fx = fx.lock_recover();
+                        barrier.wait();
+                        let _ = snapshot.lock_recover().as_ref().copied();
+                    } else {
+                        // `snapshot::ensure`: retira a foto, solta o lock, só depois avisa.
+                        let old = snapshot.lock_recover().take();
+                        barrier.wait();
+                        if old.is_some() {
+                            let fx = map.lock_recover().get(&1).cloned().unwrap();
+                            let _fx = fx.lock_recover();
+                        }
+                        *snapshot.lock_recover() = Some(7);
+                    }
+                }
+                let _ = done_tx.send(());
+            });
+        }
+        for _ in 0..2 {
+            done_rx.recv_timeout(std::time::Duration::from_secs(5)).expect("deadlock na ordem de locks");
+        }
+    }
 }

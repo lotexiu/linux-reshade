@@ -169,6 +169,17 @@ fn lookup(text: &str) -> Option<&'static str> {
 }
 
 /// Traduz um texto fixo (o texto em inglês do código é a chave).
+/// Um número com o separador decimal do idioma atual (`0,42` em português, `0.42` em inglês).
+pub fn number(value: f64, decimals: usize) -> String {
+    let text = format!("{value:.decimals$}");
+    let code = current().code.as_str();
+    if code.starts_with("pt") || code.starts_with("es") || code.starts_with("de") || code.starts_with("fr") {
+        text.replace('.', ",")
+    } else {
+        text
+    }
+}
+
 pub fn tr(text: &'static str) -> &'static str {
     lookup(text).unwrap_or(text)
 }
@@ -294,6 +305,9 @@ mod tests {
         for l in languages() {
             let lines = l.catalog.lines().filter(|x| !x.is_empty() && !x.starts_with('#')).count();
             assert_eq!(lines, parse(l.catalog).len(), "{}: linha sem tab ou chave repetida", l.code);
+            // Dois textos na mesma linha (faltou a quebra entre eles) deixam um terceiro campo: a tradução sai com o outro texto grudado.
+            let joined = l.catalog.lines().find(|x| !x.starts_with('#') && x.matches('\t').count() > 1);
+            assert_eq!(joined, None, "{}: duas entradas na mesma linha", l.code);
         }
     }
 }

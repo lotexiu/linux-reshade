@@ -45,7 +45,7 @@ pub use markers::*;
 
 const MAGIC: u32 = 0x4C52_5348; // "LRSH"
 
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 /// Etiqueta do bloco de seleção (o bloco de parâmetros usa o `bundle_id` do efeito).
 const SELECTION_TAG: u64 = 1;
@@ -129,16 +129,119 @@ pub fn state_dir() -> PathBuf {
 }
 
 /// Cria o diretório do estado (se preciso) e garante que é do usuário atual e privado.
+///
+/// O nome é previsível e `/dev/shm` é de todos: um symlink plantado antes do primeiro uso não pode
+/// ser seguido (o alvo viraria 0700 e o estado nasceria dentro dele), nem um diretório de outro
+/// usuário pode ser adotado. Um diretório nosso com permissões largas é apertado para 0700.
 pub(crate) fn ensure_private_dir(dir: &std::path::Path) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
-    let meta = fs::metadata(dir)?;
-    if meta.uid() != rustix::process::getuid().as_raw() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            fmt("{} belongs to another user", &[&dir.display()]),
-        ));
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => check_private_dir(dir, &meta),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(dir)?;
+            // Confere de novo depois de criar: quem plantou um symlink na corrida é recusado aqui.
+            check_private_dir(dir, &fs::symlink_metadata(dir)?)
+        }
+        Err(e) => Err(e),
     }
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+}
+
+fn check_private_dir(dir: &std::path::Path, meta: &fs::Metadata) -> io::Result<()> {
+    if !meta.file_type().is_dir() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, fmt("{} is not a directory", &[&dir.display()])));
+    }
+    if meta.uid() != rustix::process::getuid().as_raw() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, fmt("{} belongs to another user", &[&dir.display()])));
+    }
+    if meta.mode() & 0o777 != 0o700 {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Abre (criando se preciso) um arquivo de estado para leitura e escrita, sem seguir symlink: um
+/// link plantado com o nome previsível do arquivo não pode fazer o escritor estender/mapear o alvo.
+/// Arquivo preexistente tem de ser regular, do próprio usuário, e permissões largas são apertadas
+/// para 0600 (senão outro usuário publicaria seleção/plano para a layer carregar no jogo).
+pub(crate) fn open_private_file(path: &std::path::Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(path)?;
+    let meta = file.metadata()?;
+    check_private_file(path, &meta)?;
+    if meta.mode() & 0o077 != 0 {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
+/// Abre um arquivo de estado só para leitura, sem seguir symlink e sem bloquear num FIFO plantado
+/// (`O_NONBLOCK` + conferir que é regular). Permissões largas são recusadas: quem publica de
+/// verdade cria 0600, então um arquivo gravável por outros não é confiável.
+pub(crate) fn open_private_read(path: &std::path::Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(path)?;
+    let meta = file.metadata()?;
+    check_private_file(path, &meta)?;
+    if meta.mode() & 0o077 != 0 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, fmt("{} is accessible by other users", &[&path.display()])));
+    }
+    Ok(file)
+}
+
+/// Grava um arquivo de controle/marcador sem seguir symlink e sem truncar um alvo plantado: abre
+/// com `O_NOFOLLOW` (link vira erro), confere regular/UID e só então trunca o próprio arquivo.
+pub(crate) fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(path)?;
+    let meta = file.metadata()?;
+    check_private_file(path, &meta)?;
+    if meta.mode() & 0o077 != 0 {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    file.set_len(0)?;
+    file.write_all(bytes)
+}
+
+/// Um marcador só vale se é arquivo regular do próprio usuário (symlink plantado não liga nada).
+pub(crate) fn private_file_exists(path: &std::path::Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.uid() == rustix::process::getuid().as_raw())
+}
+
+/// Lê um arquivo de controle pequeno com limite, sem seguir symlink e sem bloquear em FIFO: é a
+/// leitura que a layer faz dentro do jogo, onde arquivo enorme/infinito travaria o present.
+/// `None` se não existe, não é confiável, passa de `max` bytes ou não é UTF-8.
+pub fn read_control_file(path: &std::path::Path, max: usize) -> Option<String> {
+    use std::io::Read;
+    let file = open_private_read(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(max as u64 + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > max {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn check_private_file(path: &std::path::Path, meta: &fs::Metadata) -> io::Result<()> {
+    if !meta.is_file() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, fmt("{} is not a regular file", &[&path.display()])));
+    }
+    if meta.uid() != rustix::process::getuid().as_raw() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, fmt("{} belongs to another user", &[&path.display()])));
+    }
+    Ok(())
 }
 
 /// Mapeamento de um `T` inteiro de um arquivo. `munmap` no `Drop`.
@@ -146,11 +249,12 @@ pub(crate) struct Mapping<T> {
     ptr: NonNull<T>,
 }
 
-// SAFETY: o conteúdo (`T`) só é acessado por operações atômicas.
+// SAFETY: os `T` usados são structs só de atômicos (logo `Sync`); exigir `T: Sync` impede mapear
+// um tipo qualquer e expor `&T` entre threads sem a justificativa valer.
 
-unsafe impl<T> Send for Mapping<T> {}
+unsafe impl<T: Sync> Send for Mapping<T> {}
 
-unsafe impl<T> Sync for Mapping<T> {}
+unsafe impl<T: Sync> Sync for Mapping<T> {}
 
 impl<T> Mapping<T> {
     pub(crate) fn new(file: &File, writable: bool) -> io::Result<Self> {
@@ -205,7 +309,7 @@ impl Writer {
         if let Some(dir) = path.parent() {
             ensure_private_dir(dir)?;
         }
-        let file = OpenOptions::new().read(true).write(true).create(true).mode(0o600).open(path)?;
+        let file = open_private_file(path)?;
         let fresh = file.metadata()?.len() < SIZE as u64;
         if fresh {
             file.set_len(SIZE as u64)?;
@@ -213,6 +317,10 @@ impl Writer {
         let map = Mapping::new(&file, true)?;
         let state = map.state();
         if fresh || state.magic.load(Ordering::Acquire) != MAGIC {
+            // Layout novo ou arquivo estranho: os blocos voltam ao nunca publicado, para conteúdo
+            // velho/corrompido não voltar a valer com o cabeçalho novo.
+            map.params().reset();
+            map.selection().reset();
             state.version.store(VERSION, Ordering::Relaxed);
             state.flags.store(0, Ordering::Relaxed);
             state.magic.store(MAGIC, Ordering::Release);
@@ -325,15 +433,12 @@ impl Reader {
     }
 
     pub fn open_at(path: &std::path::Path) -> io::Result<Option<Self>> {
-        let file = match File::open(path) {
+        let file = match open_private_read(path) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
         let meta = file.metadata()?;
-        if meta.uid() != rustix::process::getuid().as_raw() {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, tr("state belongs to another user")));
-        }
         if meta.len() < SIZE as u64 {
             return Ok(None); // o criador ainda não dimensionou
         }

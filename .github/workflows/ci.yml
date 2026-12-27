@@ -1,0 +1,101 @@
+# CI de distros: build + suíte com lavapipe + manifesto enable/disable + gate de glibc,
+# via scripts/ci/ (os mesmos scripts rodam localmente). Push roda a matriz reduzida
+# (ubuntu + fedora); PR e tag de release rodam a completa. Alpine é allow-failure:
+# musl não é suportado, o job mede até onde compila.
+# A CI não prova portal de atalhos, GPU real, jogo real, Flatpak nem pressure-vessel.
+name: ci
+on:
+  push:
+    branches: [master, main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  reduzida:
+    if: github.event_name == 'push' && github.ref_type == 'branch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: ubuntu-24.04
+            container: ubuntu:24.04
+          - distro: fedora-42
+            container: fedora:42
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.container }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: dependências de sistema (com lavapipe)
+        run: scripts/ci/install-deps.sh
+      - name: rust fixado (MSRV do painel)
+        run: scripts/ci/install-rust.sh
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ matrix.distro }}-${{ hashFiles('Cargo.lock') }}
+      - name: build, testes com lavapipe, manifesto e gate de glibc
+        run: scripts/ci/run.sh
+  completa:
+    if: github.event_name == 'pull_request' || github.ref_type == 'tag'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: ubuntu-24.04
+            container: ubuntu:24.04
+          - distro: debian-13
+            container: debian:13
+          - distro: fedora-42
+            container: fedora:42
+          - distro: arch
+            container: archlinux:latest
+          - distro: opensuse-tumbleweed
+            container: opensuse/tumbleweed:latest
+          - distro: alpine
+            container: alpine:3.21
+            allow-failure: true
+            sem-gui: "--sem-gui"
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.container }}
+    continue-on-error: ${{ matrix.allow-failure || false }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: dependências de sistema (com lavapipe)
+        run: scripts/ci/install-deps.sh
+      - name: rust fixado (MSRV do painel)
+        run: scripts/ci/install-rust.sh
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ matrix.distro }}-${{ hashFiles('Cargo.lock') }}
+      - name: build, testes com lavapipe, manifesto e gate de glibc
+        run: scripts/ci/run.sh ${{ matrix.sem-gui }}
+  appimage:
+    # Só em tag: conteúdo fixo (--strict) montado no Ubuntu 24.04 (piso de glibc declarado
+    # pelo gate), com checksum ao lado. Publicar a release continua sendo ato do dono.
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: dependências de sistema
+        run: sudo scripts/ci/install-deps.sh
+      - name: rust fixado (MSRV do painel)
+        run: scripts/ci/install-rust.sh
+      - name: AppImage de conteúdo fixo
+        env:
+          LINUX_RESHADE_GLIBC_MAX: "2.39"
+        run: scripts/appimage.sh --strict
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: |
+            dist/*.AppImage
+            dist/*.AppImage.sha256

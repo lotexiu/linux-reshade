@@ -7,7 +7,7 @@ lê, uma vez por frame, sem lock e sem syscall. Implementação: crate `ipc`.
 Por que `/dev/shm`: os contêineres da Steam (pressure-vessel) não expõem `/run/user/<uid>`, mas
 expõem `/dev/shm`. A layer só mapeia um arquivo que pertença ao próprio usuário.
 
-## Conteúdo (versão 3)
+## Conteúdo (versão 4)
 
 | Região | O quê |
 |---|---|
@@ -28,7 +28,11 @@ expõem `/dev/shm`. A layer só mapeia um arquivo que pertença ao próprio usu�
   leitura cai no meio de uma escrita, tenta no frame seguinte. Os dados são palavras atômicas
   (`Relaxed`), então não há corrida de dados.
 - **Vários escritores** se revezam por CAS no `seq`. Um escritor que morre no meio da escrita (deixa
-  o `seq` ímpar) é substituído pelo próximo, depois de 50 ms.
+  o `seq` ímpar) é substituído pelo próximo, depois de 50 ms. O `seq` ímpar é um token de posse
+  único: quem substitui grava outro ímpar, e o escritor lento que retoma percebe que perdeu a posse,
+  para de escrever e invalida o bloco em vez de fechá-lo por cima (perde-se uma publicação). O
+  cabeçalho leva ainda um checksum de 64 bits (etiqueta, tamanho e dados) que o leitor confere antes
+  de aceitar a cópia.
 - A layer escreve o bloco inteiro no buffer de uniforms a cada frame e **depois** os uniforms
   alimentados pelo runtime (`timer` etc.), que por isso sempre prevalecem.
 
@@ -56,7 +60,7 @@ Cada layer pode ter um canal só dela, `/dev/shm/linux-reshade-<uid>/ctl-<pid>-<
 status `layer-<pid>-<instante>` (que é o *id* da layer, o que `lrctl layers` mostra como PID). Quem o cria é o
 app de controle, quando o usuário configura aquele jogo (`--layer`); a layer só mapeia para leitura, e o
 procura de tempos em tempos (a cada 30 presents) depois de criar o próprio status. Tem os mesmos dois blobs
-seqlock do canal global, a escolha de efeito e os parâmetros, e o próprio `magic`/`version` (versão 1).
+seqlock do canal global, a escolha de efeito e os parâmetros, e o próprio `magic`/`version` (versão 3).
 
 - **Escolha de efeito:** a do jogo vale primeiro; sem ela, a global; sem ela, `LINUX_RESHADE_BUNDLE`.
   Três estados: vazio (herda), `!none` (sem efeito neste jogo, mesmo que haja um global; nem cai no
@@ -75,7 +79,7 @@ seqlock do canal global, a escolha de efeito e os parâmetros, e o próprio `mag
 A flag de efeitos ligados continua **global** (o atalho liga e desliga tudo). A escolha do jogo é só do
 efeito e dos parâmetros; a F3 troca "um efeito" por uma lista ordenada de técnicas dentro do mesmo canal.
 
-## Plano de um jogo (canal `ctl-<id>`, versão 2)
+## Plano de um jogo (canal `ctl-<id>`, versão 3)
 
 Um terceiro blob do canal, de até 128 KiB, guarda o **plano**: a lista ordenada de etapas que a layer executa
 (a F3 trocou "um efeito" por isso). Quem monta é o controlador, a partir do preset do jogo; a layer só lê.
@@ -120,15 +124,16 @@ usa para saber para quais resoluções compilar.
 
 ## Compilação sob demanda
 
-`lrctl daemon` (ou só `lrctl watch`) olha os status a cada 500 ms. Se a escolha foi feita por nome e algum
+`lrctl daemon` (ou só `lrctl watch`) olha os status a cada 60 ms (`watch::INTERVAL`). Se a escolha foi feita por nome e algum
 swapchain tem uma resolução sem bundle atual, chama o `fx2spv` para ela e **republica a escolha** (mesmo
 texto, nova geração): cada layer relê o que lhe cabe e só reconstrói o efeito se o `id` do bundle mudou.
 Uma falha de compilação não é repetida até o `.fx` ser editado.
 
 Configuração (variáveis de ambiente; os padrões servem a quem roda dentro de um clone do repositório):
 `LINUX_RESHADE_FX2SPV`, `LINUX_RESHADE_EFFECTS` e `LINUX_RESHADE_INCLUDES` (listas separadas por `:`) e
-`LINUX_RESHADE_CACHE` (padrão `~/.cache/linux-reshade/bundles`). Os nomes de efeito só aceitam letras,
-números, `_`, `-` e `.`, para nunca saírem do cache.
+`LINUX_RESHADE_CACHE` (padrão `~/.cache/linux-reshade/bundles`). Os nomes de efeito aceitam letras, números, `_`, `-`, `.`, espaço, `(` `)` e `+`
+(os LUTs `Nome MLUT.fx` têm espaço), nunca `/`, `\` nem ponto no começo: o nome vira um
+diretório do cache e não pode escapar dele (`compiler::valid_name`).
 
 ## O que vale enquanto não reiniciar
 

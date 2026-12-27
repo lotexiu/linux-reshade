@@ -2,6 +2,7 @@
 
 use crate::{Error, Manifest};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::fs;
 use std::path::{Path, PathBuf};
 use i18n::{fmt, tr};
@@ -9,6 +10,8 @@ use i18n::{fmt, tr};
 /// Limites para um bundle corrompido ou malicioso não consumir memória à toa.
 const MAX_MANIFEST_BYTES: u64 = 4 << 20;
 const MAX_SPIRV_BYTES: u64 = 8 << 20;
+/// Teto do SPIR-V somado (arquivos distintos): bundles reais ficam abaixo de 1 MiB.
+const MAX_TOTAL_SPIRV_BYTES: u64 = 32 << 20;
 const SPIRV_MAGIC: u32 = 0x0723_0203;
 
 /// Um bundle carregado e validado: manifesto e o SPIR-V (em palavras de 32 bits) de cada entry point.
@@ -19,7 +22,7 @@ pub struct Bundle {
     /// de todo o SPIR-V. Muda quando o efeito é recompilado com qualquer diferença, inclusive só no
     /// corpo de um shader (que deixa o manifesto idêntico).
     pub id: u64,
-    shaders: HashMap<String, Vec<u32>>,
+    shaders: HashMap<String, Arc<Vec<u32>>>,
     /// Pixels das texturas que vêm de arquivo, pela posição da textura no manifesto.
     images: HashMap<usize, crate::images::TextureImage>,
 }
@@ -29,11 +32,16 @@ fn io(path: &Path, source: std::io::Error) -> Error {
 }
 
 fn read_limited(path: &Path, max: u64) -> Result<Vec<u8>, Error> {
-    let len = fs::metadata(path).map_err(|e| io(path, e))?.len();
-    if len > max {
-        return Err(Error::Invalid(fmt("{} has {} bytes (maximum {})", &[&path.display(), &len, &max])));
+    use std::io::Read;
+    // O limite vale para a leitura, não só para o metadata: um symlink para /dev/zero (len 0)
+    // ou um arquivo que cresce entre o metadata e a leitura não pode estourar a memória.
+    let file = fs::File::open(path).map_err(|e| io(path, e))?;
+    let mut bytes = Vec::new();
+    file.take(max + 1).read_to_end(&mut bytes).map_err(|e| io(path, e))?;
+    if bytes.len() as u64 > max {
+        return Err(Error::Invalid(fmt("{} has {} bytes (maximum {})", &[&path.display(), &bytes.len(), &max])));
     }
-    fs::read(path).map_err(|e| io(path, e))
+    Ok(bytes)
 }
 
 const FNV_OFFSET: u64 = 0xCBF2_9CE4_8422_2325;
@@ -70,19 +78,30 @@ impl Bundle {
         let manifest = Manifest::parse(&text)?;
         manifest.validate()?;
 
+        // Um arquivo por entry point no formato atual, mas nada impede vários entry points
+        // apontarem para o mesmo .spv: lê, guarda e hasheia cada arquivo distinto uma vez só.
         let mut shaders = HashMap::new();
+        let mut by_file: HashMap<&str, Arc<Vec<u32>>> = HashMap::new();
+        let mut total_spirv: u64 = 0;
         for entry in &manifest.entry_points {
+            if let Some(words) = by_file.get(entry.file.as_str()) {
+                shaders.insert(entry.name.clone(), words.clone());
+                continue;
+            }
             // `validate` já garantiu que `file` é um nome simples, sem diretórios.
             let path = dir.join(&entry.file);
-            let words = spirv_words(&read_limited(&path, MAX_SPIRV_BYTES)?)
-                .map_err(|e| Error::Invalid(format!("{}: {e}", entry.file)))?;
-            shaders.insert(entry.name.clone(), words);
-        }
-        // O SPIR-V entra no id em ordem fixa (a do manifesto), para o id ser determinístico.
-        for entry in &manifest.entry_points {
-            for word in &shaders[&entry.name] {
+            let bytes = read_limited(&path, MAX_SPIRV_BYTES)?;
+            total_spirv += bytes.len() as u64;
+            if total_spirv > MAX_TOTAL_SPIRV_BYTES {
+                return Err(Error::Invalid(fmt("SPIR-V total of {} bytes (maximum {})", &[&total_spirv, &MAX_TOTAL_SPIRV_BYTES])));
+            }
+            let words = Arc::new(spirv_words(&bytes).map_err(|e| Error::Invalid(format!("{}: {e}", entry.file)))?);
+            // O SPIR-V entra no id na ordem em que os arquivos aparecem no manifesto (determinístico).
+            for word in words.iter() {
                 id = fnv1a64_extend(id, &word.to_le_bytes());
             }
+            by_file.insert(entry.file.as_str(), words.clone());
+            shaders.insert(entry.name.clone(), words);
         }
         // As imagens também identificam o bundle: trocar o PNG de uma textura tem de reconstruir o efeito.
         let mut images = HashMap::new();
@@ -108,7 +127,7 @@ impl Bundle {
 
     /// SPIR-V do entry point `name` (um nome presente em `manifest.entry_points`).
     pub fn shader(&self, name: &str) -> Option<&[u32]> {
-        self.shaders.get(name).map(Vec::as_slice)
+        self.shaders.get(name).map(|w| w.as_slice())
     }
 }
 

@@ -87,15 +87,18 @@ deslocamento) **não** são do runtime: vêm do `ReShade.fxh` e o usuário as aj
   que temos as usa (um por arquivo é a regra: 20 de 25 arquivos têm uma só técnica; o máximo é cinco).
 - Passes: antes de um passe que lê o back buffer o ReShade o **copia** para uma textura; o resultado vai para
   o back buffer ou para render targets; há `clear`, *blending* completo, passes de **compute** e geração
-  automática de mipmaps. Nosso `postfx` cobre a cópia e o desenho; **compute e mipmaps não**.
+  automática de mipmaps. Nosso `postfx` cobre a cópia e o desenho — e, desde outubro de 2026, também **compute e mipmaps**
+  (desfecho registrado em 2026-12-22; na leitura original não cobria).
 - Fontes de uniform (`source`): `frametime`, `framecount`, `random`, `pingpong`, `date`, `timer`, `key`,
   `mousepoint`, `mousedelta`, `mousebutton`, `mousewheel`, `overlay_open`, `overlay_active`,
-  `overlay_hovered`, `screenshot`, `bufready_depth`. Nosso runtime tem as seis primeiras.
-  **Mouse/teclado/overlay não têm equivalente simples no Wayland** (uma layer não recebe entrada):
-  precisa de decisão (ver `docs/usuario/presets.md`).
+  `overlay_hovered`, `screenshot`, `bufready_depth`. Nosso runtime tem as seis primeiras e, depois, `overlay_open`/`overlay_active`/`overlay_hovered`
+  (alimentados pelo painel) e fontes próprias (`fps_*`, `lr_busy`). **Mouse/teclado não têm equivalente
+  simples no Wayland** (uma layer não recebe entrada): ficam no valor padrão, listados como ignorados;
+  `bufready_depth` e `screenshot` idem (desfecho de 2026-12-22).
 - `ui_type` nos shaders que temos: `drag`, `slider`, `combo`, `radio`, `input`, `color`, `drag2`, `list`.
-  O painel cobre slider, combo, cor, número e interruptor; **`radio`, `list` e `drag2` ainda precisam ser
-  conferidos**.
+  O painel cobre slider, combo, cor, número e interruptor; `radio` e `list` **degradam** (não viram o
+  controle de escolha do ReShade) e `drag2` não tem controle próprio de arrastar em 2D — conferido no
+  código em 2026-12-22 (`panel::control` só reconhece `color` e `combo` como tipos especiais).
 
 ## 6. A interface do ReShade (o que o `lrpanel` deve cobrir)
 
@@ -139,5 +142,6 @@ usuário espera; o ReShade é o teto.
 4. Compilar **fora do jogo** (no controlador) elimina a travada de compilação no primeiro quadro que o
    ReShade tem; é uma melhoria real.
 5. Interpolar valores na troca de preset é viável (o controlador publica os valores); fica para depois.
-6. Lacunas conhecidas e ainda sem plano: compute shaders, mipmaps, mouse/teclado no Wayland, `ui_type`
-   `radio`/`list`/`drag2`, `timeout`, OSD, capturas de tela.
+6. Lacunas da leitura original e o desfecho (2026-12-22): compute, mipmaps, OSD (como efeito) e capturas
+   foram feitos; mouse/teclado no Wayland seguem sem equivalente (valor padrão); `radio`/`list` degradam
+   e `drag2` não tem controle próprio; `timeout`/`nosave` de técnica seguem sem tratamento próprio.

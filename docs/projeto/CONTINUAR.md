@@ -1,7 +1,10 @@
 # Ponto de retomada
 
-Escrito em 2026-10-09 e atualizado em 2026-10-10 (fim da F4). Serve a quem for continuar (o dono do projeto em outra máquina, ou uma
-nova sessão do Claude): diz onde paramos, o que vem agora, como trabalhar aqui e o que já deu errado.
+Escrito em 2026-10-09, atualizado em 2026-10-10 (fim da F4) e revisado em 2026-12-22 (estado pós-novembro:
+depth, capturas, OSD, Flatpak, AppImage, i18n e o hardening da layer). Serve a quem for continuar (o dono do
+projeto em outra máquina, ou uma nova sessão do Claude): diz onde paramos, o que vem agora, como trabalhar
+aqui e o que já deu errado. Onde uma seção antiga descreve um estado que já mudou, ela está marcada como
+histórico — vale o `git log` e a tabela abaixo.
 A memória do Claude fica na máquina dele (`~/.claude/...`), então o que importa dela está **repetido aqui**.
 
 Se for uma nova sessão do Claude: leia, nesta ordem, `README.md`, este arquivo, `docs/usuario/presets.md`,
@@ -9,9 +12,11 @@ Se for uma nova sessão do Claude: leia, nesta ordem, `README.md`, este arquivo,
 
 ## Onde paramos
 
-Fim da F4: um preset do formato do ReShade vale por jogo, o vigia o transforma em plano, e a layer executa a
-cadeia. Commits de referência: `smoke-preset` (`f5eae79`), `lrctl preset` (`7ae4c6a`), sRGB (`5a1fccc`), mipmaps
-(`103fb53`), texturas de arquivo (`a52dff8`, `94079c7`).
+Novembro de 2026 entregou o marco 5 (depth) e o acabamento de produto; dezembro, o hardening do núcleo
+(pânico em hook degrada em vez de derrubar o jogo, locks do present, aposentar recurso no timeout, split de
+passe dinâmico seguro, IPC/bundle com limites) e os logs de diagnóstico. O README conta o estado para o
+usuário; aqui fica o estado para quem desenvolve. (Histórico da F4: `smoke-preset` `f5eae79`, `lrctl preset`
+`7ae4c6a`, sRGB `5a1fccc`, mipmaps `103fb53`, texturas de arquivo `a52dff8`/`94079c7`.)
 
 | Fase (`docs/usuario/presets.md`) | Estado |
 |---|---|
@@ -21,12 +26,12 @@ cadeia. Commits de referência: `smoke-preset` (`f5eae79`), `lrctl preset` (`7ae
 | F2 crate `preset` e `game.ini` | **feita** |
 | F3 cadeia de vários efeitos (`postfx::Chain`) | **feita**; etapa não suportada é pulada com aviso |
 | F4 plano a partir do preset (`game_plan`, `games`) | **feita**; `lrctl preset ...` edita |
-| F5 interface por jogo (no estilo da aba Home do ReShade) | **primeira versão feita** (`panel::Home`, `lrpanel`); ver pendências abaixo |
-| F6 macros por nível (recompilam) | **feita**; atalhos de preset e transição suave ainda não |
+| F5 interface por jogo (no estilo da aba Home do ReShade) | **feita e refinada** (`panel::Home`, `lrpanel`): jogos selecionáveis, estado por técnica, busca, macros, profundidade, desempenho |
+| F6 macros por nível (recompilam) | **feita** (campo no painel e `lrctl preset macros`); atalhos de próximo/anterior preset feitos; transição suave ainda não |
 | D1 observar a profundidade (`LINUX_RESHADE_DEPTH_OBSERVE=1`) | **feita**, testada no vkcube e no Haste; ver `docs/arquitetura/depth.md` |
-| F7 o resto do inventário (atalhos por técnica, capturas, OSD, mouse/teclado) | a fazer |
+| F7 o resto do inventário | **parcial**: atalhos por técnica, capturas PNG com/sem efeitos, OSD (`FPSCounter`), custo GPU por efeito, i18n en/pt-BR feitos; mouse/teclado nos efeitos seguem no valor padrão |
 | D2 profundidade amostrada (original ou foto de um passe) | **feita**; regra automática do `DontCare` validada no Haste (2026-10-10); `docs/arquitetura/depth.md` |
-| D3 profundidade por jogo | parcial: marcador `depth-arm-<jogo>` arma o jogo sozinho; o painel mostra o estado da profundidade e as macros (`UPSIDE_DOWN` à mão, no preset); falta escolher candidata/passe no painel |
+| D3 profundidade por jogo | **feita**: marcador `depth-arm-<jogo>` arma o jogo sozinho; painel escolhe candidata/passe/limpeza e mostra o estado; `RESHADE_DEPTH_INPUT_IS_REVERSED` deduzida (a do preset vence); `UPSIDE_DOWN` segue à mão, no preset |
 | Compute e texturas 1D/3D | **feitos** (2026-10-10): 119 de 152 efeitos executam na lavapipe; `smoke-compute` passa na GPU real (vkcube); falta testar os efeitos do Marty num jogo; `docs/projeto/levantamento.md` |
 | Efeito antes da UI | adiado: no Haste a UI já está na imagem de render (`docs/projeto/antes-da-ui.md`) |
 
@@ -57,15 +62,11 @@ mensagens.
 
 ## Próximo passo
 
-1. **F5, refinar a interface** (o dono quer algo parecido com o ReShade e ajustar com o uso): arrastar para
-   reordenar (hoje são setas), compilar sem travar a janela (hoje `Home::prepare_effects` compila na thread da
-   interface ao abrir um preset), abas Configurações/Log/Sobre, "salvar como"/restaurar o preset, atalho por
-   técnica, e mostrar o estado de cada técnica no jogo aberto (aplicada, pulada, com problema).
-2. **F6, macros**: `PreprocessorDefinitions` em três níveis precisa recompilar o efeito (hoje `game_plan` as ignora
-   e o `fx2spv` aceita `-D`?). Conferir.
-3. **Marco 5, depth buffer**: o maior ganho em efeitos (40 de 152) e o diferencial do projeto.
-4. Dívidas pequenas: JPEG/DDS nas texturas; sRGB de render target; **testar o alvo sRGB num jogo real** (Haste, `B8G8R8A8_SRGB`: só foi testado na GPU de software); `[Games]` no `config.ini` para corrigir um id;
-   a interface ainda não conhece planos (só a escolha única).
+A fila viva é o `ROADMAP.md` da raiz. Em resumo (2026-12-22): decisão de nome/licença/versão do dono
+(destrava release), CI de distros e AppImage de conteúdo fixo, mitigação/bisseção do Xid no Proton
+Experimental ao trocar definições ao vivo (GE-Proton não trava; causa desconhecida), decisão de depth por
+evidência com abstenção, performance medida antes de otimizar (ping-pong é o candidato grande) e
+doctor/importar preset guiado. OpenGL (via Zink) e plugins fora do processo só com demanda medida.
 
 ## Combinados de trabalho (do dono do projeto)
 
@@ -99,13 +100,13 @@ mensagens.
 - Arquivo de teste com `ETXTBSY` ao executar logo depois de gravar: já tratado em `Compiler` (`run_retrying_busy`).
 - Pacotes de sistema (`sudo`) o dono instala à mão; o agente não tem sudo sem senha.
 
-## Pendências e dívidas conhecidas
+## Pendências e dívidas conhecidas (histórico de outubro, com desfechos de 2026-12-22)
 
 - **A confirmar no jogo (pedido do dono, 2026-10-10):** sliders decimais agora têm passo fino (1/1000 da faixa) e o
   vigia olha o preset a cada 60 ms (era 200 ms); conferir se mexer nos parâmetros de um efeito (ex.: `HeightFog`) fica
   suave e sem atraso perceptível. Se ainda houver degrau, o próximo passo é interpolar os uniforms na layer.
 
-- **Interface gráfica:** só mexe na escolha e nos valores de *todos* os jogos; selecionar um jogo é a F5. O dono relatou
+- **Interface gráfica:** ~~só mexe na escolha e nos valores de *todos* os jogos~~ feito na F5 (jogo selecionável). Histórico: O dono relatou
   duas coisas ao testar o `lrpanel`: (a) o painel aberto antes do jogo não listava o jogo novo: **não consegui reproduzir**
   (com um teste real o `vkcube` aparece em ~5 s); se voltar, perguntar como o painel foi aberto, se havia mais de um
   `lrctl daemon`, e se estava minimizado; (b) o menu mostrava "Bloom" com o texto "Nenhum efeito escolhido": **sem

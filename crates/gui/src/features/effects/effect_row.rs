@@ -37,6 +37,10 @@ pub struct EffectRow {
     pub sub_checks: Vec<(TechId, gtk::CheckButton)>,
     pub dot: gtk::Label,
     pub alert_slot: gtk::Box,
+    /// Custo de GPU medido do efeito (`0,42 ms`); invisível sem medição.
+    pub cost: gtk::Label,
+    /// Idem por técnica (efeitos com várias).
+    pub sub_costs: Vec<(TechId, gtk::Label)>,
     pub controls: Option<RefCell<ControlsView>>,
     pub row: gtk::ListBoxRow,
     /// O que a linha mostra e só muda refazendo-a (nomes, teclas, definições...): a mesma assinatura, a linha serve (ver `signature_of`).
@@ -169,8 +173,25 @@ impl EffectRow {
         }
     }
 
+    /// O custo medido como texto (`0,42 ms`), ou vazio sem medição: sem medição, nada aparece.
+    fn cost_text(gpu_us: Option<u32>) -> String {
+        gpu_us.map_or_else(String::new, |us| format!("{} ms", control_core::i18n::number(f64::from(us) / 1000.0, 2)))
+    }
+
+    fn apply_cost(label: &gtk::Label, gpu_us: Option<u32>) {
+        let text = Self::cost_text(gpu_us);
+        label.set_visible(!text.is_empty());
+        if label.text() != text {
+            label.set_text(&text);
+        }
+    }
+
     /// Põe na linha o que muda sem refazê-la: as caixas de ligado/desligado e o estado no jogo.
     pub fn update(row: &EffectRow, g: &EffectGroup) {
+        Self::apply_cost(&row.cost, g.gpu_us());
+        for (id, label) in &row.sub_costs {
+            Self::apply_cost(label, g.techniques.iter().find(|t| t.id == *id).and_then(|t| t.gpu_us));
+        }
         row.check.set_active(g.any_enabled());
         row.check.set_inconsistent(g.any_enabled() && !g.all_enabled());
         for (id, sub) in &row.sub_checks {
@@ -256,10 +277,19 @@ impl EffectRow {
             }
         });
 
+        // Ao lado do estado, onde se decide desligar: o custo medido (só com a medição ligada).
+        let cost = gtk::Label::new(None);
+        cost.add_css_class("dim-label");
+        cost.add_css_class("caption");
+        cost.set_valign(gtk::Align::Center);
+        cost.set_tooltip_text(Some(tr("Measured GPU cost per frame (turn measurement on in Settings > Performance)")));
+        Self::apply_cost(&cost, g.gpu_us());
+
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         head.append(&hit);
         head.append(&dot);
         head.append(&names);
+        head.append(&cost);
         head.append(&alert_slot);
 
         // O painel que abre e fecha (⋮): as técnicas do efeito (se são várias) e os parâmetros dele.
@@ -283,6 +313,7 @@ impl EffectRow {
         let has_panel = true; // as definições de pré-processador do efeito estão sempre no painel
         let revealer = gtk::Revealer::new();
         let mut sub_checks: Vec<(TechId, gtk::CheckButton)> = Vec::new();
+        let mut sub_costs: Vec<(TechId, gtk::Label)> = Vec::new();
         if has_panel {
             let panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
             panel.set_margin_start(32);
@@ -313,6 +344,12 @@ impl EffectRow {
                     if let Some(state) = &t.runtime {
                         line.append(&Self::runtime_label(state));
                     }
+                    let sub_cost = gtk::Label::new(None);
+                    sub_cost.add_css_class("dim-label");
+                    sub_cost.add_css_class("caption");
+                    Self::apply_cost(&sub_cost, t.gpu_us);
+                    sub_costs.push((t.id.clone(), sub_cost.clone()));
+                    line.append(&sub_cost);
                     list.append(&line);
                 }
                 panel.append(&list);
@@ -407,6 +444,6 @@ impl EffectRow {
         row.set_activatable(false);
         row.set_child(Some(&outer));
         let haystack = std::iter::once(g.name.clone()).chain(std::iter::once(g.file.clone())).chain(g.techniques.iter().flat_map(|t| [t.label.clone(), t.id.name.clone()])).collect::<Vec<_>>().join(" ").to_lowercase();
-        EffectRow { file: g.file.clone(), haystack, check, sub_checks, dot, alert_slot, controls, row, signature: Self::signature_of(g), up, down }
+        EffectRow { file: g.file.clone(), haystack, check, sub_checks, dot, alert_slot, cost, sub_costs, controls, row, signature: Self::signature_of(g), up, down }
     }
 }

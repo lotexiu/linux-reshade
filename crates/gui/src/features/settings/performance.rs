@@ -23,6 +23,7 @@ pub(super) fn performance_page(window: &gtk::Window) -> gtk::Box {
     scroller.set_child(Some(&text));
     scroller.set_vexpand(true);
     page.append(&toggle);
+    page.append(&hint(tr("To compare before and after (same preset, same scene), export the series in a terminal: lrctl stats export --seconds 30 > series.csv (or --json).")));
     page.append(&scroller);
     let refresh = {
         let text = text.clone();

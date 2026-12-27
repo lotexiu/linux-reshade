@@ -6,7 +6,9 @@
 //! que o arquivo não declara) vira um **aviso** e a etapa é pulada: o resto do preset continua valendo, como
 //! o ReShade faz com técnica desconhecida.
 //!
-//! Macros (`PreprocessorDefinitions`) ainda não recompilam o efeito: ficam para a F6.
+//! Macros (`PreprocessorDefinitions`) dos três níveis (global < preset < efeito) entram na compilação:
+//! mudar uma recompila o efeito numa variante própria (`Nome.m<hash>`). A macro de profundidade
+//! invertida é deduzida do jogo quando o usuário não a fixou (ver `depth_defines`).
 
 use crate::analysis::{self, Feature};
 use crate::compiler::{Compiler, Defines, valid_define, valid_name, variant_key};

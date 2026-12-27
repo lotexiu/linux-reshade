@@ -226,3 +226,104 @@ fn a_pass_with_zero_vertices_is_valid_and_draws_nothing() {
     // CShade e outros usam `VertexCount = 0` em técnicas que só existem para outras lerem seus uniforms.
     assert!(mutated(|v| v["techniques"][0]["passes"][0]["num_vertices"] = json!(0)).is_ok());
 }
+
+#[test]
+fn rejects_counts_beyond_the_limits() {
+    // Milhares de entry points/técnicas/passes/uniforms num manifesto pequeno: abuso, não efeito.
+    let entries = mutated(|v| {
+        let one = v["entry_points"][0].clone();
+        v["entry_points"] = Json::Array((0..257).map(|i| { let mut e = one.clone(); e["name"] = json!(format!("E{i}")); e }).collect());
+    });
+    assert!(matches!(entries, Err(Error::Invalid(_))), "{entries:?}");
+    let techniques = mutated(|v| {
+        let one = v["techniques"][0].clone();
+        v["techniques"] = Json::Array(vec![one; 65]);
+    });
+    assert!(matches!(techniques, Err(Error::Invalid(_))), "{techniques:?}");
+    let passes = mutated(|v| {
+        let one = v["techniques"][0]["passes"][0].clone();
+        v["techniques"][0]["passes"] = Json::Array(vec![one; 257]);
+    });
+    assert!(matches!(passes, Err(Error::Invalid(_))), "{passes:?}");
+    let uniforms = mutated(|v| {
+        let one = v["uniforms"][0].clone();
+        v["uniforms"] = Json::Array((0..1025).map(|i| { let mut u = one.clone(); u["unique_name"] = json!(format!("U{i}")); u }).collect());
+    });
+    assert!(matches!(uniforms, Err(Error::Invalid(_))), "{uniforms:?}");
+    let samplers = mutated(|v| {
+        let one = v["samplers"][0].clone();
+        v["samplers"] = Json::Array(vec![one; 513]);
+    });
+    assert!(matches!(samplers, Err(Error::Invalid(_))), "{samplers:?}");
+}
+
+#[test]
+fn rejects_a_duplicated_render_target_in_the_same_pass() {
+    let r = mutated(|v| {
+        let mut rt = v["textures"][0].clone();
+        rt["name"] = json!("Alvo");
+        rt["unique_name"] = json!("V__Alvo");
+        rt["semantic"] = Json::Null;
+        rt["render_target"] = json!(true);
+        v["textures"].as_array_mut().unwrap().push(rt);
+        v["techniques"][0]["passes"][0]["render_targets"] = json!(["V__Alvo", "V__Alvo"]);
+        let blend = v["techniques"][0]["passes"][0]["blend"][0].clone();
+        v["techniques"][0]["passes"][0]["blend"] = json!([blend.clone(), blend]);
+    });
+    assert!(matches!(r, Err(Error::Invalid(_))), "{r:?}");
+}
+
+#[test]
+fn rejects_non_finite_sampler_lod() {
+    // 1e300 cabe no f64 do JSON e vira inf no f32 do manifesto.
+    for field in ["lod_bias", "min_lod", "max_lod"] {
+        let r = mutated(|v| v["samplers"][0][field] = json!(1e300));
+        assert!(matches!(r, Err(Error::Invalid(_))), "{field}: {r:?}");
+    }
+    // Os valores reais do ReShade (±FLT_MAX como "sem limite") continuam válidos.
+    assert!(mutated(|v| {
+        v["samplers"][0]["min_lod"] = json!(-3.4028235e38);
+        v["samplers"][0]["max_lod"] = json!(3.4028235e38);
+        v["samplers"][0]["lod_bias"] = json!(-0.5);
+    }).is_ok());
+}
+
+#[test]
+fn color_space_is_checked_instead_of_ignored() {
+    assert!(mutated(|v| v["target"]["color_space"] = json!("srgb")).is_ok());
+    assert!(mutated(|v| { v["target"].as_object_mut().unwrap().remove("color_space"); }).is_ok(), "bundle antigo sem o campo");
+    let hdr = mutated(|v| v["target"]["color_space"] = json!("hdr10"));
+    assert!(matches!(hdr, Err(Error::Unsupported(_))), "{hdr:?}");
+}
+
+#[test]
+fn many_entry_points_sharing_one_spirv_file_load_once_and_still_work() {
+    let copy = scratch("shared-spv");
+    let mut manifest = golden_json();
+    let pixel = manifest["entry_points"][1].clone();
+    for i in 0..100 {
+        let mut e = pixel.clone();
+        e["name"] = json!(format!("E__Extra{i}"));
+        manifest["entry_points"].as_array_mut().unwrap().push(e);
+    }
+    fs::write(copy.join("manifest.json"), manifest.to_string()).unwrap();
+    let bundle = Bundle::load(&copy).unwrap();
+    assert!(bundle.shader("E__Extra99").is_some_and(|w| w[0] == 0x0723_0203));
+    assert_eq!(bundle.id, Bundle::load(&copy).unwrap().id, "id determinístico com arquivo compartilhado");
+}
+
+#[test]
+fn total_spirv_beyond_the_limit_is_refused() {
+    // Cinco arquivos distintos de 8 MiB (magic válido, resto zeros) passam do teto somado.
+    let copy = scratch("total-spv");
+    let mut manifest = golden_json();
+    for i in 0..5 {
+        let name = format!("big{i}.spv");
+        let mut bytes = vec![0u8; 8 << 20];
+        bytes[..4].copy_from_slice(&0x0723_0203u32.to_le_bytes());
+        fs::write(copy.join(&name), &bytes).unwrap();
+        manifest["entry_points"].as_array_mut().unwrap().push(json!({"name": format!("E__Big{i}"), "stage": "pixel", "file": name}));
+    }
+    fs::write(copy.join("manifest.json"), manifest.to_string()).unwrap();
+    assert!(matches!(Bundle::load(&copy), Err(Error::Invalid(_))));
+}

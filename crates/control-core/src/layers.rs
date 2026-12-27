@@ -138,6 +138,9 @@ pub fn perf_text(p: &ipc::PerfStats) -> String {
         "  {} frames/s ({} per frame)\n  CPU, per frame: layer {} (effects {}, depth {}); draw hooks on the game threads ~{}\n  GPU of the effects: {}\n",
         &[&format!("{:.1}", f64::from(p.fps_centi) / 100.0), &ms(p.frame_us), &ms(p.layer_us), &ms(p.effects_us), &ms(p.depth_us), &ms(p.hooks_us), &ms(p.gpu_us)],
     );
+    if let Some(us) = p.gpu_depth_us {
+        text.push_str(&fmt("    depth copy (at present): {}\n", &[&ms(us)]));
+    }
     for (name, us) in &p.gpu_steps {
         text.push_str(&format!("    {name}: {}\n", ms(*us)));
     }
@@ -264,5 +267,120 @@ mod tests {
         let missing = find(&layers, "nada").unwrap_err();
         assert!(missing.contains("Idols of Ash") && missing.contains("RocketLeague"), "{missing}");
         assert!(find(&[], "1").unwrap_err().contains("no game"));
+    }
+}
+
+/// Uma amostra da série de desempenho exportável: quando (ms desde o começo da coleta), de qual jogo
+/// e o que a layer publicou (médias do último segundo). A série é a do status publicado, uma amostra
+/// por segundo — não é medição por quadro.
+pub struct PerfSample {
+    pub elapsed_ms: u64,
+    pub app: String,
+    pub perf: ipc::PerfStats,
+}
+
+fn csv_cell(text: &str) -> String {
+    if text.contains([',', '"', '\n']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text.to_string() }
+}
+
+fn json_text(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A série em CSV: uma linha por amostra, uma coluna por etapa (as da primeira amostra; etapa que
+/// some ou aparece no meio fica em branco/fora — a coleta é de uma cadeia fixa).
+pub fn perf_csv(samples: &[PerfSample]) -> String {
+    let steps: Vec<&str> = samples.first().map(|s| s.perf.gpu_steps.iter().map(|(n, _)| n.as_str()).collect()).unwrap_or_default();
+    let mut out = String::from("elapsed_ms,app,fps,frame_us,layer_cpu_us,effects_cpu_us,depth_cpu_us,hooks_cpu_us,gpu_total_us,gpu_depth_present_us");
+    for name in &steps {
+        out.push_str(&format!(",gpu_step_{}_us", name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect::<String>()));
+    }
+    out.push('\n');
+    for s in samples {
+        let p = &s.perf;
+        out.push_str(&format!(
+            "{},{},{:.2},{},{},{},{},{},{},{}",
+            s.elapsed_ms,
+            csv_cell(&s.app),
+            f64::from(p.fps_centi) / 100.0,
+            p.frame_us,
+            p.layer_us,
+            p.effects_us,
+            p.depth_us,
+            p.hooks_us,
+            p.gpu_us,
+            p.gpu_depth_us.map_or_else(String::new, |v| v.to_string())
+        ));
+        for name in &steps {
+            out.push(',');
+            if let Some((_, us)) = p.gpu_steps.iter().find(|(n, _)| n == name) {
+                out.push_str(&us.to_string());
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// A série em JSON (uma lista de amostras, etapas como lista de `{name, us}`).
+pub fn perf_json(samples: &[PerfSample]) -> String {
+    let mut out = String::from("[\n");
+    for (i, s) in samples.iter().enumerate() {
+        let p = &s.perf;
+        let steps: Vec<String> = p.gpu_steps.iter().map(|(n, us)| format!("{{\"name\":{},\"us\":{us}}}", json_text(n))).collect();
+        out.push_str(&format!(
+            "  {{\"elapsed_ms\":{},\"app\":{},\"fps\":{:.2},\"frame_us\":{},\"layer_cpu_us\":{},\"effects_cpu_us\":{},\"depth_cpu_us\":{},\"hooks_cpu_us\":{},\"gpu_total_us\":{},\"gpu_depth_present_us\":{},\"gpu_steps\":[{}]}}{}\n",
+            s.elapsed_ms,
+            json_text(&s.app),
+            f64::from(p.fps_centi) / 100.0,
+            p.frame_us,
+            p.layer_us,
+            p.effects_us,
+            p.depth_us,
+            p.hooks_us,
+            p.gpu_us,
+            p.gpu_depth_us.map_or_else(|| "null".to_string(), |v| v.to_string()),
+            steps.join(","),
+            if i + 1 < samples.len() { "," } else { "" }
+        ));
+    }
+    out.push_str("]\n");
+    out
+}
+
+#[cfg(test)]
+mod perf_export_tests {
+    use super::*;
+
+    fn sample(elapsed_ms: u64, depth: Option<u32>) -> PerfSample {
+        PerfSample {
+            elapsed_ms,
+            app: "Jogo, \"x\"".into(),
+            perf: ipc::PerfStats { fps_centi: 6000, frame_us: 16667, layer_us: 100, effects_us: 80, depth_us: 20, hooks_us: 5, gpu_us: 500, gpu_depth_us: depth, gpu_steps: vec![("Sepia".into(), 420), ("CAS 2".into(), 50)] },
+        }
+    }
+
+    #[test]
+    fn the_series_exports_as_csv_and_json_with_the_depth_copy() {
+        let samples = [sample(0, Some(30)), sample(1000, None)];
+        let csv = perf_csv(&samples);
+        assert!(csv.starts_with("elapsed_ms,app,fps,"), "{csv}");
+        assert!(csv.contains("gpu_depth_present_us,gpu_step_Sepia_us,gpu_step_CAS_2_us"), "{csv}");
+        assert!(csv.contains("0,\"Jogo, \"\"x\"\"\",60.00,16667,100,80,20,5,500,30,420,50"), "{csv}");
+        assert!(csv.contains("1000,"), "{csv}");
+        let json = perf_json(&samples);
+        assert!(json.contains("\"gpu_depth_present_us\":30"), "{json}");
+        assert!(json.contains("\"gpu_depth_present_us\":null"), "{json}");
+        assert!(json.contains("{\"name\":\"Sepia\",\"us\":420}"), "{json}");
     }
 }

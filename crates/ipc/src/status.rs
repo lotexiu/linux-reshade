@@ -8,18 +8,19 @@
 //! morreu) e o arquivo é descartado. O sistema solta o `flock` sozinho quando o processo termina.
 
 use crate::blob::{Blob, PublishError, Snapshot};
-use crate::{Mapping, ensure_private_dir, state_dir};
+use crate::{Mapping, ensure_private_dir, open_private_file, open_private_read, state_dir};
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use i18n::tr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAGIC: u32 = 0x4C52_5354; // "LRST"
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 /// Etiqueta do bloco de texto (só há um por arquivo).
 const TAG: u64 = 1;
 /// Tamanho máximo do texto de status.
@@ -118,7 +119,12 @@ pub struct PerfStats {
     /// Estimativa do que os ganchos de desenho (observação da profundidade) custam por quadro, nas threads do jogo.
     pub hooks_us: u32,
     /// Tempo da GPU com os efeitos, por quadro, e de cada etapa da cadeia (nome, microssegundos).
+    /// `gpu_us` é a soma da cópia de profundidade do present com as etapas (fecha com o total da cadeia).
     pub gpu_us: u32,
+    /// A cópia da profundidade feita na hora dos efeitos (no present), em microssegundos; `None` numa
+    /// layer antiga ou sem cadeia medida. Quando a foto sai no ponto de captura (limpeza/passe), essa
+    /// cópia roda dentro do command buffer do jogo e este intervalo fica ~0: o custo dela não está aqui.
+    pub gpu_depth_us: Option<u32>,
     pub gpu_steps: Vec<(String, u32)>,
 }
 
@@ -141,7 +147,16 @@ pub struct LayerStatus {
 }
 
 fn one_line(text: &str, max: usize) -> String {
-    text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(max).collect()
+    // `max` é orçamento de BYTES (o limite do status é em bytes), não de caracteres.
+    let mut out = String::new();
+    for c in text.chars() {
+        let c = if c.is_control() { ' ' } else { c };
+        if out.len() + c.len_utf8() > max {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 impl LayerStatus {
@@ -186,7 +201,8 @@ impl LayerStatus {
                 ));
             }
             if let Some(p) = &self.perf {
-                text.push_str(&format!("perf={}\t{}\t{}\t{}\t{}\t{}\t{}\n", p.fps_centi, p.frame_us, p.layer_us, p.effects_us, p.depth_us, p.hooks_us, p.gpu_us));
+                let depth = p.gpu_depth_us.map_or_else(|| "-".to_string(), |v| v.to_string());
+                text.push_str(&format!("perf={}\t{}\t{}\t{}\t{}\t{}\t{}\t{depth}\n", p.fps_centi, p.frame_us, p.layer_us, p.effects_us, p.depth_us, p.hooks_us, p.gpu_us));
                 for (name, us) in p.gpu_steps.iter().take(MAX_TECHNIQUES) {
                     text.push_str(&format!("gpustep={}\t{us}\n", one_line(name, 60)));
                 }
@@ -207,7 +223,17 @@ impl LayerStatus {
                 };
                 text.push_str(&format!("swapchain={}x{} {} {} {state} {detail}\n", s.width, s.height, s.format, s.images));
             }
-            if text.len() <= MAX_STATUS_BYTES || swapchains.is_empty() {
+            if text.len() <= MAX_STATUS_BYTES {
+                return text;
+            }
+            if swapchains.is_empty() {
+                // Sem swapchains para descartar, corta na fronteira de caractere: o parser
+                // ignora a última linha incompleta, e o limite de bytes é respeitado.
+                let mut end = MAX_STATUS_BYTES;
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                text.truncate(end);
                 return text;
             }
             swapchains.remove(0);
@@ -225,9 +251,20 @@ impl LayerStatus {
                 "exe" => status.exe = value.to_string(),
                 "depthpasses" => status.depth_passes = value.to_string(),
                 "perf" => {
-                    let f: Vec<u32> = value.split('\t').filter_map(|v| v.parse().ok()).collect();
-                    if f.len() == 7 {
-                        status.perf = Some(PerfStats { fps_centi: f[0], frame_us: f[1], layer_us: f[2], effects_us: f[3], depth_us: f[4], hooks_us: f[5], gpu_us: f[6], gpu_steps: Vec::new() });
+                    let f: Vec<&str> = value.split('\t').collect();
+                    let n = |i: usize| f.get(i).and_then(|v| v.parse().ok());
+                    if f.len() >= 7 {
+                        status.perf = Some(PerfStats {
+                            fps_centi: n(0).unwrap_or(0),
+                            frame_us: n(1).unwrap_or(0),
+                            layer_us: n(2).unwrap_or(0),
+                            effects_us: n(3).unwrap_or(0),
+                            depth_us: n(4).unwrap_or(0),
+                            hooks_us: n(5).unwrap_or(0),
+                            gpu_us: n(6).unwrap_or(0),
+                            gpu_depth_us: n(7),
+                            gpu_steps: Vec::new(),
+                        });
                     }
                 }
                 "gpustep" => {
@@ -340,8 +377,21 @@ impl StatusWriter {
     pub fn create_in(dir: &Path) -> io::Result<Self> {
         ensure_private_dir(dir)?;
         let unique = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let path = dir.join(format!("layer-{}-{unique}", std::process::id()));
-        let file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path)?;
+        // Nome ocupado (colisão ou symlink plantado) não é fatal: tenta o próximo nome.
+        let (path, file) = (0..8)
+            .find_map(|n| {
+                let path = dir.join(format!("layer-{}-{}", std::process::id(), unique + n));
+                let file = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+                    .open(&path)
+                    .ok()?;
+                Some((path, file))
+            })
+            .ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, tr("could not create the status file")))?;
         // O `flock` vem antes de qualquer conteúdo: quem lê só descarta arquivos sem dono E já antigos.
         flock(&file, FlockOperation::NonBlockingLockExclusive)?;
         file.set_len(size_of::<StatusFile>() as u64)?;
@@ -389,14 +439,14 @@ pub struct LiveLayer {
 /// atalhos globais também enquanto o painel está aberto: é quando a pessoa os configura e o KDE pede a confirmação (sem jogo aberto).
 pub fn hold_panel_open() -> Option<File> {
     let dir = state_dir();
-    fs::create_dir_all(&dir).ok()?;
-    let file = fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("panel-open")).ok()?;
+    ensure_private_dir(&dir).ok()?;
+    let file = open_private_file(&dir.join("panel-open")).ok()?;
     flock(&file, FlockOperation::NonBlockingLockExclusive).ok()?;
     Some(file)
 }
 
 pub fn panel_open() -> bool {
-    let Ok(file) = File::open(state_dir().join("panel-open")) else { return false };
+    let Ok(file) = open_private_read(&state_dir().join("panel-open")) else { return false };
     flock(&file, FlockOperation::NonBlockingLockShared).is_err()
 }
 
@@ -404,13 +454,15 @@ pub fn live_layers() -> io::Result<Vec<LiveLayer>> {
     live_layers_in(&state_dir(), YOUNG)
 }
 
+/// Quanto esperar por um status que está sendo escrito agora: o mesmo prazo em que `blob.rs` dá um escritor como parado.
+const MID_WRITE_WAIT: Duration = Duration::from_millis(50);
+
 pub fn live_layers_in(dir: &Path, young: Duration) -> io::Result<Vec<LiveLayer>> {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
-    let me = rustix::process::getuid().as_raw();
     let mut layers = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -418,9 +470,10 @@ pub fn live_layers_in(dir: &Path, young: Duration) -> io::Result<Vec<LiveLayer>>
             continue;
         }
         let path = entry.path();
-        let Ok(file) = File::open(&path) else { continue };
+        // Sem seguir symlink e sem bloquear num FIFO plantado com nome de status.
+        let Ok(file) = open_private_read(&path) else { continue };
         let Ok(meta) = file.metadata() else { continue };
-        if meta.uid() != me || meta.len() < size_of::<StatusFile>() as u64 {
+        if meta.len() < size_of::<StatusFile>() as u64 {
             continue;
         }
         // Se o `flock` compartilhado funciona, ninguém segura o arquivo: o dono morreu.
@@ -441,7 +494,17 @@ pub fn live_layers_in(dir: &Path, young: Duration) -> io::Result<Vec<LiveLayer>>
             continue;
         }
         let mut buf = vec![0u8; MAX_STATUS_BYTES];
-        if let Snapshot::Consistent { len } = f.text.snapshot(TAG, &mut buf) {
+        // O dono segura o arquivo: o jogo está aberto. Pego no meio de uma escrita, espera ela acabar; pular o jogo nesta olhada fazia o
+        // vigia tratá-lo como fechado e aberto de novo (plano republicado, detecção refeita, pendente do modo seguro apagado).
+        let started = std::time::Instant::now();
+        let read = loop {
+            let read = f.text.snapshot(TAG, &mut buf);
+            if !matches!(read, Snapshot::Torn) || started.elapsed() >= MID_WRITE_WAIT {
+                break read;
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        };
+        if let Snapshot::Consistent { len } = read {
             let status = LayerStatus::parse(&String::from_utf8_lossy(&buf[..len]));
             layers.push(LiveLayer { id: name, status });
         }
@@ -547,6 +610,30 @@ mod tests {
     }
 
     #[test]
+    fn a_game_caught_in_the_middle_of_a_write_is_still_open() {
+        let d = dir("mid-write");
+        let writer = StatusWriter::create_in(&d).unwrap();
+        let status = |app: &str| LayerStatus { app: app.into(), swapchains: vec![swapchain(1920, 1080, EffectState::Ready)], ..Default::default() };
+        writer.publish(&status("antes")).unwrap();
+        // O leitor começa com a escrita pela metade, e ela só termina 10 ms depois (a thread do jogo perdeu a CPU).
+        let (start, started) = std::sync::mpsc::channel::<()>();
+        let reader = std::thread::spawn({
+            let d = d.clone();
+            move || {
+                started.recv().unwrap();
+                live_layers_in(&d, Duration::ZERO).unwrap()
+            }
+        });
+        let mut pause = || {
+            start.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        writer.map.get().text.publish_hooked(TAG, status("depois").encode().as_bytes(), &mut pause).unwrap();
+        let live = reader.join().unwrap();
+        assert_eq!(live.iter().map(|l| l.status.app.as_str()).collect::<Vec<_>>(), ["depois"]);
+    }
+
+    #[test]
     fn a_live_layer_is_listed_and_removes_its_file_when_dropped() {
         let d = dir("live");
         let writer = StatusWriter::create_in(&d).unwrap();
@@ -593,6 +680,19 @@ mod tests {
         // ...mas depois de velho sem dono, é descartado.
         assert!(live_layers_in(&d, Duration::ZERO).unwrap().is_empty());
         assert_eq!(fs::read_dir(&d).unwrap().count(), 0, "arquivo órfão foi apagado");
+    }
+
+    #[test]
+    fn planted_symlink_and_fifo_status_files_are_skipped() {
+        let d = dir("planted");
+        fs::create_dir_all(&d).unwrap();
+        let victim = d.join("victim");
+        fs::write(&victim, [7u8; 17]).unwrap();
+        std::os::unix::fs::symlink(&victim, d.join("layer-1-1")).unwrap();
+        // FIFO com nome de status: abrir não pode bloquear o controle.
+        assert!(std::process::Command::new("mkfifo").arg(d.join("layer-2-2")).status().unwrap().success());
+        assert!(live_layers_in(&d, Duration::ZERO).unwrap().is_empty());
+        assert_eq!(fs::read(&victim).unwrap(), [7u8; 17], "a vítima não foi tocada");
     }
 
     #[test]

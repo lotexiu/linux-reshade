@@ -15,6 +15,43 @@ pub struct DepthBarrier {
     pub layout: vk::ImageLayout,
 }
 
+/// Contagem do trabalho gravado para um quadro (um command buffer de um efeito): quantas cópias de
+/// imagem inteira, barreiras e desenhos a GPU recebe por quadro. É contagem do caminho gravado, não
+/// tempo: serve para provar que um estreitamento tirou trabalho (e que ligar a medição não muda o
+/// trabalho), sem prometer milissegundos — tempo só na GPU real, com a medição da layer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameCounts {
+    /// `vkCmdCopyImage` de tela cheia (frame -> cópia, entrada/saída da imagem de trabalho, espelho sRGB).
+    pub copies: u32,
+    /// Bytes copiados por quadro nessas cópias (4 bytes/pixel: os formatos de trabalho são de 8 bits/canal).
+    pub copy_bytes: u64,
+    /// Chamadas de `vkCmdPipelineBarrier` gravadas.
+    pub barrier_calls: u32,
+    /// Barreiras de imagem dentro dessas chamadas (uma chamada pode levar várias).
+    pub image_barriers: u32,
+    /// Chamadas com estágio `ALL_COMMANDS` dos dois lados (a barreira global e as transições largas).
+    pub global_barriers: u32,
+    /// `vkCmdBlitImage` (geração de mipmaps).
+    pub blits: u32,
+    /// Desenhos e despachos de compute.
+    pub draws: u32,
+    /// Carimbos de tempo gravados (só com o perfil por passe ligado; não são cópia nem barreira).
+    pub timestamps: u32,
+}
+
+impl FrameCounts {
+    pub fn add(&mut self, other: FrameCounts) {
+        self.copies += other.copies;
+        self.copy_bytes += other.copy_bytes;
+        self.barrier_calls += other.barrier_calls;
+        self.image_barriers += other.image_barriers;
+        self.global_barriers += other.global_barriers;
+        self.blits += other.blits;
+        self.draws += other.draws;
+        self.timestamps += other.timestamps;
+    }
+}
+
 /// O que a gravação precisa saber, sem emprestar o `Effect` inteiro.
 pub struct Recording<'a> {
     pub device: &'a ash::Device,
@@ -37,6 +74,25 @@ pub struct Recording<'a> {
     pub profile: Option<vk::QueryPool>,
 }
 
+/// O Vulkan garante no mínimo 4 anexos de cor e as GPUs de mesa dão 8, que é também o limite do ReShade (`RenderTarget0..7`).
+const MAX_COLOR_ATTACHMENTS: usize = 8;
+
+/// Quantas barreiras de imagem cabem na pilha numa chamada (a gravação roda a cada quadro e não deve alocar no caso comum).
+const STACK_BARRIERS: usize = 8;
+
+/// Chama `f` com as barreiras de `count` imagens, na pilha quando cabem.
+fn with_barriers(count: usize, make: impl Fn(usize) -> vk::ImageMemoryBarrier<'static>, f: impl FnOnce(&[vk::ImageMemoryBarrier<'static>])) {
+    if count <= STACK_BARRIERS {
+        let mut stack = [vk::ImageMemoryBarrier::default(); STACK_BARRIERS];
+        for (i, slot) in stack.iter_mut().take(count).enumerate() {
+            *slot = make(i);
+        }
+        f(&stack[..count]);
+    } else {
+        f(&(0..count).map(make).collect::<Vec<_>>());
+    }
+}
+
 /// Estágios e acessos que cada layout implica, para as barreiras de transição.
 fn scope(layout: vk::ImageLayout, destination: bool) -> (vk::PipelineStageFlags, vk::AccessFlags) {
     use vk::{AccessFlags as A, ImageLayout as L, PipelineStageFlags as S};
@@ -53,7 +109,7 @@ fn scope(layout: vk::ImageLayout, destination: bool) -> (vk::PipelineStageFlags,
     }
 }
 
-unsafe fn transition(device: &ash::Device, cb: vk::CommandBuffer, image: vk::Image, old: vk::ImageLayout, new: vk::ImageLayout) {
+unsafe fn transition(device: &ash::Device, cb: vk::CommandBuffer, image: vk::Image, old: vk::ImageLayout, new: vk::ImageLayout, counts: &mut FrameCounts) {
     let (src_stage, src_access) = scope(old, false);
     let (dst_stage, dst_access) = scope(new, true);
     let barrier = vk::ImageMemoryBarrier::default()
@@ -65,12 +121,17 @@ unsafe fn transition(device: &ash::Device, cb: vk::CommandBuffer, image: vk::Ima
         .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .subresource_range(COLOR_RANGE);
+    counts.barrier_calls += 1;
+    counts.image_barriers += 1;
+    if src_stage == vk::PipelineStageFlags::ALL_COMMANDS && dst_stage == vk::PipelineStageFlags::ALL_COMMANDS {
+        counts.global_barriers += 1;
+    }
     unsafe {
         device.cmd_pipeline_barrier(cb, src_stage, dst_stage, vk::DependencyFlags::empty(), &[], &[], &[barrier]);
     }
 }
 
-unsafe fn depth_transition(device: &ash::Device, cb: vk::CommandBuffer, d: &DepthBarrier, old: vk::ImageLayout, new: vk::ImageLayout) {
+unsafe fn depth_transition(device: &ash::Device, cb: vk::CommandBuffer, d: &DepthBarrier, old: vk::ImageLayout, new: vk::ImageLayout, counts: &mut FrameCounts) {
     let aspect = if d.stencil { vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL } else { vk::ImageAspectFlags::DEPTH };
     let barrier = vk::ImageMemoryBarrier::default()
         .image(d.image)
@@ -81,6 +142,9 @@ unsafe fn depth_transition(device: &ash::Device, cb: vk::CommandBuffer, d: &Dept
         .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .subresource_range(vk::ImageSubresourceRange { aspect_mask: aspect, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1 });
+    counts.barrier_calls += 1;
+    counts.image_barriers += 1;
+    counts.global_barriers += 1;
     unsafe {
         device.cmd_pipeline_barrier(cb, vk::PipelineStageFlags::ALL_COMMANDS, vk::PipelineStageFlags::ALL_COMMANDS, vk::DependencyFlags::empty(), &[], &[], &[barrier]);
     }
@@ -88,9 +152,9 @@ unsafe fn depth_transition(device: &ash::Device, cb: vk::CommandBuffer, d: &Dept
 
 /// Gera os níveis de mipmap de uma textura que um passe acabou de escrever (o nível 0 chega em
 /// `SHADER_READ_ONLY_OPTIMAL`, como o render pass o deixa) e a devolve a esse layout, em todos os níveis.
-pub(super) unsafe fn generate_mips(device: &ash::Device, cb: vk::CommandBuffer, chain: &MipChain) {
+pub(super) unsafe fn generate_mips(device: &ash::Device, cb: vk::CommandBuffer, chain: &MipChain, counts: &mut FrameCounts) {
     let range = |base: u32, count: u32| vk::ImageSubresourceRange { base_mip_level: base, level_count: count, ..COLOR_RANGE };
-    let barrier = |range: vk::ImageSubresourceRange, old: vk::ImageLayout, new: vk::ImageLayout| {
+    let mut barrier = |range: vk::ImageSubresourceRange, old: vk::ImageLayout, new: vk::ImageLayout| {
         let b = vk::ImageMemoryBarrier::default()
             .image(chain.image)
             .old_layout(old)
@@ -100,6 +164,9 @@ pub(super) unsafe fn generate_mips(device: &ash::Device, cb: vk::CommandBuffer, 
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .subresource_range(range);
+        counts.barrier_calls += 1;
+        counts.image_barriers += 1;
+        counts.global_barriers += 1;
         unsafe {
             device.cmd_pipeline_barrier(cb, vk::PipelineStageFlags::ALL_COMMANDS, vk::PipelineStageFlags::ALL_COMMANDS, vk::DependencyFlags::empty(), &[], &[], &[b]);
         }
@@ -120,6 +187,7 @@ pub(super) unsafe fn generate_mips(device: &ash::Device, cb: vk::CommandBuffer, 
             .dst_subresource(layers(level))
             .dst_offsets([vk::Offset3D::default(), size(level)]);
         unsafe {
+            counts.blits += 1;
             device.cmd_blit_image(
                 cb,
                 chain.image,
@@ -135,20 +203,25 @@ pub(super) unsafe fn generate_mips(device: &ash::Device, cb: vk::CommandBuffer, 
     barrier(range(last, 1), L::TRANSFER_DST_OPTIMAL, L::SHADER_READ_ONLY_OPTIMAL);
 }
 
-/// Grava os comandos de `rec` em `cb` para a imagem `index`.
+/// Grava os comandos de `rec` em `cb` para a imagem `index`. `usage`: `ONE_TIME_SUBMIT` na gravação de cada quadro, vazio na da
+/// criação (que pode ser enviada mais de uma vez).
 ///
 /// # Safety
-/// `cb` em estado inicial; os handles de `rec` válidos.
-pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize) -> Result<(), vk::Result> {
+/// `cb` fora de execução, num pool que permite regravar um a um; os handles de `rec` válidos.
+pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize, usage: vk::CommandBufferUsageFlags) -> Result<FrameCounts, vk::Result> {
     let device = rec.device;
+    let mut counts = FrameCounts::default();
+    let frame_bytes = u64::from(rec.frame_extent.width) * u64::from(rec.frame_extent.height) * 4;
     unsafe {
-        device.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default())?;
+        device.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default().flags(usage))?;
 
         // Ordena este trabalho contra TUDO que veio antes na fila (o frame anterior do efeito
         // inclusive): é o que permite compartilhar entre frames a cópia e as texturas intermediárias.
         let memory = vk::MemoryBarrier::default()
             .src_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
             .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE);
+        counts.barrier_calls += 1;
+        counts.global_barriers += 1;
         device.cmd_pipeline_barrier(
             cb,
             vk::PipelineStageFlags::ALL_COMMANDS,
@@ -166,10 +239,12 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize) -
         let whole0 = vk::ImageCopy::default().src_subresource(layers0).dst_subresource(layers0).extent(extent3);
         let (frame, rest_layout) = match rec.work {
             Some(work) => {
-                transition(device, cb, rec.frame, rec.rest_layout, vk::ImageLayout::TRANSFER_SRC_OPTIMAL);
-                transition(device, cb, work, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL);
+                transition(device, cb, rec.frame, rec.rest_layout, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, &mut counts);
+                transition(device, cb, work, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &mut counts);
+                counts.copies += 1;
+                counts.copy_bytes += frame_bytes;
                 device.cmd_copy_image(cb, rec.frame, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, work, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[whole0]);
-                transition(device, cb, work, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL);
+                transition(device, cb, work, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, &mut counts);
                 (work, vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
             }
             None => (rec.frame, rec.rest_layout),
@@ -178,7 +253,7 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize) -
         if let Some(d) = &rec.depth
             && rec.passes.iter().any(|p| p.samples_depth)
         {
-            depth_transition(device, cb, d, d.layout, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+            depth_transition(device, cb, d, d.layout, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL, &mut counts);
         }
         let mut frame_layout = rest_layout;
         let mut copy_valid = false;
@@ -196,29 +271,33 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize) -
             // O carimbo `k` marca o fim de tudo o que veio antes: o tempo do passe k é o do carimbo k+1 menos o k (inclui as cópias e
             // barreiras que o preparam).
             if let Some(pool) = rec.profile {
+                counts.timestamps += 1;
                 device.cmd_write_timestamp(cb, vk::PipelineStageFlags::BOTTOM_OF_PIPE, pool, 2 * k as u32);
             }
             // A cópia do frame precisa refletir o que os passes anteriores escreveram nele.
             if pass.samples_color && !copy_valid {
-                transition(device, cb, frame, frame_layout, vk::ImageLayout::TRANSFER_SRC_OPTIMAL);
+                transition(device, cb, frame, frame_layout, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, &mut counts);
                 frame_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
                 // Os mesmos bytes do frame, em formato UNORM e (se preciso) sRGB: a leitura de um sampler com
                 // `SRGBTexture` decodifica sozinha.
                 for copy in std::iter::once(rec.copy).chain(rec.copy_srgb) {
-                    transition(device, cb, copy, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL);
+                    transition(device, cb, copy, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &mut counts);
+                    counts.copies += 1;
+                    counts.copy_bytes += frame_bytes;
                     device.cmd_copy_image(cb, frame, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, copy, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[whole]);
-                    transition(device, cb, copy, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                    transition(device, cb, copy, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, &mut counts);
                 }
                 copy_valid = true;
             }
 
             if let Some(c) = &pass.compute {
-                record_compute(device, cb, pass, c, rec.set0);
+                record_compute(device, cb, pass, c, rec.set0, &mut counts);
                 if let Some(pool) = rec.profile {
+                    counts.timestamps += 1;
                     device.cmd_write_timestamp(cb, vk::PipelineStageFlags::BOTTOM_OF_PIPE, pool, 2 * k as u32 + 1);
                 }
                 for chain in &pass.mips {
-                    generate_mips(device, cb, chain);
+                    generate_mips(device, cb, chain, &mut counts);
                 }
                 continue;
             }
@@ -229,15 +308,17 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize) -
                 // passe precisa dele, entra como cópia de bytes.
                 if pass.preserves_frame {
                     if frame_layout != vk::ImageLayout::TRANSFER_SRC_OPTIMAL {
-                        transition(device, cb, frame, frame_layout, vk::ImageLayout::TRANSFER_SRC_OPTIMAL);
+                        transition(device, cb, frame, frame_layout, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, &mut counts);
                         frame_layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
                     }
-                    transition(device, cb, shadow, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL);
+                    transition(device, cb, shadow, vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &mut counts);
+                    counts.copies += 1;
+                    counts.copy_bytes += frame_bytes;
                     device.cmd_copy_image(cb, frame, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, shadow, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[whole]);
-                    transition(device, cb, shadow, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+                    transition(device, cb, shadow, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, &mut counts);
                 }
             } else if pass.output == Output::Frame && frame_layout != vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL {
-                transition(device, cb, frame, frame_layout, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL);
+                transition(device, cb, frame, frame_layout, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, &mut counts);
                 frame_layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
             }
 
@@ -247,14 +328,14 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize) -
                 Output::Textures => pass.framebuffers[0],
             };
             let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: pass.extent };
-            let clears = vec![vk::ClearValue { color: vk::ClearColorValue { float32: [0.0; 4] } }; pass.attachment_count];
+            let clears = [vk::ClearValue { color: vk::ClearColorValue { float32: [0.0; 4] } }; MAX_COLOR_ATTACHMENTS];
             device.cmd_begin_render_pass(
                 cb,
                 &vk::RenderPassBeginInfo::default()
                     .render_pass(pass.render_pass)
                     .framebuffer(framebuffer)
                     .render_area(area)
-                    .clear_values(&clears),
+                    .clear_values(&clears[..pass.attachment_count.min(MAX_COLOR_ATTACHMENTS)]),
                 vk::SubpassContents::INLINE,
             );
             device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pass.pipeline);
@@ -275,22 +356,26 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize) -
                 Some(set0) => device.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, pass.pipeline_layout, 0, &[set0, pass.set1], &[]),
                 None => device.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, pass.pipeline_layout, 1, &[pass.set1], &[]),
             }
+            counts.draws += 1;
             device.cmd_draw(cb, pass.num_vertices, 1, 0, 0);
             device.cmd_end_render_pass(cb);
             if let Some(pool) = rec.profile {
+                counts.timestamps += 1;
                 device.cmd_write_timestamp(cb, vk::PipelineStageFlags::BOTTOM_OF_PIPE, pool, 2 * k as u32 + 1);
             }
             for chain in &pass.mips {
-                generate_mips(device, cb, chain);
+                generate_mips(device, cb, chain, &mut counts);
             }
 
             if let Some(shadow) = shadow {
                 // Do espelho para o frame: cópia de bytes, sem conversão (já saíram codificados).
-                transition(device, cb, shadow, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL);
+                transition(device, cb, shadow, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, &mut counts);
                 if frame_layout != vk::ImageLayout::TRANSFER_DST_OPTIMAL {
-                    transition(device, cb, frame, frame_layout, vk::ImageLayout::TRANSFER_DST_OPTIMAL);
+                    transition(device, cb, frame, frame_layout, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &mut counts);
                     frame_layout = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
                 }
+                counts.copies += 1;
+                counts.copy_bytes += frame_bytes;
                 device.cmd_copy_image(cb, shadow, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, frame, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[whole]);
             }
             if pass.output == Output::Frame {
@@ -299,55 +384,63 @@ pub unsafe fn record(rec: &Recording<'_>, cb: vk::CommandBuffer, index: usize) -
         }
 
         if let Some(pool) = rec.profile {
+            counts.timestamps += 1;
             device.cmd_write_timestamp(cb, vk::PipelineStageFlags::BOTTOM_OF_PIPE, pool, 2 * rec.passes.len() as u32);
         }
         if frame_layout != rest_layout {
-            transition(device, cb, frame, frame_layout, rest_layout);
+            transition(device, cb, frame, frame_layout, rest_layout, &mut counts);
         }
         if let Some(d) = &rec.depth
             && rec.passes.iter().any(|p| p.samples_depth)
         {
-            depth_transition(device, cb, d, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL, d.layout);
+            depth_transition(device, cb, d, vk::ImageLayout::DEPTH_STENCIL_READ_ONLY_OPTIMAL, d.layout, &mut counts);
         }
         if rec.work.is_some() {
             // O resultado volta para a imagem do swapchain e ela segue para a apresentação.
-            transition(device, cb, rec.frame, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::TRANSFER_DST_OPTIMAL);
+            transition(device, cb, rec.frame, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &mut counts);
+            counts.copies += 1;
+            counts.copy_bytes += frame_bytes;
             device.cmd_copy_image(cb, frame, vk::ImageLayout::TRANSFER_SRC_OPTIMAL, rec.frame, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[whole0]);
-            transition(device, cb, rec.frame, vk::ImageLayout::TRANSFER_DST_OPTIMAL, rec.rest_layout);
+            transition(device, cb, rec.frame, vk::ImageLayout::TRANSFER_DST_OPTIMAL, rec.rest_layout, &mut counts);
         }
-        device.end_command_buffer(cb)
+        device.end_command_buffer(cb)?;
+        Ok(counts)
     }
 }
 
 /// Um passe de compute: as imagens que ele escreve vão a `GENERAL`, o despacho roda e elas voltam a ser lidas por amostragem.
-unsafe fn record_compute(device: &ash::Device, cb: vk::CommandBuffer, pass: &super::PassRes, c: &super::ComputeRes, set0: Option<vk::DescriptorSet>) {
+unsafe fn record_compute(device: &ash::Device, cb: vk::CommandBuffer, pass: &super::PassRes, c: &super::ComputeRes, set0: Option<vk::DescriptorSet>, counts: &mut FrameCounts) {
     use vk::ImageLayout as L;
     let all = vk::PipelineStageFlags::ALL_COMMANDS;
     let memory = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::MEMORY_WRITE).dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE);
-    let to = |old: L, new: L| -> Vec<vk::ImageMemoryBarrier<'static>> {
-        c.images
-            .iter()
-            .map(|&image| {
-                vk::ImageMemoryBarrier::default()
-                    .image(image)
-                    .old_layout(old)
-                    .new_layout(new)
-                    .src_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
-                    .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .subresource_range(ALL_LEVELS)
-            })
-            .collect()
+    let to = |old: L, new: L| {
+        move |i: usize| {
+            vk::ImageMemoryBarrier::default()
+                .image(c.images[i])
+                .old_layout(old)
+                .new_layout(new)
+                .src_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
+                .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .subresource_range(ALL_LEVELS)
+        }
     };
     unsafe {
-        device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[memory], &[], &to(L::SHADER_READ_ONLY_OPTIMAL, L::GENERAL));
+        counts.barrier_calls += 1;
+        counts.image_barriers += c.images.len() as u32;
+        counts.global_barriers += 1;
+        with_barriers(c.images.len(), to(L::SHADER_READ_ONLY_OPTIMAL, L::GENERAL), |images| device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[memory], &[], images));
         device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, pass.pipeline);
         match set0 {
             Some(set0) => device.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, pass.pipeline_layout, 0, &[set0, pass.set1, c.set2], &[]),
             None => device.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, pass.pipeline_layout, 1, &[pass.set1, c.set2], &[]),
         }
+        counts.draws += 1;
         device.cmd_dispatch(cb, c.dispatch[0], c.dispatch[1], c.dispatch[2]);
-        device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[memory], &[], &to(L::GENERAL, L::SHADER_READ_ONLY_OPTIMAL));
+        counts.barrier_calls += 1;
+        counts.image_barriers += c.images.len() as u32;
+        counts.global_barriers += 1;
+        with_barriers(c.images.len(), to(L::GENERAL, L::SHADER_READ_ONLY_OPTIMAL), |images| device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[memory], &[], images));
     }
 }

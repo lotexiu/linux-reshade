@@ -149,13 +149,20 @@ a seguir o ReShade nos pontos em que divergia de um jeito arriscado. Cada ponto 
 - **A partição do passe numa `vkCmdClearAttachments` continua (é o que corrigiu o A Hat in Time), mas só quando é válida.** O ReShade não
   copia dentro de um passe ativo (é inválido). A layer parte o passe (`vkCmdEndRendering`, cópia, `vkCmdBeginRendering` com `LOAD`) só se:
   nenhuma consulta, renderização condicional ou transform feedback foi aberta no passe (têm de acabar na mesma instância; o DXVK usa os
-  três: a layer agora conta `vkCmdBeginQuery`/`EndQuery` e os `EXT`), e a profundidade (e o estêncil) são guardadas ao fim da primeira
-  metade (um `storeOp` `DONT_CARE`/`NONE` do jogo vira `STORE` na imagem observada). Se não é válido, o passe não é partido, a layer avisa
-  no log (`passe não partido: ...`) e a cópia da hora dos efeitos cobre. O `lrctl layers` mostra `passes partidos/pulados`.
-  `LINUX_RESHADE_DEPTH_NO_SPLIT=1` desliga a partição (para comparar).
+  três: a layer agora conta `vkCmdBeginQuery`/`EndQuery` e os `EXT`); o passe e os anexos não têm estrutura encadeada (`pNext`) que a
+  layer não saiba reconstruir, nem suspender/retomar; nenhum anexo é transitório (o conteúdo morre no fim do passe e forçar `STORE` não
+  preserva); e **todos** os anexos — cor, profundidade e estêncil — são guardados ao fim da primeira metade, porque a segunda reabre
+  com `LOAD` em todos eles (um `storeOp` `DONT_CARE`/`NONE` do jogo vira `STORE` no passe da imagem observada, quando a partição pode
+  acontecer; com profundidade MSAA a cor não é forçada, porque ali a foto é o resolve depois dos passes e a regra da limpeza não parte
+  o passe). O custo de guardar a cor, em GPU de tile, é escrever e reler os anexos de cor no meio do passe observado (e guardá-los no
+  fim mesmo quando o jogo os descartaria); em GPU de desktop o conteúdo já mora na memória. A partição só acontece se a cópia para a
+  foto vai acontecer de fato (foto existe, formato e tamanho conferem), e `passes partidos` só conta cópia gravada. Se não é válido, o
+  passe não é partido, a layer avisa no log (`passe não partido: ...`, com o motivo) e a cópia da hora dos efeitos cobre. O
+  `lrctl layers` mostra `passes partidos/pulados`. `LINUX_RESHADE_DEPTH_NO_SPLIT=1` (ou `lrctl depth policy split=off`) desliga a
+  partição e o custo de guardar os anexos.
 - Custo da cópia: ~8 MB lidos e ~8 MB escritos por quadro a 1080p (D32), na ordem de 0,05 a 0,15 ms numa RTX 3060, e só com algum efeito
   de profundidade ligado.
-- Os roteiros `smoke-depth-effect` (vkcube, validation layer) e `smoke-dynamic` (partição, consulta aberta, `DONT_CARE` e MSAA) passam.
+- Os roteiros `smoke-depth-effect` (vkcube, validation layer) e `smoke-dynamic` (partição, consulta aberta, `DONT_CARE` de profundidade/cor/estêncil, cor transitória, `pNext` de anexo, sem foto e MSAA) passam.
 
 ## Ajustes na hora, vários jogos, Xid (2026-11-06)
 - `lrctl depth policy [split|copy|snapshot=on|off|default ...] [--layer jogo]` muda a política da profundidade **no jogo aberto, sem reiniciar** (a

@@ -128,7 +128,7 @@ fn config_command(init: bool, dir: Option<PathBuf>) -> ExitCode {
 }
 
 fn describe_bundle(bundle: &Bundle) -> String {
-    let t = bundle.manifest.target;
+    let t = &bundle.manifest.target;
     let names: Vec<&str> = bundle.manifest.techniques.iter().map(|t| t.name.as_str()).collect();
     fmt("{} ({}x{}, technique(s): {})", &[&bundle.manifest.source, &t.width, &t.height, &names.join(", ")])
 }
@@ -180,6 +180,29 @@ pub fn run(command: Command, state: &ipc::Writer) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Command::StatsExport { json, seconds } => {
+            // Uma amostra por segundo do status publicado (a layer publica médias de 1 s): a série é
+            // para comparar antes/depois no mesmo preset e cena, não é medição por quadro.
+            let started = std::time::Instant::now();
+            let mut samples = Vec::new();
+            for i in 0..seconds {
+                if i > 0 {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+                for layer in ipc::live_layers().unwrap_or_default() {
+                    if let Some(perf) = layer.status.perf {
+                        let app = if layer.status.app.is_empty() { layer.id.clone() } else { layer.status.app.clone() };
+                        samples.push(control_core::layers::PerfSample { elapsed_ms: started.elapsed().as_millis() as u64, app, perf });
+                    }
+                }
+            }
+            if samples.is_empty() {
+                eprintln!("lrctl: {}", tr("no measurement to export: turn it on with 'lrctl stats on' and open a game with effects"));
+                return ExitCode::FAILURE;
+            }
+            print!("{}", if json { control_core::layers::perf_json(&samples) } else { control_core::layers::perf_csv(&samples) });
+            ExitCode::SUCCESS
+        }
         Command::Daemon => match daemon::run(state) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => fail(e),
@@ -216,6 +239,12 @@ pub fn run(command: Command, state: &ipc::Writer) -> ExitCode {
             Err(shortcuts::Error::Denied) => {
                 let _ = fail(shortcuts::Error::Denied);
                 ExitCode::from(crate::daemon::KEYS_DENIED)
+            }
+            // Sem portal GlobalShortcuts nesta sessão: código à parte, para o daemon espaçar os
+            // relançamentos em vez de tentar a cada segundo para sempre.
+            Err(e @ shortcuts::Error::Unavailable(_)) => {
+                let _ = fail(e);
+                ExitCode::from(crate::daemon::KEYS_UNAVAILABLE)
             }
             Err(e) => fail(e),
         },

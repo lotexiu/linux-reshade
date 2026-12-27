@@ -10,6 +10,7 @@ use ash::vk::{self, Handle};
 use ipc::shot::{Kind, Order, RawShot, ShotRequest};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use vk_layer::guard::MutexRecover as _;
 
 /// Quanto tempo se espera a GPU terminar a cópia (o quadro inteiro do jogo precisa ter terminado).
 const COPY_TIMEOUT_NS: u64 = 2_000_000_000;
@@ -19,7 +20,7 @@ static STATE: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
 
 /// Há um pedido novo? O primeiro olhar só anota o número que já existe (um pedido de antes de o jogo abrir não vale).
 pub fn poll() -> Option<ShotRequest> {
-    let mut state = STATE.lock().unwrap();
+    let mut state = STATE.lock_recover();
     if state.is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(40)) {
         return None;
     }

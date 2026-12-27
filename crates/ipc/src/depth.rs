@@ -10,7 +10,7 @@ fn depth_arm_file(dir: &std::path::Path, game: &str) -> Option<PathBuf> {
 }
 
 pub fn depth_arm_wanted_in(dir: &std::path::Path, game: &str) -> bool {
-    depth_arm_file(dir, game).is_some_and(|f| f.exists())
+    depth_arm_file(dir, game).is_some_and(|f| private_file_exists(&f))
 }
 
 pub fn depth_arm_wanted(game: &str) -> bool {
@@ -20,10 +20,10 @@ pub fn depth_arm_wanted(game: &str) -> bool {
 /// Cria ou remove o marcador; não mexe no disco se já está como se pede.
 pub fn set_depth_arm_in(dir: &std::path::Path, game: &str, on: bool) -> io::Result<()> {
     let Some(file) = depth_arm_file(dir, game) else { return Ok(()) };
-    match (on, file.exists()) {
+    match (on, private_file_exists(&file)) {
         (true, false) => {
             ensure_private_dir(dir)?;
-            fs::write(file, b"")
+            write_private_file(&file, b"")
         }
         (false, true) => fs::remove_file(file),
         _ => Ok(()),
@@ -84,15 +84,15 @@ pub fn set_depth_pick_in(dir: &std::path::Path, layer_id: &str, pick: DepthPick)
         },
         DepthPick::Candidate(n) => {
             ensure_private_dir(dir)?;
-            fs::write(path, format!("candidate={n}\n"))
+            write_private_file(&path, format!("candidate={n}\n").as_bytes())
         }
         DepthPick::Pass(n) => {
             ensure_private_dir(dir)?;
-            fs::write(path, format!("pass={n}\n"))
+            write_private_file(&path, format!("pass={n}\n").as_bytes())
         }
         DepthPick::Clear(n) => {
             ensure_private_dir(dir)?;
-            fs::write(path, format!("clear={n}\n"))
+            write_private_file(&path, format!("clear={n}\n").as_bytes())
         }
     }
 }
@@ -104,12 +104,24 @@ pub fn set_depth_pick(layer_id: &str, pick: DepthPick) -> io::Result<()> {
 /// O que a pessoa pediu (o que o arquivo diz; `Auto` se não há arquivo).
 pub fn depth_pick_in(dir: &std::path::Path, layer_id: &str) -> DepthPick {
     let Some(path) = depth_pick_file(dir, layer_id) else { return DepthPick::Auto };
-    let text = fs::read_to_string(path).unwrap_or_default();
+    let text = read_control_file(&path, 1024).unwrap_or_default();
     for line in text.lines() {
         match line.split_once('=') {
-            Some(("candidate", n)) => return n.trim().parse().map_or(DepthPick::Auto, DepthPick::Candidate),
-            Some(("pass", n)) => return n.trim().parse().map_or(DepthPick::Auto, DepthPick::Pass),
-            Some(("clear", n)) => return n.trim().parse().map_or(DepthPick::Auto, DepthPick::Clear),
+            Some(("candidate", n)) => {
+                if let Some(n) = n.trim().parse::<u32>().ok().filter(|n| *n > 0) {
+                    return DepthPick::Candidate(n);
+                }
+            }
+            Some(("pass", n)) => {
+                if let Some(n) = n.trim().parse::<u32>().ok().filter(|n| *n > 0) {
+                    return DepthPick::Pass(n);
+                }
+            }
+            Some(("clear", n)) => {
+                if let Some(n) = n.trim().parse::<u32>().ok().filter(|n| *n > 0) {
+                    return DepthPick::Clear(n);
+                }
+            }
             _ => {}
         }
     }
@@ -127,7 +139,7 @@ fn depth_policy_file(dir: &std::path::Path, layer_id: &str) -> Option<PathBuf> {
 /// Os ajustes escritos para a layer.
 pub fn depth_policy_in(dir: &std::path::Path, layer_id: &str) -> Vec<(String, String)> {
     let Some(path) = depth_policy_file(dir, layer_id) else { return Vec::new() };
-    fs::read_to_string(path)
+    read_control_file(&path, 4096)
         .unwrap_or_default()
         .lines()
         .filter_map(|l| l.split_once('='))
@@ -146,6 +158,13 @@ pub fn set_depth_policy_in(dir: &std::path::Path, layer_id: &str, key: &str, val
     if !DEPTH_POLICY_KEYS.contains(&key) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{key}")));
     }
+    // O valor vai para o arquivo como `chave=valor`: só `on`/`off`, sem injetar outras chaves.
+    if let Some(v) = value
+        && v != "on"
+        && v != "off"
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{key}={v}")));
+    }
     let mut entries = depth_policy_in(dir, layer_id);
     entries.retain(|(k, _)| k != key);
     if let Some(v) = value {
@@ -158,7 +177,7 @@ pub fn set_depth_policy_in(dir: &std::path::Path, layer_id: &str, key: &str, val
         };
     }
     ensure_private_dir(dir)?;
-    fs::write(path, entries.iter().map(|(k, v)| format!("{k}={v}\n")).collect::<String>())
+    write_private_file(&path, entries.iter().map(|(k, v)| format!("{k}={v}\n")).collect::<String>().as_bytes())
 }
 
 pub fn set_depth_policy(layer_id: &str, key: &str, value: Option<&str>) -> io::Result<()> {

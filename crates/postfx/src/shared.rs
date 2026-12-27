@@ -38,6 +38,10 @@ pub struct Shared {
     uses: HashMap<String, Uses>,
     /// Com que usos cada imagem foi criada (não dá para acrescentar uso a uma imagem pronta).
     created: HashMap<String, Uses>,
+    /// Imagens substituídas por outra declaração do mesmo nome com propriedades diferentes:
+    /// efeitos já construídos ainda apelidam a antiga, então ela só é destruída no `destroy`
+    /// (antes, sobrescrever a entrada vazava a imagem e a memória dela para sempre).
+    retired: Vec<GpuImage>,
 }
 
 /// Os usos que as etapas fazem de cada textura.
@@ -112,7 +116,9 @@ impl Shared {
     pub(crate) fn insert(&mut self, name: &str, desc: Desc, image: GpuImage) -> GpuImage {
         let alias = image.alias();
         self.created.insert(name.to_string(), self.uses(name));
-        self.entries.insert(name.to_string(), (desc, image));
+        if let Some((_, old)) = self.entries.insert(name.to_string(), (desc, image)) {
+            self.retired.push(old);
+        }
         alias
     }
 
@@ -125,6 +131,9 @@ impl Shared {
     /// A GPU não pode estar usando as imagens, e os efeitos que as apelidam já foram destruídos.
     pub unsafe fn destroy(&mut self, device: &ash::Device) {
         for (_, (_, mut image)) in self.entries.drain() {
+            unsafe { image.destroy(device) };
+        }
+        for mut image in self.retired.drain(..) {
             unsafe { image.destroy(device) };
         }
     }

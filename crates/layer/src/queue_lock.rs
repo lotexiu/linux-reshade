@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use vk_layer::guard::MutexRecover as _;
 
 type Locks = Mutex<HashMap<u64, Arc<Mutex<()>>>>;
 
@@ -15,12 +16,12 @@ fn locks() -> &'static Locks {
 
 /// O trinco de uma fila (o handle bruto), criado na primeira vez.
 pub(crate) fn of(queue: u64) -> Arc<Mutex<()>> {
-    locks().lock().unwrap_or_else(|e| e.into_inner()).entry(queue).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+    locks().lock_recover().entry(queue).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
 }
 
 /// Pega o trinco da fila enquanto durar `f`.
 pub(crate) fn with<T>(queue: u64, f: impl FnOnce() -> T) -> T {
     let lock = of(queue);
-    let _guard: MutexGuard<'_, ()> = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard: MutexGuard<'_, ()> = lock.lock_recover();
     f()
 }

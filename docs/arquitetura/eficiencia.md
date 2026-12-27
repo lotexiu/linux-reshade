@@ -63,3 +63,39 @@ efeitos se esconde atrás disso. Acelerar os efeitos só aparece em cenas limita
 3. **Sharpen** e **grão**: a medição fora do jogo não mostra que sejam caros (ver o aviso); decidir depois de medir no jogo.
 
 Ordem sugerida: serviços de profundidade (2), escala de qualidade (3), depois a GI.
+
+## Medição e contagens por quadro (fase 6, só medição, 2026-12-22)
+
+A medição (`lrctl stats on`) agora cobre também a cópia de profundidade feita na hora dos efeitos, com carimbo próprio: o total da
+cadeia é a soma dela com as etapas (antes a cópia entrava antes do primeiro carimbo e não aparecia). O custo de cada técnica aparece
+na linha do efeito no painel, só com a medição ligada, e `lrctl stats export [--csv|--json] [--seconds N]` exporta a série publicada
+(uma amostra por segundo, médias de 1 s da layer — não é medição por quadro). Limites declarados: a granularidade é por etapa
+(técnica), não por passe dentro dela; e se a foto da profundidade sai no ponto de captura (limpeza/passe), a cópia roda no command
+buffer do jogo e o intervalo "depth copy (at present)" fica perto de zero — esse custo não está na série.
+
+Contagens gravadas por quadro numa cadeia sintética de 9 etapas que amostram `COLOR` e escrevem no frame (teste
+`crates/postfx/tests/counts.rs`, alvo em repouso `TRANSFER_SRC`; no swapchain real o repouso é `PRESENT_SRC_KHR` e a transição de
+volta fica):
+
+| Cadeia | Cópias | Chamadas de barreira | Barreiras globais (ALL/ALL) | Imagens de quadro alocadas |
+|---|---|---|---|---|
+| 9 etapas UNORM | 9 | 54 | 9 | 9 |
+| 9 etapas sRGB | 27 | 99 | 9 | 18 |
+
+As cópias em si: 9 por quadro UNORM e 27 sRGB nesta cadeia são, a 1080p, 74,6 MB e 223,9 MB escritos por quadro (o dobro de
+tráfego contando a leitura); a 1440p, 132,7 MB e 398,1 MB; a 4K, 298,6 MB e 895,8 MB. Nenhum ganho em ms é afirmado aqui: tempo de
+GPU real só se mede na máquina do jogo. Os estreitamentos de barreira/cópia e o resolve MSAA uma vez por quadro da série completa da
+fase 6 **não** estão nesta combinação; medidos na RTX 3060 (2026-12-22), eles não mostraram ganho (2224 → 2218 µs de GPU numa
+cadeia de 8 efeitos a 1080p), então ficam de fora até evidência nova.
+
+### Ping-pong (não implementado; gate)
+
+A maior economia restante seria não copiar o frame a cada etapa: duas imagens de trabalho A/B e cada etapa lendo de uma e
+escrevendo na outra, com 1–2 cópias por quadro no total (entrar e sair) em vez de 9/27. Nem toda etapa encaixa: quem lê e escreve o
+mesmo pixel com blend/`preserves_frame`, `discard` (SMAA), escrita sRGB espelhada, compute/storage sobre o frame, temporal/histórico
+que lê o próprio resultado, passes que escrevem em texturas próprias ou viewport parcial caem no caminho atual (cópia), e a cadeia
+vira uma sequência de trechos ping-pong separados por etapas de cópia. Só vale implementar se o baseline na GPU real mostrar que
+cópias+barreiras são uma fatia relevante do tempo da cadeia: critério definido antes — com a medição ligada, numa cena fixa e
+preset fixo, a soma das etapas que só copiam/amostram (ou a diferença entre a cadeia sRGB e a mesma em UNORM) passar de ~10% do
+tempo de GPU da cadeia a 1080p e a 1440p, com capturas antes/depois dos casos que não encaixam conferindo o mesmo resultado. Abaixo
+disso, o risco de sincronização e de divergência visual não se paga.

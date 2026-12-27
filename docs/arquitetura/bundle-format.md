@@ -36,6 +36,9 @@ Todos os nomes de campo são `snake_case`. Campos desconhecidos devem ser ignora
   "compiler": { "name": "reshadefx", "reshade_commit": "…", "spirv_headers_commit": "…" },
   // Valores das macros BUFFER_* com que o efeito foi compilado. O runtime só usa o bundle se a
   // resolução do swapchain for a mesma (o efeito pode ter constantes dependentes dela).
+  // color_space é conferido: só "srgb" (o que o fx2spv compila) é aceito; outro valor é recusado
+  // com motivo em vez de ignorado. Contagens do manifesto têm tetos folgados (entry points,
+  // texturas, samplers, uniforms, técnicas, passes) para bundle abusivo não consumir o jogo.
   "target": { "width": 1920, "height": 1080, "color_space": "srgb" },
   "defines": { "NOME": "valor" },          // macros do usuário (-D) que afetaram a compilação
   "spirv_version": "1.0",                  // versão do SPIR-V dos módulos ("1.0" ou "1.3")

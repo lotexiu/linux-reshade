@@ -1,7 +1,9 @@
 # Presets, shaders, jogos e cadeia de efeitos
 
-Estado: **proposta, revisão 2** (2026-10-09); F0 e F1 implementadas, o resto ainda sem código. A base factual (o que o ReShade faz, com a
-fonte) está em [reshade-estudo.md](../projeto/reshade-estudo.md); este documento diz o que copiamos e o que muda.
+Estado: **implementado** (desenho de 2026-10-09, revisão 2; F0–F6 feitas e parte da F7 — atalhos por técnica,
+capturas, OSD/contador, imagens PNG/JPEG; ver a lista de fases no fim). Atualizado em 2026-12-22 para dizer o
+estado, não só o desenho. A base factual (o que o ReShade faz, com a fonte) está em
+[reshade-estudo.md](../projeto/reshade-estudo.md); este documento diz o que copiamos e o que muda.
 
 Pedidos que moldam o desenho: efeito e parâmetros **por jogo**; nada gravado na pasta do jogo; **shaders
 globais por padrão**, com pasta própria por jogo só quando um shader não funcionar naquele jogo; **todas as
@@ -90,9 +92,9 @@ A escolha e os parâmetros globais de hoje viram o plano do "jogo sem preset": n
 ## Cadeia na layer
 
 Cada técnica é uma etapa; a N lê o resultado da N-1 (a primeira lê o frame do jogo) e a última escreve no
-que vai para a tela, com *ping-pong* entre duas imagens. É o que o ReShade faz (copia o back buffer antes de
-um passe que o lê). Texturas de mesmo nome em efeitos diferentes são compartilhadas no ReShade: ficam para
-depois. Compute shaders e mipmaps também não existem no nosso `postfx` e ficam fora deste plano.
+que vai para a tela. Hoje cada etapa copia a imagem de trabalho (o *ping-pong* entre duas imagens é
+otimização futura, ainda não feita). Compute shaders e mipmaps **existem** no `postfx` (passes de compute
+e geração de níveis), assim como texturas de arquivo PNG/JPEG; DDS/.CUBE ainda não.
 
 ## Linha de comando
 
@@ -134,10 +136,12 @@ mudança assim que o arquivo é gravado. Sem `--game`/`--file` o comando diz o q
   resolução e limpa o plano se o preset some; `scripts/dev.sh smoke-preset` confere de ponta a ponta com um
   vkcube. Falta: macros que recompilam (F6) e o id do jogo pelo nome do executável.)* O controlador monta o
   plano de cada jogo e o mantém atualizado.
-- **F5 — interface.** Jogos selecionáveis; técnicas com ligar/desligar e arrastar para reordenar; busca;
-  seletor de preset, "+" (herdando o atual), salvar e restaurar tudo.
+- **F5 — interface.** *(feita: jogos selecionáveis, técnicas com ligar/desligar e reordenar por setas, busca
+  como página, seletor de preset, "+" herdando o atual, salvar/restaurar; arrastar para reordenar não existe.)*
 - **F6 — macros por nível** *(parte das macros feita em 2026-10-11: `PreprocessorDefinitions` nos três níveis — `config.ini`/`LINUX_RESHADE_DEFINES`, preset, efeito — chegam ao `fx2spv -D`; cada combinação tem o seu bundle (`Nome.m<hash>`) e o plano aponta para ele; campo no painel e `lrctl preset macros`; falta atalhos de preset e transição suave)*  (recompila), atalhos de preset, anterior/próximo, transição suave de valores.
-- **F7 — o resto:** atalhos por técnica, capturas de tela, OSD, imagens (LUTs), fontes de mouse/teclado.
+- **F7 — o resto:** *(parcial: atalhos por técnica, capturas PNG com/sem efeitos, OSD como efeito
+  `FPSCounter`, imagens PNG/JPEG feitos; fontes de mouse/teclado seguem no valor padrão — a layer não
+  recebe entrada — e `bufready_depth`/`screenshot` idem, listadas como ignoradas.)*
 
 ## Decisões em aberto
 

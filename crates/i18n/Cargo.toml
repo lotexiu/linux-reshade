@@ -3,6 +3,7 @@ name = "i18n"
 description = "Idiomas da interface: o texto-fonte é o inglês, e cada outro idioma é um catálogo em locales/<código>.tsv"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]

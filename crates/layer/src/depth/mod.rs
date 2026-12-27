@@ -22,6 +22,7 @@ use observe::{FrameStats, ImageInfo, LoadOp, PassRecord, StoreOp};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use vk_layer::guard::{MutexRecover as _, RwLockRecover as _};
 
 /// Hash barato para handles do Vulkan (inteiros de 64 bits): o padrão (SipHash) custa mais que o resto do gancho de desenho.
 #[derive(Default, Clone, Copy)]
@@ -61,7 +62,51 @@ impl CmdMap {
 
     /// A parte onde mora o command buffer `cmd` (o handle bruto).
     pub(crate) fn lock(&self, cmd: u64) -> std::sync::MutexGuard<'_, FastMap<u64, CmdState>> {
-        self.shards[((cmd >> 4) ^ (cmd >> 11)) as usize % CMD_SHARDS].lock().unwrap()
+        self.shards[((cmd >> 4) ^ (cmd >> 11)) as usize % CMD_SHARDS].lock_recover()
+    }
+
+    /// O command buffer foi liberado/resetado: o estado gravado não vale mais (e um handle
+    /// reusado não pode herdar passes de outro command buffer).
+    pub(crate) fn remove(&self, cmd: u64) {
+        self.lock(cmd).remove(&cmd);
+    }
+}
+
+/// Quais command buffers nasceram de cada pool. Sem isto, `vkDestroyCommandPool` e
+/// `vkResetCommandPool` não têm como saber quais estados de gravação apagar — os command
+/// buffers somem sem passar por `vkFreeCommandBuffers`.
+#[derive(Default)]
+pub(crate) struct CommandPools {
+    pools: Mutex<HashMap<u64, std::collections::HashSet<u64>>>,
+}
+
+impl CommandPools {
+    pub(crate) fn track_pool(&self, pool: u64) {
+        self.pools.lock_recover().entry(pool).or_default();
+    }
+
+    pub(crate) fn track_buffers(&self, pool: u64, buffers: &[u64]) {
+        self.pools.lock_recover().entry(pool).or_default().extend(buffers.iter().copied());
+    }
+
+    /// Os command buffers do pool (para resetar o estado de todos sem esquecer o pool).
+    pub(crate) fn buffers_of(&self, pool: u64) -> Vec<u64> {
+        self.pools.lock_recover().get(&pool).map(|b| b.iter().copied().collect()).unwrap_or_default()
+    }
+
+    /// Command buffers liberados: saem do pool. Devolve os que estavam anotados (os demais
+    /// também têm o estado apagado por quem chama: liberar é liberar).
+    pub(crate) fn forget_buffers(&self, pool: u64, buffers: &[u64]) {
+        if let Some(known) = self.pools.lock_recover().get_mut(&pool) {
+            for buffer in buffers {
+                known.remove(buffer);
+            }
+        }
+    }
+
+    /// O pool foi destruído: devolve os command buffers que morriam com ele.
+    pub(crate) fn forget_pool(&self, pool: u64) -> Vec<u64> {
+        self.pools.lock_recover().remove(&pool).map(|b| b.into_iter().collect()).unwrap_or_default()
     }
 }
 
@@ -80,10 +125,24 @@ pub(crate) enum Compare {
 pub(crate) struct RenderPassInfo {
     /// Índice do anexo de profundidade (nos anexos do framebuffer).
     pub depth_attachment: u32,
+    /// Um bit por subpasse que usa profundidade (ver [`subpass_mask`]).
+    pub depth_subpasses: u32,
     pub load: LoadOp,
     pub store: StoreOp,
     /// O layout em que o passe deixa o anexo de profundidade (o `finalLayout` do render pass).
     pub final_layout: i32,
+}
+
+impl RenderPassInfo {
+    /// O subpasse `n` usa a profundidade? (Do 32º em diante os subpasses dividem o último bit.)
+    pub(crate) fn has_depth_in(&self, n: u32) -> bool {
+        self.depth_subpasses >> n.min(31) & 1 == 1
+    }
+}
+
+/// Um bit por subpasse, ligado nos que `used` diz; do 32º em diante todos dividem o último.
+pub(crate) fn subpass_mask(used: impl Iterator<Item = bool>) -> u32 {
+    used.enumerate().filter(|(_, used)| *used).fold(0, |mask, (n, _)| mask | 1 << n.min(31))
 }
 
 /// O que se gravou num command buffer.
@@ -158,6 +217,37 @@ pub(crate) struct ClearEvent {
     pub splittable: bool,
 }
 
+/// As estruturas encadeadas num anexo que a layer sabe repetir: `(sType, valor)` de cada uma, na ordem. Ver `known_structs` em
+/// `hooks/clears.rs`.
+pub(crate) type AttachmentStructs = [Option<(vk::StructureType, u32)>; 2];
+
+/// Um anexo do passe em gravação, guardado sem o `pNext` do jogo (que só vale durante a chamada dele).
+#[derive(Clone, Copy)]
+pub(crate) struct AttachmentCopy {
+    pub info: vk::RenderingAttachmentInfo<'static>,
+    pub structs: AttachmentStructs,
+}
+
+/// Por que um passe não pode ser partido (ver `split_blocked` em `hooks/clears.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Blocked {
+    /// Estrutura encadeada que a layer não conhece (o `sType` dela): não sabe o que significa nem como repeti-la na reabertura.
+    Struct { owner: &'static str, s_type: i32 },
+    /// O passe suspende ou retoma outro, ou tem uma flag que a layer não conhece (o valor das que impedem; ver `REPEATABLE_FLAGS`).
+    Flags(u32),
+    Reason(&'static str),
+}
+
+impl std::fmt::Display for Blocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Blocked::Struct { owner, s_type } => write!(f, "{owner} tem estrutura encadeada (pNext, sType {s_type}) que a layer não sabe reconstruir"),
+            Blocked::Flags(flags) => write!(f, "o passe suspende/retoma ou tem flag que a layer não conhece (0x{flags:x})"),
+            Blocked::Reason(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// Uma cópia do `VkRenderingInfo` do passe em gravação, para reabri-lo depois de uma cópia no meio dele.
 #[derive(Clone)]
 pub(crate) struct RenderingCopy {
@@ -165,11 +255,13 @@ pub(crate) struct RenderingCopy {
     pub render_area: vk::Rect2D,
     pub layer_count: u32,
     pub view_mask: u32,
-    pub colors: Vec<vk::RenderingAttachmentInfo<'static>>,
-    pub depth: Option<vk::RenderingAttachmentInfo<'static>>,
-    pub stencil: Option<vk::RenderingAttachmentInfo<'static>>,
+    pub colors: Vec<AttachmentCopy>,
+    pub depth: Option<AttachmentCopy>,
+    pub stencil: Option<AttachmentCopy>,
     /// A imagem de profundidade do passe.
     pub image: u64,
+    /// Por que este passe não pode ser partido (`None` = pode).
+    pub blocked: Option<Blocked>,
 }
 
 /// A imagem própria da layer onde se guarda a cópia da profundidade de um passe.
@@ -179,12 +271,16 @@ pub(crate) struct Snapshot {
     pub format: vk::Format,
     pub width: u32,
     pub height: u32,
-    /// Se a foto é o resultado de um resolve de profundidade MSAA: a view e o framebuffer onde o resolve desenha.
+    /// Se a foto recebe o resolve de uma profundidade MSAA: a view e os framebuffers por onde ele a grava.
     pub resolve: Option<resolve::ResolveTarget>,
 }
 
 pub struct Depth {
     pub enabled: AtomicBool,
+    /// Um pânico foi capturado num gancho de profundidade: a observação morre neste device
+    /// (os efeitos sem profundidade seguem; os que pedem profundidade ficam sem ela, porque
+    /// `chosen`/`snapshot_raw` passam a devolver `None`).
+    pub dead: AtomicBool,
     /// Armado (`LINUX_RESHADE_DEPTH=1` ao abrir o jogo): a layer acrescenta `SAMPLED` ao uso das imagens de profundidade
     /// na criação, para os efeitos poderem amostrar a original. Precisa estar armado antes de o jogo criar as imagens.
     pub armed: bool,
@@ -195,15 +291,22 @@ pub struct Depth {
     /// Layout atual de cada imagem de profundidade (depois do último envio à fila).
     pub(crate) image_layouts: Mutex<HashMap<u64, i32>>,
     pub(crate) next: NextFns,
+    /// Um passe de renderização do dispositivo pode resolver a profundidade (ver `resolve`).
+    pub(crate) depth_resolve: bool,
     pub(crate) images: Mutex<HashMap<u64, ImageInfo>>,
     /// view -> imagem (só views de imagens de profundidade).
     pub(crate) views: Mutex<HashMap<u64, u64>>,
+    /// Imagens e views transitórias (`TRANSIENT_ATTACHMENT`): o conteúdo não sobrevive ao fim do passe, então um passe
+    /// com um anexo desses não pode ser partido (nem adianta forçar `STORE`: a memória pode nem existir fora do tile).
+    pub(crate) transient_images: Mutex<std::collections::HashSet<u64>>,
+    pub(crate) transient_views: Mutex<std::collections::HashSet<u64>>,
     /// framebuffer -> views dos anexos (só os que têm alguma view de profundidade).
     pub(crate) framebuffers: Mutex<HashMap<u64, Vec<u64>>>,
     pub(crate) render_passes: Mutex<HashMap<u64, RenderPassInfo>>,
     pub(crate) pipelines: std::sync::RwLock<FastMap<u64, Compare>>,
     pub(crate) screen: screen::Screen,
     pub(crate) cmds: CmdMap,
+    pub(crate) command_pools: CommandPools,
     pub(crate) frame: Mutex<FrameStats>,
     /// A última lista publicada (para só avisar quando muda).
     pub(crate) last_published: Mutex<Vec<observe::Candidate>>,
@@ -303,6 +406,7 @@ pub struct Policy {
 pub(crate) struct Live {
     pub image: u64,
     pub format: i32,
+    pub samples: u32,
     pub width: u32,
     pub height: u32,
 }
@@ -320,7 +424,7 @@ unsafe fn load<T: Copy>(gdpa: vk::PFN_vkGetDeviceProcAddr, device: vk::Device, n
 }
 
 impl Depth {
-    pub fn new(gdpa: vk::PFN_vkGetDeviceProcAddr, device: vk::Device) -> Self {
+    pub fn new(gdpa: vk::PFN_vkGetDeviceProcAddr, device: vk::Device, depth_resolve: bool) -> Self {
         let flag = |name: &str| std::env::var_os(name).is_some_and(|v| v != "0");
         // Armado pela variável de ambiente ou pelo marcador que o app de controle deixa para jogos cujo preset usa profundidade.
         let armed = flag("LINUX_RESHADE_DEPTH") || ipc::depth_arm_wanted(&crate::status::game_id());
@@ -348,18 +452,23 @@ impl Depth {
         };
         Self {
             enabled: AtomicBool::new(on),
+            dead: AtomicBool::new(false),
             armed,
             force_store,
             formats: Mutex::new(HashMap::new()),
             image_layouts: Mutex::new(HashMap::new()),
             next,
+            depth_resolve: depth_resolve && !flag("LINUX_RESHADE_TEST_MSAA_DRAW"),
             images: Mutex::new(HashMap::new()),
             views: Mutex::new(HashMap::new()),
+            transient_images: Mutex::new(std::collections::HashSet::new()),
+            transient_views: Mutex::new(std::collections::HashSet::new()),
             framebuffers: Mutex::new(HashMap::new()),
             render_passes: Mutex::new(HashMap::new()),
             pipelines: std::sync::RwLock::new(FastMap::default()),
             screen: screen::Screen::default(),
             cmds: CmdMap::new(),
+            command_pools: CommandPools::default(),
             frame: Mutex::new(FrameStats::default()),
             last_published: Mutex::new(Vec::new()),
             chosen: Mutex::new(None),
@@ -409,7 +518,18 @@ impl Depth {
     }
 
     pub fn is_on(&self) -> bool {
-        self.enabled.load(Ordering::Relaxed)
+        self.enabled.load(Ordering::Relaxed) && !self.dead.load(Ordering::Relaxed)
+    }
+
+    pub fn is_dead(&self) -> bool {
+        self.dead.load(Ordering::Relaxed)
+    }
+
+    /// Marca a observação como morta (uma vez só no log) depois de um pânico capturado em `hook`.
+    pub fn mark_dead(&self, hook: &str) {
+        if !self.dead.swap(true, Ordering::Relaxed) {
+            crate::log::log!("pânico capturado em {hook}: a observação de profundidade desliga neste dispositivo");
+        }
     }
 
     /// Liga a observação (um efeito do plano precisa de profundidade). Barato e idempotente.
@@ -419,32 +539,134 @@ impl Depth {
 
     /// Parte o passe numa limpeza dentro dele?
     pub fn split_on(&self) -> bool {
-        self.policy.lock().unwrap().split.unwrap_or(self.split_enabled)
+        self.policy.lock_recover().split.unwrap_or(self.split_enabled)
     }
 
     /// O envio dos efeitos ressinaliza os semáforos do jogo (o present não muda de semáforo)?
     pub fn resignal_on(&self) -> bool {
-        self.policy.lock().unwrap().resignal.unwrap_or(self.resignal_default)
+        self.policy.lock_recover().resignal.unwrap_or(self.resignal_default)
     }
 
     /// Os efeitos leem a cópia (e não a imagem do jogo)?
     pub fn copy_on(&self) -> bool {
-        self.policy.lock().unwrap().copy.unwrap_or(self.copy_mode)
+        self.policy.lock_recover().copy.unwrap_or(self.copy_mode)
     }
 
     /// Alguma foto é feita? (`false` = os efeitos leem a imagem do jogo, como no diagnóstico `LINUX_RESHADE_DEPTH_NO_SNAPSHOT`.)
     pub fn snapshot_on(&self) -> bool {
-        self.policy.lock().unwrap().snapshot.unwrap_or_else(|| !std::env::var_os("LINUX_RESHADE_DEPTH_NO_SNAPSHOT").is_some_and(|v| v != "0"))
+        self.policy.lock_recover().snapshot.unwrap_or_else(|| !std::env::var_os("LINUX_RESHADE_DEPTH_NO_SNAPSHOT").is_some_and(|v| v != "0"))
     }
 
     /// A imagem (bruta) da foto atual, se há.
     pub fn snapshot_raw(&self) -> Option<u64> {
-        self.snapshot.lock().unwrap().as_ref().map(|s| ash::vk::Handle::as_raw(s.image))
+        if self.is_dead() {
+            return None;
+        }
+        self.snapshot.lock_recover().as_ref().map(|s| ash::vk::Handle::as_raw(s.image))
     }
 
     /// A profundidade que os efeitos podem amostrar neste momento.
     pub fn chosen(&self) -> Option<Chosen> {
-        *self.chosen.lock().unwrap()
+        if self.is_dead() {
+            return None;
+        }
+        *self.chosen.lock_recover()
+    }
+
+    // --- Destruições: nenhum mapa pode guardar registro de objeto morto. Handle reusado pelo
+    // driver é comum (resize, recompilação de shader, troca de cena) e herdaria o registro
+    // velho: view associada à imagem errada, pipeline ao `compare` errado, e assim por diante.
+
+    /// `vkDestroyImageView`: sai dos mapas de profundidade e de tela, com os framebuffers que a citavam.
+    pub(crate) fn forget_view(&self, view: u64) {
+        self.views.lock_recover().remove(&view);
+        self.transient_views.lock_recover().remove(&view);
+        self.framebuffers.lock_recover().retain(|_, views| !views.contains(&view));
+        self.screen.forget_view(view);
+    }
+
+    /// `vkDestroyFramebuffer`.
+    pub(crate) fn forget_framebuffer(&self, framebuffer: u64) {
+        self.framebuffers.lock_recover().remove(&framebuffer);
+        self.screen.forget_framebuffer(framebuffer);
+    }
+
+    /// `vkDestroyRenderPass`.
+    pub(crate) fn forget_render_pass(&self, render_pass: u64) {
+        self.render_passes.lock_recover().remove(&render_pass);
+        self.screen.forget_render_pass(render_pass);
+    }
+
+    /// `vkDestroyPipeline`.
+    pub(crate) fn forget_pipeline(&self, pipeline: u64) {
+        self.pipelines.write_recover().remove(&pipeline);
+    }
+
+    /// `vkResetCommandBuffer`: a gravação anterior não vale mais.
+    pub(crate) fn forget_command_buffer(&self, cmd: u64) {
+        self.cmds.remove(cmd);
+    }
+
+    /// `vkFreeCommandBuffers`.
+    pub(crate) fn forget_command_buffers(&self, pool: u64, buffers: &[u64]) {
+        self.command_pools.forget_buffers(pool, buffers);
+        for &cmd in buffers {
+            self.cmds.remove(cmd);
+        }
+    }
+
+    /// `vkResetCommandPool`: todos os command buffers do pool voltam ao estado inicial, mas
+    /// continuam existindo (o pool continua anotado).
+    pub(crate) fn reset_command_pool(&self, pool: u64) {
+        for cmd in self.command_pools.buffers_of(pool) {
+            self.cmds.remove(cmd);
+        }
+    }
+
+    /// `vkDestroyCommandPool`: os command buffers do pool morrem com ele.
+    pub(crate) fn forget_command_pool(&self, pool: u64) {
+        for cmd in self.command_pools.forget_pool(pool) {
+            self.cmds.remove(cmd);
+        }
+    }
+
+    /// `vkDestroyImage` de uma imagem qualquer: limpa o que a citava. Devolve `true` se era uma
+    /// imagem de profundidade anotada (quem chama ainda precisa avisar os efeitos).
+    pub(crate) fn forget_image(&self, image: u64) -> bool {
+        let tracked = self.images.lock_recover().remove(&image).is_some();
+        self.image_layouts.lock_recover().remove(&image);
+        self.transient_images.lock_recover().remove(&image);
+        {
+            let mut views = self.views.lock_recover();
+            let mut transient_views = self.transient_views.lock_recover();
+            views.retain(|view, owner| {
+                if *owner == image {
+                    transient_views.remove(view);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        self.screen.forget_image(image);
+        // A cópia da hora dos efeitos não pode ler de uma imagem destruída (nem de um handle
+        // reusado por outra imagem): `live`, a escolhida e a observada saem junto.
+        {
+            let mut live = self.live.lock_recover();
+            if live.is_some_and(|l| l.image == image) {
+                *live = None;
+            }
+        }
+        {
+            let mut chosen = self.chosen.lock_recover();
+            if chosen.is_some_and(|c| c.image == image) {
+                *chosen = None;
+            }
+        }
+        if self.watched_image.load(Ordering::Relaxed) == image {
+            self.watched_image.store(0, Ordering::Relaxed);
+        }
+        tracked
     }
 }
 
@@ -483,5 +705,84 @@ pub(crate) fn compare_of(op: vk::CompareOp) -> Compare {
         vk::CompareOp::GREATER | vk::CompareOp::GREATER_OR_EQUAL => Compare::Greater,
         vk::CompareOp::LESS | vk::CompareOp::LESS_OR_EQUAL => Compare::Less,
         _ => Compare::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn depth() -> Depth {
+        unsafe extern "system" fn no_next(_: vk::Device, _: *const std::ffi::c_char) -> vk::PFN_vkVoidFunction {
+            None
+        }
+        Depth::new(no_next, vk::Device::null(), true)
+    }
+
+    /// Criar, destruir e reusar o mesmo handle: o objeto novo não herda registro nenhum do velho.
+    #[test]
+    fn destroyed_objects_do_not_leave_registrations_for_a_reused_handle() {
+        let depth = depth();
+        // Uma imagem de profundidade com view, framebuffer, render pass e pipeline anotados.
+        depth.images.lock_recover().insert(100, ImageInfo { width: 8, height: 4, format: 0, samples: 1, sampled: true });
+        depth.views.lock_recover().insert(101, 100);
+        depth.framebuffers.lock_recover().insert(102, vec![101]);
+        depth.render_passes.lock_recover().insert(103, RenderPassInfo { depth_attachment: 0, depth_subpasses: 1, load: LoadOp::Clear, store: StoreOp::Store, final_layout: 0 });
+        depth.pipelines.write_recover().insert(104, Compare::Greater);
+        depth.screen.add_view(101);
+        depth.screen.add_framebuffer(102, &[101]);
+        depth.screen.add_render_pass(103, vec![LoadOp::Clear]);
+        assert!(depth.screen.is_image(100, || true));
+        *depth.live.lock_recover() = Some(Live { image: 100, format: 0, samples: 1, width: 8, height: 4 });
+        *depth.chosen.lock_recover() = Some(Chosen { image: 100, format: 0, layout: 1, width: 8, height: 4, linear: false });
+        depth.watched_image.store(100, Ordering::Relaxed);
+
+        depth.forget_view(101);
+        assert!(depth.views.lock_recover().is_empty());
+        assert!(depth.framebuffers.lock_recover().is_empty(), "framebuffer que citava a view sai junto");
+        assert!(!depth.screen.is_view(101));
+
+        depth.forget_framebuffer(102);
+        depth.forget_render_pass(103);
+        depth.forget_pipeline(104);
+        assert!(depth.render_passes.lock_recover().is_empty());
+        assert!(depth.pipelines.read_recover().is_empty());
+
+        assert!(depth.forget_image(100), "era imagem de profundidade anotada");
+        assert!(depth.images.lock_recover().is_empty());
+        assert!(depth.live.lock_recover().is_none(), "a cópia do present não lê imagem destruída");
+        assert!(depth.chosen().is_none());
+        assert_eq!(depth.watched_image.load(Ordering::Relaxed), 0);
+        assert!(!depth.screen.is_image(100, || false), "handle reusado pergunta de novo");
+        assert!(!depth.forget_image(100), "segunda vez não é mais anotada");
+    }
+
+    #[test]
+    fn command_pool_lifecycle_clears_recording_state() {
+        let depth = depth();
+        depth.command_pools.track_pool(200);
+        depth.command_pools.track_buffers(200, &[201, 202, 203]);
+        for cmd in [201, 202, 203] {
+            depth.cmds.lock(cmd).insert(cmd, CmdState::default());
+        }
+        // Reset de um command buffer: só ele perde o estado.
+        depth.forget_command_buffer(201);
+        assert!(!depth.cmds.lock(201).contains_key(&201));
+        assert!(depth.cmds.lock(202).contains_key(&202));
+        // Reset do pool: todos perdem o estado, mas o pool continua conhecido.
+        depth.cmds.lock(201).insert(201, CmdState::default());
+        depth.reset_command_pool(200);
+        for cmd in [201, 202, 203] {
+            assert!(!depth.cmds.lock(cmd).contains_key(&cmd));
+        }
+        assert_eq!(depth.command_pools.buffers_of(200).len(), 3);
+        // Liberar um e destruir o pool: o resto morre com o pool.
+        depth.cmds.lock(202).insert(202, CmdState::default());
+        depth.cmds.lock(203).insert(203, CmdState::default());
+        depth.forget_command_buffers(200, &[202]);
+        assert!(!depth.cmds.lock(202).contains_key(&202));
+        depth.forget_command_pool(200);
+        assert!(!depth.cmds.lock(203).contains_key(&203), "command buffer do pool destruído não deixa estado");
+        assert!(depth.command_pools.buffers_of(200).is_empty());
     }
 }

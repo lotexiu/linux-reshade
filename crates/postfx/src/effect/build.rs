@@ -397,22 +397,27 @@ impl Effect {
         }
 
         // ---- Command buffers ----
+        // Dois por imagem, gravados um a um a cada quadro (ver `Effect::record_next`).
         self.command_pool = unsafe {
-            device.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(target.queue_family), None)?
+            device.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(target.queue_family).flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER), None)?
         };
-        self.command_buffers = unsafe {
+        self.kept = KeptTarget { images: target.images.to_vec(), extent: target.extent, rest_layout: target.rest_layout };
+        let buffers = unsafe {
             device.allocate_command_buffers(
                 &vk::CommandBufferAllocateInfo::default()
                     .command_pool(self.command_pool)
                     .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(count as u32),
+                    .command_buffer_count(2 * count as u32),
             )?
         };
         if let Some(init) = target.init_command_buffer {
-            for &cb in &self.command_buffers {
+            for &cb in &buffers {
                 init(cb)?;
             }
         }
+        self.command_buffers = buffers.chunks_exact(2).map(|pair| [pair[0], pair[1]]).collect();
+        self.turn = vec![0; count];
+        self.spent = vec![false; count];
 
         self.pending_init = unsafe { self.initialize_textures(device, memory, bundle, target, queue)? };
 
@@ -424,22 +429,9 @@ impl Effect {
                 self.profile = Some(PassProfile { pool, labels });
             }
         }
-        for (i, &cb) in self.command_buffers.iter().enumerate() {
-            let rec = record::Recording {
-                device,
-                passes: &self.passes,
-                copy: self.copy.images[0].image,
-                copy_srgb: (self.copy_srgb.image != vk::Image::null()).then_some(self.copy_srgb.image),
-                shadow: (self.frame_srgb.image != vk::Image::null()).then_some(self.frame_srgb.image),
-                work: (self.work.image != vk::Image::null()).then_some(self.work.image),
-                depth: self.depth_barrier,
-                frame: target.images[i],
-                frame_extent: target.extent,
-                rest_layout: target.rest_layout,
-                set0: self.sets0.get(i).copied(),
-                profile: self.profile.as_ref().map(|p| p.pool),
-            };
-            unsafe { record::record(&rec, cb, i)? };
+        // A do primeiro envio de cada imagem. Sem `ONE_TIME_SUBMIT`: serve também a quem reenvia sempre a mesma (`record_next` nunca chamado).
+        for i in 0..count {
+            self.counts = unsafe { self.record_image(device, i, 0, vk::CommandBufferUsageFlags::empty())? };
         }
         Ok(())
     }
@@ -704,7 +696,7 @@ impl Effect {
                 &to_read,
             );
             for chain in &mipped {
-                record::generate_mips(device, cb, chain);
+                record::generate_mips(device, cb, chain, &mut record::FrameCounts::default()); // inicialização, não é por quadro
             }
             device.end_command_buffer(cb)?;
             Ok(cb)

@@ -10,6 +10,8 @@ use ash::vk::{self, Handle};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use vk_layer::dispatch::dispatch_key;
+// Os traits de lock sem poison, para os arquivos dos ganchos (que fazem `use super::*`).
+pub(super) use vk_layer::guard::{MutexRecover, RwLockRecover, guarded};
 
 /// Uma referência ao dado do dispositivo sem contar referências (cada gancho de desenho pagava duas operações atômicas e uma
 /// busca num mapa). Vale enquanto o dispositivo existe, o que o Vulkan já exige de quem usa o command buffer.
@@ -29,23 +31,40 @@ thread_local! {
     static LAST_DEVICE: std::cell::RefCell<Option<(usize, u64, Arc<DeviceData>)>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Roda a observação/anotação de um gancho de profundidade dentro do guard: pânico nela mata a
+/// observação neste device, e o repasse ao próximo elo (fora daqui) segue sem efeito. É a classe
+/// dos ganchos de gravação (desenhos, passes, limpezas, barreiras, cópias) e da anotação dos
+/// creates: o comando do jogo nunca é engolido nem repetido por defeito nosso.
+pub(super) fn observe(data: &DeviceData, hook: &str, work: impl FnOnce()) {
+    if data.is_dead() || data.depth.is_dead() {
+        return;
+    }
+    if guarded(work).is_err() {
+        data.depth.mark_dead(hook);
+    }
+}
+
 fn data_of(raw: u64) -> Option<DeviceRef> {
-    // SAFETY: `raw` é um handle despachável entregue pelo loader.
-    let key = unsafe { dispatch_key(raw) };
-    let generation = crate::state::DEVICES_GENERATION.load(Ordering::Acquire);
-    LAST_DEVICE.with(|cell| {
-        let mut cache = cell.borrow_mut();
-        if let Some((k, g, data)) = cache.as_ref()
-            && *k == key
-            && *g == generation
-        {
-            return Some(DeviceRef(Arc::as_ptr(data)));
-        }
-        let data = DEVICES.get(key)?;
-        let reference = DeviceRef(Arc::as_ptr(&data));
-        *cache = Some((key, generation, data));
-        Some(reference)
-    })
+    // Guardado também: sem o dado não há tabela do próximo elo para repassar, então um pânico
+    // aqui degrada para "sem dado" (o gancho volta sem repassar) em vez de abortar o jogo.
+    guarded(|| {
+        // SAFETY: `raw` é um handle despachável entregue pelo loader.
+        let key = unsafe { dispatch_key(raw) };
+        let generation = crate::state::DEVICES_GENERATION.load(Ordering::Acquire);
+        LAST_DEVICE.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            if let Some((k, g, data)) = cache.as_ref()
+                && *k == key
+                && *g == generation
+            {
+                return Some(DeviceRef(Arc::as_ptr(data)));
+            }
+            let data = DEVICES.get(key)?;
+            let reference = DeviceRef(Arc::as_ptr(&data));
+            *cache = Some((key, generation, data));
+            Some(reference)
+        })
+    }).unwrap_or(None)
 }
 
 /// O gancho de um comando de profundidade, pelo nome (e pelos apelidos de extensão).
@@ -58,6 +77,16 @@ pub fn intercept_name(name: &[u8]) -> vk::PFN_vkVoidFunction {
         b"vkCreateRenderPass" => erase(create_render_pass as vk::PFN_vkCreateRenderPass),
         b"vkCreateRenderPass2" | b"vkCreateRenderPass2KHR" => erase(create_render_pass2 as vk::PFN_vkCreateRenderPass2),
         b"vkCreateGraphicsPipelines" => erase(create_graphics_pipelines as vk::PFN_vkCreateGraphicsPipelines),
+        b"vkDestroyImageView" => erase(destroy_image_view as vk::PFN_vkDestroyImageView),
+        b"vkDestroyFramebuffer" => erase(destroy_framebuffer as vk::PFN_vkDestroyFramebuffer),
+        b"vkDestroyRenderPass" => erase(destroy_render_pass as vk::PFN_vkDestroyRenderPass),
+        b"vkDestroyPipeline" => erase(destroy_pipeline as vk::PFN_vkDestroyPipeline),
+        b"vkCreateCommandPool" => erase(create_command_pool as vk::PFN_vkCreateCommandPool),
+        b"vkDestroyCommandPool" => erase(destroy_command_pool as vk::PFN_vkDestroyCommandPool),
+        b"vkResetCommandPool" => erase(reset_command_pool as vk::PFN_vkResetCommandPool),
+        b"vkAllocateCommandBuffers" => erase(allocate_command_buffers as vk::PFN_vkAllocateCommandBuffers),
+        b"vkFreeCommandBuffers" => erase(free_command_buffers as vk::PFN_vkFreeCommandBuffers),
+        b"vkResetCommandBuffer" => erase(reset_command_buffer as vk::PFN_vkResetCommandBuffer),
         b"vkBeginCommandBuffer" => erase(begin_command_buffer as vk::PFN_vkBeginCommandBuffer),
         b"vkCmdBeginRenderPass" => erase(cmd_begin_render_pass as vk::PFN_vkCmdBeginRenderPass),
         b"vkCmdBeginRenderPass2" | b"vkCmdBeginRenderPass2KHR" => erase(cmd_begin_render_pass2 as vk::PFN_vkCmdBeginRenderPass2),

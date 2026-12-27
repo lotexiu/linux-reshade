@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Utilitário de desenvolvimento. Idempotente; serve para trocar de máquina sem esforço.
-# Uso: scripts/dev.sh <setup|doctor|build|install|uninstall|run|smoke|validate|smoke-steam|smoke-auto|smoke-layer|smoke-preset|smoke-depth|smoke-depth-effect|smoke-compute|smoke-dynamic|flatpak-layer|daemon|panel|panel-smoke|ui-smoke|hotkey|game-options|fx-tool|fx-compile|fx-test|fx-survey|fx-golden|xid|xid-watch|placement|logs> [args]
+# Uso: scripts/dev.sh <setup|doctor|build|install|uninstall|run|smoke|validate|smoke-steam|smoke-auto|smoke-layer|smoke-preset|smoke-depth|smoke-depth-effect|smoke-compute|smoke-dynamic|smoke-resize|flatpak-layer|daemon|panel|panel-smoke|ui-smoke|hotkey|game-options|fx-tool|fx-compile|fx-test|fx-survey|fx-golden|xid|xid-watch|placement|logs> [args]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -25,16 +25,29 @@ warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 # Pacotes de sistema por gerenciador. Rust não entra aqui (asdf/rustup, sem root).
+# A lista é a mesma em todos: compilador C e C++ (o fx2spv compila com g++), make, pkg-config,
+# vkcube/vulkaninfo, a validation layer, glslangValidator, spirv-val/spirv-opt, o GTK4 de
+# desenvolvimento (painel), git (o fx-tool baixa as dependências) e curl (rustup/AppImage).
+# No Fedora, gcc+make NÃO trazem o g++: sem gcc-c++ o setup passava e o fx-tool quebrava.
 pkg_cmd() {
   if have apt-get; then
-    echo "sudo apt-get install -y build-essential pkg-config vulkan-tools vulkan-validationlayers glslang-tools spirv-tools libgtk-4-dev"
+    echo "sudo apt-get install -y build-essential pkg-config vulkan-tools vulkan-validationlayers glslang-tools spirv-tools libgtk-4-dev git curl"
   elif have pacman; then
-    echo "sudo pacman -S --needed base-devel pkgconf vulkan-tools vulkan-validation-layers glslang spirv-tools gtk4"
+    echo "sudo pacman -S --needed base-devel pkgconf vulkan-tools vulkan-validation-layers glslang spirv-tools gtk4 git curl"
   elif have dnf; then
-    echo "sudo dnf install -y gcc make pkgconf-pkg-config vulkan-tools vulkan-validation-layers glslang spirv-tools gtk4-devel"
+    echo "sudo dnf install -y gcc gcc-c++ make pkgconf-pkg-config vulkan-tools vulkan-validation-layers glslang spirv-tools gtk4-devel git curl"
+  elif have zypper; then
+    echo "sudo zypper install -y gcc gcc-c++ make pkg-config vulkan-tools vulkan-validationlayers glslang spirv-tools gtk4-devel git curl"
+  elif have apk; then
+    echo "sudo apk add build-base pkgconf vulkan-tools vulkan-validation-layers glslang spirv-tools gtk4.0-dev git curl"
   else
     echo ""
   fi
+}
+
+# As dependências de sistema já estão todas aqui? (o que o setup/doctor conferem)
+system_deps_present() {
+  have cc && have g++ && have git && have curl && have vkcube && pkg-config --exists gtk4 2>/dev/null
 }
 
 cmd_setup() {
@@ -43,14 +56,27 @@ cmd_setup() {
     asdf plugin list | grep -qx rust || asdf plugin add rust
     (cd "$ROOT" && asdf install rust)
   elif ! have rustc; then
+    if ! have curl; then
+      warn "Sem asdf, sem rustc e sem curl: instale o curl (e os pacotes de sistema abaixo) e rode de novo."
+      local missing_curl_cmd; missing_curl_cmd="$(pkg_cmd)"
+      [ -n "$missing_curl_cmd" ] && echo "    $missing_curl_cmd" >&2
+      return 1
+    fi
     say "asdf ausente; instalando Rust via rustup (usuário, sem root)"
     curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --no-modify-path
   fi
   local cmd; cmd="$(pkg_cmd)"
-  if [ -z "$cmd" ]; then
-    warn "Gerenciador de pacotes não reconhecido. Instale manualmente: compilador C, vulkan-tools (vkcube)."
-  elif have cc && have vkcube && pkg-config --exists gtk4 2>/dev/null; then
+  if system_deps_present; then
     say "Dependências de sistema já presentes"
+  elif [ -z "$cmd" ]; then
+    # Sem gerenciador conhecido não há o que rodar: lista tudo o que falta e sai limpo (sem
+    # fingir que o setup deu certo), para a pessoa instalar pelos meios da distro dela.
+    warn "Gerenciador de pacotes não reconhecido (conhecidos: apt-get, pacman, dnf, zypper, apk)."
+    warn "Instale manualmente: compilador C e C++ (gcc/g++), make, pkg-config, vulkan-tools (vkcube/vulkaninfo),"
+    warn "  a validation layer do Vulkan, glslang (glslangValidator), spirv-tools (spirv-val/spirv-opt),"
+    warn "  o GTK4 de desenvolvimento (>= 4.10, para o painel), git e curl. Depois rode de novo: scripts/dev.sh setup"
+    cmd_doctor
+    return 1
   else
     say "Faltam pacotes de sistema (precisa de root):"
     echo "    $cmd"
@@ -62,17 +88,112 @@ cmd_setup() {
   cmd_doctor
 }
 
+# version_ge <versão> <mínimo>: verdadeiro se versão >= mínimo (2.9 < 2.34, não é texto).
+version_ge() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]; }
+
+# Diagnóstico do ambiente: o que um usuário de outra distro roda antes de abrir um chamado.
+# Não é gate (sai sempre 0, o setup o chama no fim): conta os problemas e diz o que fazer.
 cmd_doctor() {
+  local problems=0
   say "Ambiente"
   printf '  sessão:      %s (%s)\n' "${XDG_SESSION_TYPE:-?}" "${XDG_CURRENT_DESKTOP:-?}"
-  printf '  distro:      %s\n' "$(. /etc/os-release && echo "$PRETTY_NAME")"
+  printf '  distro:      %s\n' "$(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-?}")"
   printf '  kernel:      %s\n' "$(uname -r)"
-  printf '  gpu:         %s\n' "$(lspci 2>/dev/null | grep -iE 'vga|3d' | sed 's/.*: //' | paste -sd';' || echo '?')"
-  if pkg-config --exists gtk4 2>/dev/null; then printf '  %-12s ok (%s)\n' gtk4 "$(pkg-config --modversion gtk4)"; else printf '  %-12s \033[1;31mFALTA\033[0m (libgtk-4-dev)\n' gtk4; fi
-  for t in rustc cargo cc vkcube vulkaninfo glslangValidator spirv-val; do
-    if have "$t"; then printf '  %-12s ok\n' "$t"; else printf '  %-12s \033[1;31mFALTA\033[0m\n' "$t"; fi
+  local arch; arch="$(uname -m)"
+  if [ "$arch" = "x86_64" ]; then
+    printf '  arquitetura: %s\n' "$arch"
+  else
+    printf '  arquitetura: %s \033[1;33m(layer e AppImage hoje são x86_64; jogo %s roda sem efeito)\033[0m\n' "$arch" "$arch"
+    problems=$((problems + 1))
+  fi
+  # Limite que não aparece como erro: não há layer de 32 bits/ARM64/musl, então jogo dessa
+  # arquitetura/libc roda sem efeito e sem mensagem (o loader não carrega layer de outra
+  # arquitetura). Dizer aqui é o aviso barato e seguro; detectar o jogo seria frágil.
+  printf '  limites:     layer só x86_64/glibc; jogo 32 bits, ARM64 ou musl roda sem efeito e sem erro\n'
+  printf '  gpu:         %s\n' "$(lspci 2>/dev/null | grep -iE 'vga|3d' | sed 's/.*: //' | paste -sd';' || true)"
+  # A glibc da máquina é o teto do que ela monta: AppImage/layer compilados aqui só abrem em
+  # distro com glibc >= os símbolos deles (scripts/check-glibc.sh confere os artefatos).
+  local libc; libc="$(getconf GNU_LIBC_VERSION 2>/dev/null || true)"
+  if [ -n "$libc" ]; then
+    printf '  glibc:       %s\n' "$libc"
+  else
+    printf '  glibc:       \033[1;33mnão é glibc\033[0m (%s; binário/AppImage glibc não abre aqui, ex.: musl/Alpine)\n' "$(ldd --version 2>&1 | head -n 1 || echo '?')"
+    problems=$((problems + 1))
+  fi
+  if pkg-config --exists gtk4 2>/dev/null; then
+    local gtk_version; gtk_version="$(pkg-config --modversion gtk4)"
+    if version_ge "$gtk_version" 4.10; then
+      printf '  %-12s ok (%s)\n' gtk4 "$gtk_version"
+    else
+      printf '  %-12s \033[1;31mVELHO\033[0m (%s; o painel pede >= 4.10)\n' gtk4 "$gtk_version"
+      problems=$((problems + 1))
+    fi
+  else
+    printf '  %-12s \033[1;31mFALTA\033[0m (pacote de desenvolvimento do GTK4)\n' gtk4
+    problems=$((problems + 1))
+  fi
+  for t in cargo cc g++ git curl vkcube vulkaninfo glslangValidator spirv-val; do
+    if have "$t"; then printf '  %-12s ok\n' "$t"; else printf '  %-12s \033[1;31mFALTA\033[0m\n' "$t"; problems=$((problems + 1)); fi
   done
-  if [ -f "$MANIFEST" ]; then printf '  manifesto:   instalado (%s)\n' "$MANIFEST"; else printf '  manifesto:   não instalado\n'; fi
+  if have spirv-opt; then printf '  %-12s ok\n' spirv-opt; else printf '  %-12s ausente (opcional: otimiza os shaders)\n' spirv-opt; fi
+  if have rustc; then
+    local rust_version; rust_version="$(rustc --version | awk '{print $2}' | cut -d- -f1)"
+    # Mínimo do workspace (rust-version no Cargo.toml; o painel pede 1.92 pela pilha do GTK4).
+    if version_ge "$rust_version" 1.89; then
+      printf '  %-12s ok (%s)\n' rustc "$rust_version"
+    else
+      printf '  %-12s \033[1;31mVELHO\033[0m (%s; o projeto pede >= 1.89, painel >= 1.92)\n' rustc "$rust_version"
+      problems=$((problems + 1))
+    fi
+  else
+    printf '  %-12s \033[1;31mFALTA\033[0m\n' rustc
+    problems=$((problems + 1))
+  fi
+  # Loader Vulkan: a biblioteca e pelo menos um ICD (driver). Sem ICD, nenhum jogo Vulkan abre.
+  local icds=0 d
+  for d in /usr/share/vulkan/icd.d /etc/vulkan/icd.d "$DATA_HOME/vulkan/icd.d"; do
+    [ -d "$d" ] && icds=$((icds + $(find "$d" -maxdepth 1 -name '*.json' 2>/dev/null | wc -l)))
+  done
+  # Sem grep -q: com pipefail, o ldconfig morre de SIGPIPE quando o grep sai cedo e o loader "some".
+  if ldconfig -p 2>/dev/null | grep 'libvulkan\.so\.1' >/dev/null || ls /usr/lib*/libvulkan.so.1 /usr/lib/*/libvulkan.so.1 >/dev/null 2>&1; then
+    printf '  loader:      libvulkan.so.1 presente, %s ICD(s)\n' "$icds"
+    [ "$icds" -gt 0 ] || { printf '               \033[1;31msem ICD: instale o driver Vulkan da GPU (ou mesa-vulkan-drivers)\033[0m\n'; problems=$((problems + 1)); }
+  else
+    printf '  loader:      \033[1;31mFALTA\033[0m libvulkan.so.1 (pacote vulkan-loader)\n'
+    problems=$((problems + 1))
+  fi
+  # Atalho global: sem a interface GlobalShortcuts do portal (Sway/wlroots, COSMIC, GNOME
+  # antigo, X11) o atalho não existe e o daemon só espaça as tentativas; o resto funciona.
+  if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ ! -S "${XDG_RUNTIME_DIR:-/nonexistent}/bus" ]; then
+    printf '  portal:      não verificado (sem barramento de sessão nesta shell)\n'
+  elif have busctl && busctl --user get-property org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.GlobalShortcuts version >/dev/null 2>&1; then
+    printf '  portal:      GlobalShortcuts presente (atalho global ok)\n'
+  elif have gdbus && gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop --method org.freedesktop.DBus.Properties.Get org.freedesktop.portal.GlobalShortcuts version >/dev/null 2>&1; then
+    printf '  portal:      GlobalShortcuts presente (atalho global ok)\n'
+  else
+    printf '  portal:      \033[1;33msem GlobalShortcuts\033[0m (atalho global indisponível; use o painel, lrctl toggle ou um bind do compositor)\n'
+  fi
+  if [ -f "$MANIFEST" ]; then
+    local lib; lib="$(sed -n 's/.*"library_path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$MANIFEST" | head -n 1)"
+    if [ -n "$lib" ] && [ -f "$lib" ]; then
+      local elf_class; elf_class="$(readelf -h "$lib" 2>/dev/null | sed -n 's/.*Class:[[:space:]]*//p' || true)"
+      printf '  manifesto:   instalado, layer em %s (%s, %s)\n' "$lib" "$(readelf -h "$lib" 2>/dev/null | sed -n 's/.*Machine:[[:space:]]*//p' || echo 'arquitetura ?')" "${elf_class:-classe ?}"
+      if [ "$elf_class" != "ELF64" ]; then
+        printf '               \033[1;33ma layer instalada não é ELF64: jogo 64 bits não a carrega\033[0m\n'
+        problems=$((problems + 1))
+      fi
+    else
+      printf '  manifesto:   \033[1;31minstalado mas a layer sumiu\033[0m (%s; rode scripts/dev.sh install)\n' "${lib:-sem library_path}"
+      problems=$((problems + 1))
+    fi
+  else
+    printf '  manifesto:   não instalado (scripts/dev.sh install, ou instale pelo painel/AppImage)\n'
+  fi
+  if [ "$problems" -eq 0 ]; then
+    say "Nenhum problema encontrado"
+  else
+    warn "$problems problema(s) acima; scripts/dev.sh setup instala os pacotes de sistema"
+  fi
 }
 
 cmd_build() { (cd "$ROOT" && cargo build --release "$@"); }
@@ -202,7 +323,11 @@ cmd_validate() { SMOKE_VALIDATE=1 smoke_with "host + validation" 1 60 vkcube --w
 smoke_isolate() { # smoke_isolate <pasta temporária>
   local legacy="$ROOT/third_party/reshade-shaders-legacy/Shaders" slim="$ROOT/third_party/reshade-shaders-slim/Shaders"
   [ -d "$legacy" ] || cmd_fx_tool
-  mkdir -p "$1/Presets"
+  mkdir -p "$1/Presets" "$1/config/linux-reshade" "$1/dados"
+  # A configuração também é do teste: com o contador de FPS ligado no config.ini de quem roda, cada plano ganhava uma etapa a mais e
+  # as conferências de "cadeia de N etapa(s)" reprovavam (smoke-preset, smoke-depth-effect e smoke-compute).
+  printf 'data_dir=%s\n' "$1/dados" >"$1/config/linux-reshade/location.ini"
+  export XDG_CONFIG_HOME="$1/config"
   # Estado compartilhado só deste teste: o daemon do usuário (se estiver rodando) não enxerga nem mexe nos jogos dele.
   export LINUX_RESHADE_STATE_DIR="$1/state"
   export LINUX_RESHADE_CACHE="$1/cache" LINUX_RESHADE_PRESETS="$1/Presets"
@@ -381,12 +506,14 @@ cmd_smoke_preset() {
   check "a layer recebeu o plano de 1 etapa" 'waitfor "grep -q \"plano do jogo: 1 etapa\" \"$LOG_FILE\""'
   check "a cadeia foi reconstruída com 1 etapa" 'waitfor "[ \$(chains 1) -ge 1 ]"'
 
-  # mudar só um valor de uniform: o plano muda, a cadeia não é reconstruída
+  # mudar só um valor de uniform: o plano muda, a cadeia não é reconstruída. Quando outra janela tira o foco, o vkcube recria o swapchain e a
+  # cadeia é refeita com razão ("primeira escolha" do swapchain novo): essas não contam.
+  rebuilds() { grep "reconstrução pedida" "$LOG_FILE" | grep -vc "motivo=primeira escolha" || true; }
   sleep 1.2
-  local before; before="$(grep -c "etapa(s) criada" "$LOG_FILE")"
+  local before; before="$(rebuilds)"
   printf 'Techniques=Colourfulness@Colourfulness.fx\n\n[Colourfulness.fx]\ncolourfulness=0.5\n' >"$preset"
   sleep 2
-  check "só um valor mudou: a cadeia não foi reconstruída" '[ "$(grep -c "etapa(s) criada" "$LOG_FILE")" = "$before" ]'
+  check "só um valor mudou: a cadeia não foi reconstruída" '[ "$(rebuilds)" = "$before" ]'
 
   # uma macro do preset: recompila o efeito (outro bundle, com o nome da variante) e a layer reconstrói a cadeia
   sleep 1.2
@@ -424,7 +551,7 @@ cmd_smoke_depth() {
   check "o passe do jogo limpa a profundidade ao começar" '"$lrctl" layers | grep -E "^  \* \[[0-9]+\] 400x300" | grep -q "clear ->"'
   check "o log da layer registrou a escolha" 'grep -q "profundidade escolhida: 400x300" "$LOG_FILE"'
   wait "${SMOKE_PIDS[0]}" 2>/dev/null || true
-  check "a validation layer não reclamou de nada" '! grep -q "VUID" "$out/vkcube.txt"'
+  check "a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" "$out/vkcube.txt"'
   [ "$ok" = 1 ] && say "smoke (profundidade): passou" || { warn "smoke (profundidade): falhou ($out)"; "$lrctl" layers; exit 1; }
 }
 
@@ -458,15 +585,15 @@ cmd_smoke_depth_effect() {
   check "a cadeia foi construída com a profundidade" 'grep -q "cadeia de 1 etapa(s) criada" "$LOG_FILE"'
   # a foto da profundidade depois do 1º passe (cópia dentro do command buffer do jogo) também é amostrada
   "$lrctl" depth pick pass 1 >/dev/null
-  check "a layer recebeu o pedido de passe" 'waitfor "grep -q \"pedido para a profundidade: candidata None, passe Some(1)\" \"$LOG_FILE\""'
+  check "a layer recebeu o pedido de passe" 'waitfor "grep -q \"pedido para a profundidade:.*candidata None, passe Some(1), limpeza None\" \"$LOG_FILE\""'
   sleep 2
   check "a técnica continua aplicada com a foto do passe" '"$lrctl" layers | grep -q "DepthView  aplicada"'
   "$lrctl" depth pick auto >/dev/null
-  check "a layer voltou à escolha automática" 'waitfor "grep -q \"pedido para a profundidade: candidata None, passe None\" \"$LOG_FILE\""'
+  check "a layer voltou à escolha automática" 'waitfor "grep -q \"pedido para a profundidade:.*candidata None, passe None, limpeza None\" \"$LOG_FILE\""'
   sleep 2
   "$lrctl" off >/dev/null
   wait "${SMOKE_PIDS[1]}" 2>/dev/null || true
-  check "a validation layer não reclamou de nada" '! grep -q "VUID" "$tmp/vkcube.txt"'
+  check "a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" "$tmp/vkcube.txt"'
   [ "$ok" = 1 ] && say "smoke (efeito de profundidade): passou" || { warn "smoke (efeito de profundidade): falhou ($tmp, $LOG_FILE)"; "$lrctl" layers; grep -E "pulada|profundidade|cadeia" "$LOG_FILE" | tail -8; exit 1; }
 }
 
@@ -497,7 +624,7 @@ cmd_smoke_compute() {
   sleep 3
   "$lrctl" off >/dev/null
   wait "${SMOKE_PIDS[1]}" 2>/dev/null || true
-  check "a validation layer não reclamou de nada" '! grep -q "VUID" "$tmp/vkcube.txt"'
+  check "a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" "$tmp/vkcube.txt"'
   [ "$ok" = 1 ] && say "smoke (compute): passou" || { warn "smoke (compute): falhou ($tmp, $LOG_FILE)"; "$lrctl" layers; grep -E "pulada|cadeia" "$LOG_FILE" | tail -8; exit 1; }
 }
 
@@ -573,7 +700,9 @@ cmd_smoke_dynamic() {
   check() { if eval "$2"; then printf '  ok     %s\n' "$1"; else printf '  FALHOU %s\n' "$1"; ok=0; fi; }
   check "o app terminou os quadros" 'grep -q "dynamic_clear: 150 quadros" <<<"$out"'
   check "a foto da profundidade foi gravada antes da limpeza 2 (a que apaga mais desenhos)" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$tmp/log.txt"'
-  check "a validation layer não reclamou de nada" '! grep -q "VUID" <<<"$out"'
+  # "Validation Error" além de VUID: erro de núcleo sem VUID no texto (ex.: aspecto errado
+  # numa barreira, `InvalidImageAspect`) passava despercebido só procurando VUID.
+  check "a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" <<<"$out"'
   # Com uma consulta de oclusão aberta atravessando as limpezas, partir o passe seria inválido: a layer não parte (e avisa); o
   # `storeOp` DONT_CARE da profundidade vira STORE para a primeira metade guardar o que a segunda lê.
   local tq outq; tq="$(mktemp -d)"
@@ -582,17 +711,122 @@ cmd_smoke_dynamic() {
   # A limpeza da cena (a 2, com 40 desenhos) fica num passe com consulta aberta e não é partida; a regra automática cai na última limpeza
   # que dá para partir antes dela (a 1, fora do passe): a foto sai dali, nunca de dentro do passe com a consulta.
   check "consulta aberta: a layer não partiu o passe e avisou" 'grep -q "passe não partido" "$tq/log.txt" && grep -q "foto da profundidade gravada antes da limpeza 1" "$tq/log.txt" && ! grep -q "antes da limpeza 2" "$tq/log.txt"'
-  check "consulta aberta: a validation layer não reclamou de nada" '! grep -q "VUID" <<<"$outq"'
+  check "consulta aberta: a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" <<<"$outq"'
   local td outd; td="$(mktemp -d)"
   outd="$(DYN_DONTCARE=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$td" LINUX_RESHADE_LOG="$td/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
-  check "storeOp DONT_CARE: o passe foi partido e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$td/log.txt" && ! grep -q "VUID" <<<"$outd"'
+  check "storeOp DONT_CARE: o passe foi partido e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$td/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outd"'
   # A mesma cena com MSAA de 4 amostras (cor e profundidade): a layer resolve a profundidade numa imagem de uma amostra.
   local tmp2 out2; tmp2="$(mktemp -d)"
   out2="$(DYN_MSAA=4 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tmp2" LINUX_RESHADE_LOG="$tmp2/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
   check "MSAA: o app terminou os quadros" 'grep -q "dynamic_clear: 150 quadros" <<<"$out2"'
   check "MSAA: a profundidade resolvida foi gravada" 'grep -q "foto da profundidade gravada" "$tmp2/log.txt"'
-  check "MSAA: a validation layer não reclamou de nada" '! grep -q "VUID" <<<"$out2"'
+  check "MSAA: a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" <<<"$out2"'
+  # Cor com `storeOp` DONT_CARE: partir o passe reabre com `LOAD`, então a layer força `STORE` nos anexos de cor do
+  # passe observado; o app confere (readback) o pixel que só a primeira metade desenhou.
+  local tc outc; tc="$(mktemp -d)"
+  outc="$(DYN_COLOR_DONTCARE=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tc" LINUX_RESHADE_LOG="$tc/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "cor DONT_CARE: o passe foi partido, a cor final confere e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$tc/log.txt" && grep -q "cor final canto BGRA=\[230, 153, 51, 255\]" <<<"$outc" && ! grep -qE "VUID|Validation Error" <<<"$outc"'
+  # Anexo de cor com estrutura encadeada (`VkRenderingAttachmentFlagsInfoKHR`): a layer não sabe reconstruí-la, então
+  # não parte o passe e a regra cai na limpeza do começo do quadro. A validation layer desta máquina (header 275) ainda
+  # não conhece a estrutura e reclama do próprio app; o que se confere é que ela não reclama de mais nada.
+  local tp outp; tp="$(mktemp -d)"
+  outp="$(DYN_ATTACH_PNEXT=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tp" LINUX_RESHADE_LOG="$tp/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "pNext de anexo: o passe não foi partido e a foto caiu na limpeza 1" 'grep -q "passe não partido: um anexo tem estrutura encadeada" "$tp/log.txt" && grep -q "foto da profundidade gravada antes da limpeza 1" "$tp/log.txt" && ! grep -q "antes da limpeza 2" "$tp/log.txt"'
+  # O aviso de limite de repetições ("This VUID has now been reported 10 times", validation 1.4.363) não é erro novo.
+  check "pNext de anexo: a validation layer só reclamou da estrutura que ela não conhece" '! grep -E "VUID|Validation Error" <<<"$outp" | grep -qvE "VUID-VkRenderingAttachmentInfo-pNext-pNext|VUID-VkDeviceCreateInfo-pNext-pNext|This VUID has now been reported"'
+  # A estrutura que o DXVK 3 põe em todo anexo (`VkAttachmentFeedbackLoopInfoEXT`) a layer sabe repetir: parte o passe como sempre. Quando
+  # recusava, a foto caía na limpeza do começo do quadro e os efeitos do ATLYSS liam uma profundidade vazia.
+  local tl outl; tl="$(mktemp -d)"
+  outl="$(DYN_FEEDBACK_LOOP=1 DYN_COLOR_DONTCARE=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tl" LINUX_RESHADE_LOG="$tl/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "anexos como os do DXVK 3: o passe foi partido, a cor final confere e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$tl/log.txt" && grep -q "cor final canto BGRA=\[230, 153, 51, 255\]" <<<"$outl" && ! grep -qE "VUID|Validation Error" <<<"$outl"'
+  # A flag que o DXVK 3.1 põe no passe quando um alvo também pode ser lido como input attachment: descreve o passe inteiro e a layer a repete.
+  # Quando recusava, os efeitos do Rocket League liam a profundidade do quadro anterior.
+  local tg outg; tg="$(mktemp -d)"
+  outg="$(DYN_LOCAL_READ=1 DYN_FEEDBACK_LOOP=1 DYN_COLOR_DONTCARE=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tg" LINUX_RESHADE_LOG="$tg/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "passe com a flag do DXVK 3.1: foi partido, a cor final confere e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$tg/log.txt" && grep -q "cor final canto BGRA=\[230, 153, 51, 255\]" <<<"$outg" && ! grep -qE "VUID|Validation Error" <<<"$outg"'
+  # Cor transitória: o conteúdo não sobrevive ao fim do passe e forçar `STORE` não preserva; não partir.
+  local tt outt; tt="$(mktemp -d)"
+  outt="$(DYN_COLOR_TRANSIENT=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tt" LINUX_RESHADE_LOG="$tt/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "cor transitória: o passe não foi partido, a foto caiu na limpeza 1 e a validation layer não reclamou" 'grep -q "passe não partido: um anexo é transitório" "$tt/log.txt" && grep -q "foto da profundidade gravada antes da limpeza 1" "$tt/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outt"'
+  # Estêncil em anexo separado com `storeOp` DONT_CARE: vira `STORE` junto com a profundidade e o passe parte.
+  local ts outs; ts="$(mktemp -d)"
+  outs="$(DYN_STENCIL_DONTCARE=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$ts" LINUX_RESHADE_LOG="$ts/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "estêncil DONT_CARE: o passe foi partido e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$ts/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outs"'
+  # Sem foto (`LINUX_RESHADE_DEPTH_NO_SNAPSHOT`): nenhuma cópia aconteceria, então nenhum passe é partido.
+  local tn outn; tn="$(mktemp -d)"
+  outn="$(LINUX_RESHADE_DEPTH_NO_SNAPSHOT=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tn" LINUX_RESHADE_LOG="$tn/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "sem foto: nenhum passe partido e a validation layer não reclamou" '! grep -q "foto da profundidade gravada antes da limpeza" "$tn/log.txt" && grep -q "passes partidos/pulados: 0/0" "$tn/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outn"'
+  # MSAA com profundidade D24 e D16: a foto e a view que os efeitos usam têm de ter o mesmo formato.
+  for fmt in d24 d16; do
+    local tf outf; tf="$(mktemp -d)"
+    outf="$(DYN_MSAA=4 DYN_DEPTH_FORMAT=$fmt LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tf" LINUX_RESHADE_LOG="$tf/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+    check "MSAA $fmt: quadros, foto resolvida e validation limpa" 'grep -q "dynamic_clear: 150 quadros" <<<"$outf" && grep -q "foto da profundidade gravada" "$tf/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outf"'
+  done
+  # O DXVK não liga de novo o pipeline nem os descritores entre dois passes. Depois da cena (e da foto), o app apaga a cor e desenha sem
+  # ligar nada: com o resolve MSAA por desenho no command buffer do jogo saía tudo preto (o ATLYSS com anti-aliasing).
+  local kept
+  for kept in DYN_MSAA=1 DYN_MSAA=4 "DYN_MSAA=4 LINUX_RESHADE_TEST_MSAA_DRAW=1"; do
+    local tk outk; tk="$(mktemp -d)"
+    # shellcheck disable=SC2086
+    outk="$(env $kept DYN_KEEP_STATE=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tk" LINUX_RESHADE_LOG="$tk/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+    check "o que o jogo ligou continua ligado depois da foto ($kept)" 'grep -q "cor final canto BGRA=\[230, 153, 51, 255\]" <<<"$outk" && ! grep -qE "VUID|Validation Error" <<<"$outk"'
+  done
+  # O jogo destrói a profundidade ao trocar de cena esperando só os envios dele; a cópia que a layer faz no present vai depois. Sem
+  # esperar por ela, a GPU lia uma imagem já liberada (Xid 13 no ATLYSS). A cópia só existe com um efeito que leia a profundidade.
+  cmd_build -p linux-reshade-control
+  [ -x "$ROOT/build/fx2spv/fx2spv" ] || cmd_fx_tool >&2
+  "$ROOT/tools/fx2spv/compile.sh" "$ROOT/effects/DepthView.fx" 256 256 >/dev/null
+  local case
+  for case in DYN_MSAA=1 DYN_MSAA=4 "DYN_MSAA=4 LINUX_RESHADE_TEST_MSAA_DRAW=1"; do
+    local tr outr; tr="$(mktemp -d)"
+    LINUX_RESHADE_STATE_DIR="$tr" "$ROOT/target/release/lrctl" on >/dev/null
+    # shellcheck disable=SC2086
+    outr="$(env $case DYN_RECREATE=5 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_BUNDLE="$ROOT/build/bundles/DepthView-{W}x{H}" LINUX_RESHADE_STATE_DIR="$tr" LINUX_RESHADE_LOG="$tr/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+    check "profundidade destruída e recriada ($case): a layer esperou a cópia dela e a validation layer não reclamou" 'grep -q "dynamic_clear: 150 quadros" <<<"$outr" && grep -q "destruída pelo jogo: [0-9]* cópia(s) dela na fila da GPU" "$tr/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outr"'
+  done
+  # Um app que destrói a instância Vulkan e cria outra no mesmo processo (o Roblox, ao entrar numa experiência) ganha outro nome de layer, e o app
+  # de controle passa a escrever noutro canal. A layer tem de o seguir: sem isso, nada do que se muda no painel chega aos efeitos dali em diante.
+  local tv outv; tv="$(mktemp -d)"
+  LINUX_RESHADE_STATE_DIR="$tv" "$ROOT/target/release/lrctl" on >/dev/null
+  outv="$(DYN_SESSIONS=2 DYN_PLAN_TEMPLATE="$ROOT/build/bundles/DepthView-{W}x{H}" LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$tv" LINUX_RESHADE_LOG="$tv/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "instância Vulkan recriada no mesmo processo: o plano da segunda chega" '[ "$(grep -c "dynamic_clear: 150 quadros" <<<"$outv")" = 2 ] && [ "$(grep -c "canal próprio aberto" "$tv/log.txt")" = 2 ] && grep -q "cadeia de 2 etapa(s) criada" "$tv/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outv"'
   [ "$ok" = 1 ] && say "smoke (renderização dinâmica): passou" || { warn "smoke (renderização dinâmica): falhou ($tmp)"; echo "$out" | head -10; exit 1; }
+}
+
+# Teste do resize durante a criação da cadeia: um app headless recria o swapchain (com
+# `oldSwapchain`) enquanto a thread `lr-build` ainda cria a cadeia do antigo — o cenário do
+# segfault na RTX 3060. O atraso de teste (`LINUX_RESHADE_TEST_BUILD_DELAY_MS`) segura a
+# criação para a recriação cair no meio dela em toda volta; a conferência é a ordem no log:
+# nenhuma recriação pode aposentar um swapchain cuja criação ainda não terminou.
+cmd_smoke_resize() {
+  say "smoke (resize durante a criação): recria o swapchain com a cadeia do antigo ainda sendo criada"
+  cmd_install
+  cmd_build -p linux-reshade-control
+  cargo build --release -p linux-reshade-layer --example resize_during_build >/dev/null 2>&1 || { warn "não compilei o exemplo"; exit 1; }
+  prepare_smoke_bundle
+  local lrctl="$ROOT/target/release/lrctl" tmp out; tmp="$(mktemp -d)"
+  export LINUX_RESHADE_STATE_DIR="$tmp/state"
+  trap smoke_cleanup EXIT
+  "$lrctl" off >/dev/null; "$lrctl" use none >/dev/null; "$lrctl" on >/dev/null
+  out="$(LINUX_RESHADE=1 LINUX_RESHADE_BUNDLE="$ROOT/build/bundles/Sepia-{W}x{H}" LINUX_RESHADE_TEST_BUILD_DELAY_MS=250 \
+    LINUX_RESHADE_LOG="$tmp/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' RESIZE_ITERS=20 \
+    timeout 120 "$ROOT/target/release/examples/resize_during_build" 2>&1)" || { warn "smoke (resize): o app falhou"; echo "$out" | head -10; exit 1; }
+  "$lrctl" off >/dev/null
+  local ok=1
+  check() { if eval "$2"; then printf '  ok     %s\n' "$1"; else printf '  FALHOU %s\n' "$1"; ok=0; fi; }
+  check "o app terminou as recriações" 'grep -q "resize_during_build: 20 recriações" <<<"$out"'
+  check "a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" <<<"$out"'
+  check "a cadeia foi criada e instalada" 'grep -q "efeito criado" "$tmp/log.txt"'
+  # A ordem no log: uma criação começada e não terminada não pode ser aposentada por um resize.
+  local overlap
+  overlap="$(awk '
+    /criação da cadeia iniciada/ { if (match($0, /swapchain=0x[0-9a-f]+/)) building[substr($0, RSTART + 10, RLENGTH - 10)] = 1 }
+    /criação da cadeia terminou/ { if (match($0, /swapchain=0x[0-9a-f]+/)) delete building[substr($0, RSTART + 10, RLENGTH - 10)] }
+    /vkCreateSwapchainKHR pedido:/ { if (match($0, /antigo=0x[0-9a-f]+/)) { old = substr($0, RSTART + 7, RLENGTH - 7); if (old in building) n++ } }
+    END { print n + 0 }' "$tmp/log.txt")"
+  printf '  recriações com a criação do antigo em andamento: %s\n' "$overlap"
+  check "nenhum resize aposentou swapchain com criação em andamento" '[ "$overlap" = 0 ]'
+  [ "$ok" = 1 ] && say "smoke (resize durante a criação): passou" || { warn "smoke (resize durante a criação): falhou ($tmp)"; exit 1; }
 }
 
 # Garante um daemon desta build: o `lrctl daemon-ensure` compara o carimbo do executável que o daemon em execução publicou na trava
@@ -625,7 +859,7 @@ cmd_ui_smoke() {
   cmd_build -p linux-reshade-gui
   timeout 90 "$ROOT/target/release/lrpanel" --smoke-popovers
   # A troca de idioma pelas Configurações (o clique de verdade): uma janela principal e uma de Configurações, tudo no idioma novo.
-  LR_LANG=en timeout 90 "$ROOT/target/release/lrpanel" --switch-language pt_BR 2>&1 | grep -E "^lrpanel(:| switch-language)" | grep -v "jogos:" | tee /dev/stderr | grep -q "switch-language: ok"
+  LR_LANG=en timeout 90 "$ROOT/target/release/lrpanel" --switch-language pt_BR 2>&1 | grep -E "^lrpanel(:| switch-language)" | grep -v "jogos:" | tee -a /dev/stderr | grep -q "switch-language: ok"
 }
 
 cmd_panel_smoke() {
@@ -817,6 +1051,7 @@ case "${1:-}" in
   smoke-depth-effect) cmd_smoke_depth_effect ;;
   smoke-compute) cmd_smoke_compute ;;
   smoke-dynamic) cmd_smoke_dynamic ;;
+  smoke-resize) cmd_smoke_resize ;;
   flatpak-layer) shift; cmd_flatpak_layer "$@" ;;
   daemon)    cmd_daemon ;;
   panel)     shift; cmd_panel "$@" ;;

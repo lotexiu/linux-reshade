@@ -7,6 +7,7 @@
 use super::Snapshot;
 use crate::state::DeviceData;
 use ash::vk::{self, Handle};
+use vk_layer::guard::MutexRecover as _;
 
 fn aspect(format: vk::Format) -> vk::ImageAspectFlags {
     if postfx::effect::depth_has_stencil(format) { vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL } else { vk::ImageAspectFlags::DEPTH }
@@ -38,7 +39,7 @@ pub(super) unsafe fn free(device: &ash::Device, old: Snapshot) {
 /// # Safety
 /// `data.device` válido.
 pub(super) unsafe fn reap_retired(data: &DeviceData) {
-    let mut retired = data.depth.retired.lock().unwrap();
+    let mut retired = data.depth.retired.lock_recover();
     if retired.is_empty() {
         return;
     }
@@ -58,22 +59,55 @@ pub(super) unsafe fn reap_retired(data: &DeviceData) {
 /// # Safety
 /// `data.device` válido; nenhuma GPU executando a imagem antiga (quem chama espera o dispositivo ficar ocioso se for trocar).
 pub(super) unsafe fn ensure(data: &DeviceData, format: vk::Format, width: u32, height: u32, msaa: bool) -> Option<vk::Image> {
-    let mut slot = data.depth.snapshot.lock().unwrap();
-    if let Some(s) = slot.as_mut().filter(|s| s.format == format && s.width == width && s.height == height) {
-        // Para uma fonte MSAA a foto também precisa do passe de resolve.
-        if msaa && !unsafe { super::resolve::ensure_target(data, s) } {
-            return None;
-        }
-        return Some(s.image);
-    }
-    unsafe {
-        data.depth.snapshot_written.store(false, std::sync::atomic::Ordering::Relaxed);
-        if let Some(old) = slot.take() {
-            // Os efeitos construídos com a foto antiga têm uma view dela: saem antes (o `device_wait_idle` é deles). Command buffers
+    // O lock `snapshot` nunca é segurado ao avisar os efeitos: `on_depth_image_destroyed` pega o
+    // mutex de cada swapchain, e o present pega o do swapchain antes do `snapshot` — segurar os
+    // dois nesta ordem invertia a ordem de locks e dois presents podiam travar um no outro.
+    // Aqui a foto antiga sai do slot, o lock cai, e só então os efeitos são avisados. Se outro
+    // `ensure` instalar uma foto no meio, a nossa (nunca usada) é liberada e o laço confere a dele.
+    loop {
+        let old = {
+            let mut slot = data.depth.snapshot.lock_recover();
+            if let Some(s) = slot.as_mut().filter(|s| s.format == format && s.width == width && s.height == height) {
+                // Para uma fonte MSAA a foto também precisa do passe de resolve.
+                if msaa && !unsafe { super::resolve::ensure_target(data, s) } {
+                    return None;
+                }
+                return Some(s.image);
+            }
+            data.depth.snapshot_written.store(false, std::sync::atomic::Ordering::Relaxed);
+            slot.take()
+        };
+        if let Some(old) = old {
+            // Os efeitos construídos com a foto antiga têm uma view dela: saem antes. Command buffers
             // do jogo já gravados com a foto antiga ainda podem ir à fila: ela só é destruída bem depois (`retire`).
-            crate::effect::on_depth_image_destroyed(data, old.image.as_raw());
-            data.depth.retired.lock().unwrap().push((old, RETIRED_FRAMES));
+            if crate::effect::on_depth_image_destroyed(data, old.image.as_raw()) == crate::effect::DestroyOutcome::Retired {
+                // Uma cadeia aposentada ainda tem view da foto: ela vaza em vez de ser destruída
+                // daqui a alguns quadros debaixo da view.
+                crate::effect::note_leak(&format!("foto de profundidade {:#x} ainda referenciada por cadeia aposentada", old.image.as_raw()));
+                // `Snapshot` não tem `Drop` (são handles): esquecer é só não destruir os objetos
+                // Vulkan dela, que é exatamente o vazamento deliberado acima.
+                #[allow(clippy::forget_non_drop)]
+                std::mem::forget(old);
+            } else {
+                data.depth.retired.lock_recover().push((old, RETIRED_FRAMES));
+            }
         }
+        let snapshot = unsafe { create(data, format, width, height, msaa) }?;
+        let image = snapshot.image;
+        let mut slot = data.depth.snapshot.lock_recover();
+        if slot.is_none() {
+            *slot = Some(snapshot);
+            return Some(image);
+        }
+        drop(slot);
+        // Outro `ensure` chegou primeiro: a nossa foto nunca foi usada, pode sair já.
+        unsafe { free(&data.device, snapshot) };
+    }
+}
+
+/// Cria a imagem da foto (e o alvo do resolve MSAA, se pedido), sem nenhum lock da profundidade.
+unsafe fn create(data: &DeviceData, format: vk::Format, width: u32, height: u32, msaa: bool) -> Option<Snapshot> {
+    unsafe {
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
             .format(format)
@@ -104,8 +138,7 @@ pub(super) unsafe fn ensure(data: &DeviceData, format: vk::Format, width: u32, h
             free(&data.device, snapshot);
             return None;
         }
-        *slot = Some(snapshot);
-        Some(image)
+        Some(snapshot)
     }
 }
 
@@ -172,8 +205,9 @@ pub(crate) struct FrameCopier {
 pub enum PresentCopy {
     /// Não precisa (já houve cópia no ponto de uma limpeza ou passe, ou o modo é o da imagem original).
     NotNeeded,
-    /// Gravada neste command buffer: vai à frente dos efeitos no mesmo envio.
-    Recorded(vk::CommandBuffer),
+    /// Gravada neste command buffer, a partir desta imagem do jogo: vai à frente dos efeitos no mesmo envio. O jogo não sabe desta
+    /// leitura: a imagem só pode ser destruída depois que o envio terminar (ver `Built::depth_sources`).
+    Recorded(vk::CommandBuffer, u64),
     /// Não deu (a imagem do jogo está sem layout conhecido, ou sumiu).
     Unavailable,
 }
@@ -185,24 +219,31 @@ pub enum PresentCopy {
 /// # Safety
 /// `data.device` válido; chamado na thread do present, depois de esperar a fence do índice `index` (que protege o command buffer).
 pub(crate) unsafe fn copy_for_present(data: &DeviceData, family: u32, index: usize) -> PresentCopy {
-    if !data.depth.copy_on() || data.depth.copied_frame.load(std::sync::atomic::Ordering::Relaxed) {
+    if data.depth.copied_frame.load(std::sync::atomic::Ordering::Relaxed) {
+        return PresentCopy::NotNeeded;
+    }
+    // A imagem é MSAA? Então esta é a reserva: nenhum passe a resolveu neste quadro, e o resolve sai aqui em vez de a foto ficar velha.
+    let live = *data.depth.live.lock_recover();
+    let msaa = live.is_some_and(|l| l.samples > 1);
+    if !msaa && !data.depth.copy_on() {
         return PresentCopy::NotNeeded;
     }
     // Uma regra de ponto (limpeza ou passe) está ativa e a foto já existe: se a regra não copiou neste quadro (o jogo teve menos passes ou
     // limpezas), a foto do quadro anterior vale mais que a profundidade viva de agora, que já passou pelo que a regra quer evitar (a UI, outra
-    // câmera, o "quadrado" do Haste). A cópia viva só preenche a primeira vez ou quando nenhuma regra vale.
-    let rule_active = data.depth.snapshot_pass.load(std::sync::atomic::Ordering::Relaxed) != 0 || data.depth.snapshot_clear.load(std::sync::atomic::Ordering::Relaxed) != 0;
+    // câmera, o "quadrado" do Haste). A cópia viva só preenche a primeira vez ou quando nenhuma regra vale. Numa imagem MSAA o fim dos
+    // passes não é uma regra: é só onde o resolve cabe.
+    let rule_active = data.depth.snapshot_clear.load(std::sync::atomic::Ordering::Relaxed) != 0 || (!msaa && data.depth.snapshot_pass.load(std::sync::atomic::Ordering::Relaxed) != 0);
     if rule_active && data.depth.snapshot_written.load(std::sync::atomic::Ordering::Relaxed) {
         return PresentCopy::NotNeeded;
     }
-    let Some(live) = *data.depth.live.lock().unwrap() else { return PresentCopy::Unavailable };
-    let layout = data.depth.image_layouts.lock().unwrap().get(&live.image).copied().unwrap_or(0);
-    let Some((dst, format)) = data.depth.snapshot.lock().unwrap().as_ref().map(|s| (s.image, s.format)) else { return PresentCopy::Unavailable };
-    if layout == 0 || layout == vk::ImageLayout::UNDEFINED.as_raw() || format.as_raw() != live.format {
+    let Some(live) = live else { return PresentCopy::Unavailable };
+    let layout = data.depth.image_layouts.lock_recover().get(&live.image).copied().unwrap_or(0);
+    let Some((dst, format)) = data.depth.snapshot.lock_recover().as_ref().map(|s| (s.image, s.format)) else { return PresentCopy::Unavailable };
+    if layout == 0 || layout == vk::ImageLayout::UNDEFINED.as_raw() || format.as_raw() != super::resolve::photo_format(live.samples, live.format, super::resolve::fits_game_commands(data)) {
         return PresentCopy::Unavailable;
     }
     let device = &data.device;
-    let mut slot = data.depth.frame_copier.lock().unwrap();
+    let mut slot = data.depth.frame_copier.lock_recover();
     unsafe {
         if slot.as_ref().is_some_and(|c| c.family != family) {
             if let Some(old) = slot.take() {
@@ -230,12 +271,21 @@ pub(crate) unsafe fn copy_for_present(data: &DeviceData, family: u32, index: usi
         if device.reset_command_buffer(cb, vk::CommandBufferResetFlags::empty()).is_err() || device.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).is_err() {
             return PresentCopy::Unavailable;
         }
-        record_copy(data, cb, vk::Image::from_raw(live.image), vk::ImageLayout::from_raw(layout), dst, format, live.width, live.height);
+        let (image, layout) = (vk::Image::from_raw(live.image), vk::ImageLayout::from_raw(layout));
+        if msaa {
+            let source = super::resolve::Source { image, layout, format: vk::Format::from_raw(live.format), samples: live.samples, width: live.width, height: live.height };
+            if !super::resolve::record(data, cb, &source) {
+                let _ = device.end_command_buffer(cb);
+                return PresentCopy::Unavailable;
+            }
+        } else {
+            record_copy(data, cb, image, layout, dst, format, live.width, live.height);
+        }
         if device.end_command_buffer(cb).is_err() {
             return PresentCopy::Unavailable;
         }
         data.depth.snapshot_written.store(true, std::sync::atomic::Ordering::Relaxed);
-        PresentCopy::Recorded(cb)
+        PresentCopy::Recorded(cb, live.image)
     }
 }
 
@@ -244,13 +294,13 @@ pub(crate) unsafe fn copy_for_present(data: &DeviceData, family: u32, index: usi
 /// # Safety
 /// A GPU não pode estar usando a imagem.
 pub(super) unsafe fn destroy(data: &DeviceData) {
-    for (old, _) in data.depth.retired.lock().unwrap().drain(..) {
+    for (old, _) in data.depth.retired.lock_recover().drain(..) {
         unsafe { free(&data.device, old) };
     }
-    if let Some(s) = data.depth.snapshot.lock().unwrap().take() {
+    if let Some(s) = data.depth.snapshot.lock_recover().take() {
         unsafe { free(&data.device, s) };
     }
-    if let Some(copier) = data.depth.frame_copier.lock().unwrap().take() {
+    if let Some(copier) = data.depth.frame_copier.lock_recover().take() {
         unsafe { data.device.destroy_command_pool(copier.pool, None) };
     }
     unsafe { super::resolve::destroy_resolver(data) };

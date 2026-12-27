@@ -16,7 +16,7 @@ pub(super) fn runtime_for(step: &ResolvedStep) -> StepRuntime {
 /// Cria só os efeitos que faltam (ver [`Partial`]) numa thread: os de `reuse` já existem na cadeia aposentada.
 pub(super) fn build_partial(a: BuildArgs, reuse: Vec<Option<usize>>, mut shared: postfx::shared::Shared) -> Result<Output, Failure> {
     for (n, step) in a.steps.iter().enumerate() {
-        let t = step.bundle.manifest.target;
+        let t = &step.bundle.manifest.target;
         if (t.width, t.height) != (a.extent.width, a.extent.height) {
             return Err(Failure { why: format!("step {n}: the bundle was compiled for {}x{} and the swapchain is {}x{}", t.width, t.height, a.extent.width, a.extent.height), shared: Some(shared) });
         }
@@ -58,7 +58,7 @@ pub(super) fn build_partial(a: BuildArgs, reuse: Vec<Option<usize>>, mut shared:
 
 /// Junta os efeitos reaproveitados da cadeia aposentada com os novos, na ordem das etapas. A cadeia aposentada deixa de existir
 /// (o que sobrou dela é destruído); as fences e os semáforos dela passam para a nova.
-pub(super) fn assemble_partial(old: Option<Built>, partial: Partial, steps: &[ResolvedStep], depth_key: Option<(u64, i32)>, device: &ash::Device) -> Result<Built, (String, Option<postfx::shared::Shared>)> {
+pub(super) fn assemble_partial(old: Option<Built>, partial: Partial, steps: &[ResolvedStep], depth_key: Option<(u64, i32)>, device: &ash::Device, owner: u64) -> Result<Built, (String, Option<postfx::shared::Shared>)> {
     let Partial { effects: mut new_effects, skipped, shared, reuse } = partial;
     let Some(old) = old else {
         for effect in new_effects.iter_mut().flatten() {
@@ -66,10 +66,19 @@ pub(super) fn assemble_partial(old: Option<Built>, partial: Partial, steps: &[Re
         }
         return Err(("the previous chain vanished before the update finished".into(), Some(shared)));
     };
-    unsafe {
-        if !old.fences.is_empty() {
-            let _ = device.wait_for_fences(&old.fences, true, 5_000_000_000);
+    // Reaproveitar efeitos/fences da cadeia aposentada exige que a GPU tenha terminado com ela.
+    // Se as fences não sinalizarem, nada é desmontado nem destruído: os efeitos novos (nunca
+    // enviados) saem, as texturas compartilhadas voltam para a cadeia antiga e ela é aposentada
+    // inteira, como no destroy.
+    let wait = if old.fences.is_empty() { Ok(()) } else { unsafe { device.wait_for_fences(&old.fences, true, DESTROY_FENCE_TIMEOUT_NS) } };
+    if !may_destroy(wait) {
+        for effect in new_effects.iter_mut().flatten() {
+            unsafe { effect.destroy(device) };
         }
+        let mut old = old;
+        *old.chain.shared_mut() = shared;
+        retire_built(device, owner, old, "fence não sinalizou na montagem incremental");
+        return Err(("the previous chain is still running on the GPU".into(), None));
     }
     let Built { chain, params: old_params, semaphores, fences, gpu, .. } = old;
     if let Some(mut timer) = gpu {
@@ -99,13 +108,13 @@ pub(super) fn assemble_partial(old: Option<Built>, partial: Partial, steps: &[Re
         unsafe { effect.destroy(device) };
     }
     let chain = Chain::from_parts(effects, shared, origin.clone());
-    Ok(Built { chain, signature: signature(steps), origin, skipped: skipped.iter().map(|s| (s.step, s.why.clone())).collect(), depth_key, params, semaphores, fences, gpu: None })
+    Ok(Built { chain, signature: signature(steps), origin, skipped: skipped.iter().map(|s| (s.step, s.why.clone())).collect(), depth_key, params, semaphores, depth_sources: vec![0; fences.len()], fences, gpu: None })
 }
 
 /// Cria a cadeia (sem usar nenhuma fila: a inicialização das texturas termina depois, na thread do present).
 pub(super) fn build_chain(a: BuildArgs) -> Result<Built, String> {
     for (n, step) in a.steps.iter().enumerate() {
-        let t = step.bundle.manifest.target;
+        let t = &step.bundle.manifest.target;
         if (t.width, t.height) != (a.extent.width, a.extent.height) {
             return Err(format!("step {n}: the bundle was compiled for {}x{} and the swapchain is {}x{}", t.width, t.height, a.extent.width, a.extent.height));
         }
@@ -147,7 +156,7 @@ pub(super) fn build_chain(a: BuildArgs) -> Result<Built, String> {
         let origin: Vec<usize> = (0..chain.len()).filter_map(|i| chain.origin(i)).collect();
         let params = origin.iter().map(|&i| runtime_for(&steps[i])).collect();
         let skipped = skipped.iter().map(|s| (s.step, s.why.clone())).collect();
-        let mut built = Built { chain, signature: signature(steps), origin, skipped, depth_key: depth.map(|d| (d.image, d.layout)), params, semaphores: Vec::new(), fences: Vec::new(), gpu: None };
+        let mut built = Built { chain, signature: signature(steps), origin, skipped, depth_key: depth.map(|d| (d.image, d.layout)), params, semaphores: Vec::new(), fences: Vec::new(), depth_sources: vec![0; a.images.len()], gpu: None };
         for _ in &a.images {
             let semaphore = device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None);
             // Nasce sinalizada: a primeira espera por ela não bloqueia.
@@ -167,7 +176,7 @@ pub(super) fn build_chain(a: BuildArgs) -> Result<Built, String> {
                         device.destroy_fence(f, None);
                     }
                     let mut partial = Fx::Ready(built);
-                    SwapchainFx::destroy_fx(&mut partial, device);
+                    SwapchainFx::destroy_fx(&mut partial, device, 0);
                     return Err(format!("failed to create semaphore/fence (error {})", error.as_raw()));
                 }
             }

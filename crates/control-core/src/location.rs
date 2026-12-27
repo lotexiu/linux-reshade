@@ -15,7 +15,7 @@ fn count_files(dirs: &[PathBuf], extension: &str) -> usize {
 
 fn list_line(label: &str, paths: &[SearchPath], extension: &str) -> String {
     if paths.is_empty() {
-        return fmt("{:<16}(none)\n", &[&format!("{:<16}", label)]);
+        return fmt("{}(none)\n", &[&format!("{:<16}", label)]);
     }
     let mut out = String::new();
     for (i, p) in paths.iter().enumerate() {
@@ -40,7 +40,7 @@ pub fn describe(config: &Config, location_file: Option<&Path>) -> String {
     let mut out = String::new();
     match &config.data_dir {
         Some(dir) => out.push_str(&format!("{:<16}{}  ({})\n", tr("data folder"), dir.display(), exists(dir))),
-        None => out.push_str(&fmt("{:<16}(none chosen)\n", &[&format!("{:<16}", tr("data folder"))])),
+        None => out.push_str(&fmt("{}(none chosen)\n", &[&format!("{:<16}", tr("data folder"))])),
     }
     if let Some(file) = location_file {
         out.push_str(&format!("{:<16}{}  ({})\n", tr("pointer"), file.display(), exists(file)));
@@ -56,7 +56,7 @@ pub fn describe(config: &Config, location_file: Option<&Path>) -> String {
             let found = if dir.is_dir() { fmt("{} game folder(s)", &[&games]) } else { tr("does not exist").to_string() };
             out.push_str(&format!("{:<16}{}  →  {found}\n", "presets", dir.display()));
         }
-        None => out.push_str(&fmt("{:<16}(none)\n", &[&format!("{:<16}", "presets")])),
+        None => out.push_str(&fmt("{}(none)\n", &[&format!("{:<16}", "presets")])),
     }
     out.push_str(&format!("{:<16}{}\n", "cache", config.cache_dir.display()));
     if !config.is_configured() {
@@ -93,5 +93,7 @@ mod tests {
         let env = |_: &str| None;
         let text = describe(&Config::resolve(&env), None);
         assert!(text.contains("lrctl config init"), "{text}");
+        assert!(text.contains("(none chosen)"), "{text}");
+        assert!(!text.contains("{:<16}"), "{text}");
     }
 }

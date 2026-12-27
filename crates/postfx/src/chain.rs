@@ -6,7 +6,7 @@
 //! back buffer antes de um passe que o lê). O custo é uma cópia do frame por etapa; economizá-la (revezar
 //! duas imagens) fica para depois da medição.
 
-use crate::effect::{Effect, FrameInfo, Target};
+use crate::effect::{Effect, FrameCounts, FrameInfo, Target};
 use crate::error::Error;
 use crate::shared::Shared;
 use ash::vk;
@@ -225,10 +225,41 @@ impl Chain {
         self.effects.is_empty()
     }
 
+    /// Depois de enviar a imagem `index`: grava os command buffers do próximo envio dela (ver [`Effect::record_next`]).
+    ///
+    /// # Safety
+    /// As mesmas de [`Effect::record_next`].
+    pub unsafe fn record_next(&mut self, device: &ash::Device, index: usize) -> Result<(), vk::Result> {
+        // Todas as etapas, mesmo que uma falhe: a que ficar sem gravação se acerta em `ensure_recorded`, e nenhuma repete um buffer já enviado.
+        self.effects.iter_mut().map(|e| unsafe { e.record_next(device, index) }).fold(Ok(()), Result::and)
+    }
+
+    /// Antes de enviar a imagem `index`: refaz a gravação que tenha falhado depois do envio anterior. Com erro, não envie.
+    ///
+    /// # Safety
+    /// As mesmas de [`Effect::record_next`].
+    pub unsafe fn ensure_recorded(&mut self, device: &ash::Device, index: usize) -> Result<(), vk::Result> {
+        self.effects.iter_mut().try_for_each(|e| unsafe { e.ensure_recorded(device, index) })
+    }
+
     /// Os command buffers que processam a imagem `index`, na ordem de execução. Submeta todos de uma vez
     /// (um único `VkSubmitInfo`), esperando o semáforo do renderizador em `ALL_COMMANDS`.
     pub fn command_buffers(&self, index: usize) -> Vec<vk::CommandBuffer> {
         self.effects.iter().map(|e| e.command_buffer(index)).collect()
+    }
+
+    /// O trabalho gravado por quadro da cadeia inteira (soma das etapas).
+    pub fn frame_counts(&self) -> FrameCounts {
+        let mut total = FrameCounts::default();
+        for effect in &self.effects {
+            total.add(effect.frame_counts());
+        }
+        total
+    }
+
+    /// Imagens de tela cheia mantidas pelas etapas (cópias/espelho/trabalho).
+    pub fn allocated_frame_images(&self) -> u32 {
+        self.effects.iter().map(Effect::allocated_frame_images).sum()
     }
 
     /// Escreve nos uniforms da etapa `step` (ver [`Effect::write_uniforms`]). Etapa inexistente é ignorada.

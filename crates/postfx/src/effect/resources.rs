@@ -107,15 +107,16 @@ impl UniformBuffer {
     /// A GPU não pode estar usando o buffer.
     pub unsafe fn destroy(&mut self, device: &ash::Device) {
         unsafe {
-            if self.memory != vk::DeviceMemory::null() {
-                if !self.ptr.is_null() {
-                    device.unmap_memory(self.memory);
-                    self.ptr = std::ptr::null_mut();
-                }
-                device.free_memory(std::mem::take(&mut self.memory), None);
+            if !self.ptr.is_null() && self.memory != vk::DeviceMemory::null() {
+                device.unmap_memory(self.memory);
+                self.ptr = std::ptr::null_mut();
             }
+            // O buffer sai antes da memória: liberar memória ainda ligada a um buffer é inválido.
             if self.buffer != vk::Buffer::null() {
                 device.destroy_buffer(std::mem::take(&mut self.buffer), None);
+            }
+            if self.memory != vk::DeviceMemory::null() {
+                device.free_memory(std::mem::take(&mut self.memory), None);
             }
         }
     }
@@ -133,10 +134,19 @@ pub enum DepthFilter {
     Linear,
 }
 
-pub unsafe fn create_sampler(device: &ash::Device, s: &Sampler, depth: DepthFilter) -> Result<vk::Sampler, vk::Result> {
+/// `(min_lod, max_lod, lod_bias)` saneados para o Vulkan. A validação do bundle já recusa
+/// NaN/inf, mas o manifesto é público e pode ser mutado depois do load: nada não finito vai ao
+/// driver, e o bias fica numa faixa que qualquer GPU aceita.
+fn lod_values(s: &Sampler) -> (f32, f32, f32) {
     // O ReShade usa ±FLT_MAX como "sem limite"; o Vulkan quer 0..LOD_CLAMP_NONE.
-    let min_lod = s.min_lod.max(0.0);
-    let max_lod = if s.max_lod >= 1.0e30 { vk::LOD_CLAMP_NONE } else { s.max_lod.max(min_lod) };
+    let min_lod = if s.min_lod.is_nan() || s.min_lod == f32::INFINITY { 0.0 } else { s.min_lod.max(0.0) };
+    let max_lod = if s.max_lod.is_nan() || s.max_lod >= 1.0e30 { vk::LOD_CLAMP_NONE } else { s.max_lod.max(min_lod) };
+    let lod_bias = if s.lod_bias.is_finite() { s.lod_bias.clamp(-16.0, 16.0) } else { 0.0 };
+    (min_lod, max_lod, lod_bias)
+}
+
+pub unsafe fn create_sampler(device: &ash::Device, s: &Sampler, depth: DepthFilter) -> Result<vk::Sampler, vk::Result> {
+    let (min_lod, max_lod, lod_bias) = lod_values(s);
     // Profundidade: vizinho mais próximo (filtrar profundidade não é garantido em todo formato e não faz sentido).
     let (mag, min, mip) = match depth {
         DepthFilter::Nearest => (vk::Filter::NEAREST, vk::Filter::NEAREST, vk::SamplerMipmapMode::NEAREST),
@@ -150,9 +160,42 @@ pub unsafe fn create_sampler(device: &ash::Device, s: &Sampler, depth: DepthFilt
         .address_mode_u(convert::address(s.address_u))
         .address_mode_v(convert::address(s.address_v))
         .address_mode_w(convert::address(s.address_w))
-        .mip_lod_bias(s.lod_bias)
+        .mip_lod_bias(lod_bias)
         .min_lod(min_lod)
         .max_lod(max_lod)
         .border_color(vk::BorderColor::FLOAT_TRANSPARENT_BLACK);
     unsafe { device.create_sampler(&info, None) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fx_bundle::manifest::{Address, Filter};
+
+    fn sampler(min_lod: f32, max_lod: f32, lod_bias: f32) -> Sampler {
+        Sampler {
+            name: "S".into(),
+            unique_name: "S".into(),
+            texture: "T".into(),
+            min_filter: Filter::Linear,
+            mag_filter: Filter::Linear,
+            mip_filter: Filter::Linear,
+            anisotropic: false,
+            address_u: Address::Clamp,
+            address_v: Address::Clamp,
+            address_w: Address::Clamp,
+            min_lod,
+            max_lod,
+            lod_bias,
+            srgb: false,
+        }
+    }
+
+    #[test]
+    fn lod_values_are_sanitized() {
+        assert_eq!(lod_values(&sampler(-f32::MAX, f32::MAX, -0.5)), (0.0, vk::LOD_CLAMP_NONE, -0.5), "o caso real do ReShade");
+        assert_eq!(lod_values(&sampler(f32::NAN, f32::NAN, f32::NAN)), (0.0, vk::LOD_CLAMP_NONE, 0.0));
+        assert_eq!(lod_values(&sampler(f32::INFINITY, f32::INFINITY, f32::INFINITY)), (0.0, vk::LOD_CLAMP_NONE, 0.0));
+        assert_eq!(lod_values(&sampler(2.0, 1.0, 100.0)), (2.0, 2.0, 16.0), "max abaixo do min e bias absurdo são grampeados");
+    }
 }

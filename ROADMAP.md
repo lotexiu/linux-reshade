@@ -1,5 +1,7 @@
 # Caminhos combinados (a retomar)
 
+Revisado em 2026-12-22: itens feitos marcados; a ordem abaixo é a combinada em novembro, não uma fila rígida.
+
 Ordem combinada em 08/11/2026:
 1. ~~Teste no A Hat in Time com `GE-Proton11-7-dxvk-exp`~~ **feito (08/11): não travou**; o DXVK do Experimental não é a causa, sobra o resto do Proton Experimental (ver `docs/arquitetura/depth.md`).
 2. **Atualizar a máquina para o Fedora 45** (a versão nova que outras pessoas devem começar a usar) e conferir instalação, layer, atalhos e AppImage nela.
@@ -15,18 +17,19 @@ Ordem combinada em 08/11/2026:
    só então migrar, em passos pequenos e com os testes passando a cada um.
 
 ## Facilitar o uso
-- Botão que copia `LINUX_RESHADE=1 %command%` para as opções de inicialização da Steam.
-- Lembrar a profundidade escolhida por jogo (`game.ini`); combinar imagem + ponto de captura (hoje a escolha é exclusiva no arquivo).
+- ~~Botão que copia `LINUX_RESHADE=1 %command%` para as opções de inicialização da Steam.~~ **feito** (painel).
+- Lembrar a profundidade escolhida por jogo por assinatura (hoje a escolha manual vale por sessão/marcador); combinar imagem + ponto de captura.
 - Lista de passes sem corte (campo estruturado no status em vez do texto de 700 caracteres).
 - `lrctl doctor` completo e "Exportar diagnóstico" (distribuição, driver, Vulkan, layer, spirv-opt, portal, Xid recentes, log da layer).
 - Aviso no painel para o Proton Experimental (troca de definições ao vivo pode derrubar a GPU) e detecção de Xid.
 - Presets prontos por faixa (Leve, Médio, Pesado); importar/exportar presets do ReShade.
 
 ## Preservar FPS (ideias, da que mais ajuda à que menos)
-1. Mostrar o custo de GPU de cada efeito no painel (a layer já mede por etapa).
+1. ~~Mostrar o custo de GPU de cada efeito no painel.~~ **feito** (aba Desempenho e, na fase 6, na linha do efeito com a medição ligada; a cópia de profundidade do present entrou na medição e `lrctl stats export` exporta a série).
 2. Guarda de FPS: se o tempo de quadro passar de um limite, reduzir a qualidade (macro) ou desligar o efeito mais caro, e voltar quando sobrar folga.
 3. Pular trabalho que não aparece (menus sem cena 3D; só copiar profundidade se algum efeito a usa).
 4. Texturas temporárias de efeitos diferentes dividindo a mesma memória.
+5. Ping-pong A/B no lugar da cópia do frame por etapa (9/27 cópias por quadro numa cadeia de 9 etapas virariam 1–2): desenho e gate em `docs/arquitetura/eficiencia.md`; só implementar se o baseline na GPU real passar do critério definido lá.
 
 ## Adiados
 - Ubuntu (visto em um teste: atalhos não funcionaram e as mudanças de efeito só valiam na abertura do jogo): depois do Fedora 45; ver `docs/usuario/instalacao.md`.

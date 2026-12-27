@@ -1,6 +1,7 @@
 //! O que o runtime dá aos efeitos a cada quadro (tempo, data, estatísticas de FPS, "processando") e o controle que a pessoa edita no painel.
 
 use super::*;
+use vk_layer::guard::MutexRecover as _;
 
 /// Valores do frame que o runtime fornece aos uniforms com `source`.
 pub(super) fn frame_info(now: Instant, previous: Option<Instant>, frame_count: u64) -> FrameInfo {
@@ -20,22 +21,22 @@ pub(super) fn busy_now() -> bool {
     }
     // O que se processa pode terminar em menos de um quadro do ícone (um efeito pequeno compila em 200 ms): uma vez visto, o ícone fica por 2,5 s.
     static UNTIL: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = CACHE.lock_recover();
     let now = Instant::now();
     if cache.as_ref().is_none_or(|(at, _)| at.elapsed() >= std::time::Duration::from_millis(250)) {
         let value = ipc::busy_now();
         *cache = Some((now, value));
         if value {
-            *UNTIL.lock().unwrap_or_else(|e| e.into_inner()) = Some(now + std::time::Duration::from_millis(2500));
+            *UNTIL.lock_recover() = Some(now + std::time::Duration::from_millis(2500));
         }
     }
-    UNTIL.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|until| now < until)
+    UNTIL.lock_recover().is_some_and(|until| now < until)
 }
 
 /// Média, mínimo, máximo e "1% low" de quadros por segundo na janela dos últimos 5 s: `[avg, min, max, low1]`; zeros enquanto não há dados.
 pub(super) fn fps_stats(frame_time_ms: f32) -> [f32; 4] {
     static WINDOW: std::sync::Mutex<Option<FrameWindow>> = std::sync::Mutex::new(None);
-    let mut guard = WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = WINDOW.lock_recover();
     let window = guard.get_or_insert_with(|| FrameWindow { times: std::collections::VecDeque::new(), total_ms: 0.0, stats: [0.0; 4], since: 0, logged: None });
     // Pausas enormes (a tela do jogo carregando, o jogo parado por um instante) não fazem parte do desempenho: um quadro além de 1 s vale 1 s.
     if frame_time_ms > 0.0 {
@@ -93,7 +94,7 @@ mod fps_tests {
 /// centenas de vezes por segundo.
 pub(super) fn active_control() -> Option<String> {
     static CACHE: std::sync::Mutex<Option<(Instant, Option<String>)>> = std::sync::Mutex::new(None);
-    let mut cache = CACHE.lock().unwrap();
+    let mut cache = CACHE.lock_recover();
     if let Some((at, value)) = cache.as_ref()
         && at.elapsed() < std::time::Duration::from_millis(80)
     {
