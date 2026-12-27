@@ -807,7 +807,7 @@ mod tests {
     }
 
     #[test]
-    fn detected_experimental_defers_in_auto_and_manual_off_overrides_it() {
+    fn detected_experimental_applies_live_in_auto_and_only_manual_on_defers() {
         let e = safe_env("games-safe-auto", "preset=P.ini\n");
         let mut games = Games::new(e.presets.clone());
         let mut failures = Failures::new();
@@ -815,13 +815,16 @@ mod tests {
         let first = games.tick(&e.f.compiler, &e.state, &layers, &mut failures);
         assert_eq!(first.published.len(), 1);
         assert_eq!(first.proton.len(), 1, "classificação registrada na primeira olhada");
-        assert!(first.proton[0].2.active, "{:?}", first.proton);
+        assert!(!first.proton[0].2.active, "{:?}", first.proton);
         write_preset(&e, "PreprocessorDefinitions=Q=3\nTechniques=Sepia@Sepia.fx\n", 30);
         let report = games.tick(&e.f.compiler, &e.state, &layers, &mut failures);
-        assert_eq!(report.deferred, ["Jogo"], "{report:?}");
+        assert!(report.published.len() == 1 && report.deferred.is_empty(), "{report:?}");
         assert!(report.proton.is_empty(), "classificação só uma vez por sessão");
-        // Manual desligado manda sobre a detecção.
-        preset::game::set_safe_mode(&e.presets, "Jogo", preset::game::SafeMode::Off).unwrap();
+        // Ligado na mão, a próxima troca espera; de volta ao automático, ela vale na hora.
+        preset::game::set_safe_mode(&e.presets, "Jogo", preset::game::SafeMode::On).unwrap();
+        write_preset(&e, "PreprocessorDefinitions=Q=4\nTechniques=Sepia@Sepia.fx\n", 60);
+        assert_eq!(games.tick(&e.f.compiler, &e.state, &layers, &mut failures).deferred, ["Jogo"]);
+        preset::game::set_safe_mode(&e.presets, "Jogo", preset::game::SafeMode::Auto).unwrap();
         assert_eq!(games.tick(&e.f.compiler, &e.state, &layers, &mut failures).published.len(), 1);
     }
 

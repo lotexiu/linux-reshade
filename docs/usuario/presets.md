@@ -81,24 +81,25 @@ vinha de a layer reenviar em todos os quadros os mesmos comandos, gravados uma v
 passou a gravá-los a cada quadro, e a falha não voltou nos testes (contagens e o que ainda é
 hipótese em `docs/arquitetura/depth.md`).
 
-O modo seguro nasceu como mitigação, antes de a causa ser conhecida, e continua ligando sozinho
-no Proton Experimental até a correção ter mais tempo de uso:
+O modo seguro nasceu como mitigação, antes de a causa ser conhecida. Até 27/12/2026 ele ligava
+sozinho no Proton Experimental; com a causa corrigida, só liga se você pedir:
 
 - A layer detecta em qual Proton o próprio processo está (lendo `/proc/self`: ambiente,
   cmdline e bibliotecas carregadas) e publica a classificação com confiança e evidência;
   o painel mostra "detectado como ..." no cabeçalho do jogo e `lrctl proton` lista todos
   os jogos abertos. Sem sinal suficiente, o resultado é "desconhecido", nunca um chute:
   cópia renomeada da ferramenta, por exemplo, não é reconhecida.
-- Detectado como Proton Experimental (confiança média para cima), o **modo seguro** liga
-  sozinho para aquele jogo: troca de definição/macro, técnica ligada/desligada, ordem,
+- Detectado como Proton Experimental (confiança média para cima), o painel **só avisa**: as
+  trocas valem ao vivo.
+- Com o **modo seguro ligado** num jogo, troca de definição/macro, técnica ligada/desligada, ordem,
   troca de preset, bundle recompilado e perder o preset — tudo o que recriaria a cadeia —
   é gravado no preset, marcado como pendente no painel, e só vale na próxima abertura do
   jogo. Ajuste que não recria a cadeia (só valores de uniform, mesma lista de etapas)
   continua valendo ao vivo. Com uma troca estrutural pendente, edições seguintes no mesmo
   preset (inclusive uniforms) esperam junto, porque o plano é atômico.
-- O interruptor manual por jogo manda sobre a detecção, nos dois sentidos: no painel
-  (Automático/Ligado/Desligado) ou `lrctl proton on|off|auto --game <id>`. É a saída
-  quando a detecção não sabe ou erra. Desligar com pendente aplica na hora.
+- O interruptor é por jogo: no painel (Automático/Ligado/Desligado) ou
+  `lrctl proton on|off|auto --game <id>`. Automático é o padrão, e nele o modo seguro fica
+  desligado. Desligar com pendente aplica na hora.
 - Fora do modo seguro: ligar/desligar os efeitos, `lrctl use` (troca explícita de efeito
   único), escolha de profundidade, resize do jogo e a primeira publicação de cada
   abertura. O modo seguro não corrige a falha; ele só evita o gesto que a precedia.

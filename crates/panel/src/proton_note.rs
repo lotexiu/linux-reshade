@@ -1,6 +1,6 @@
 //! O que dizer à pessoa sobre Proton e modo seguro do jogo escolhido, e o estado do
-//! interruptor. Os textos falam em "detectado como" e "há relato": o modo seguro é de antes de a
-//! causa da falha ser achada na layer (ver `control_core::proton`).
+//! interruptor. O automático só avisa: a causa da falha foi achada e corrigida na layer (ver
+//! `control_core::proton`).
 
 use control_core::i18n::{fmt, tr, tr_dyn};
 use control_core::proton::{Assessment, Reason};
@@ -28,23 +28,16 @@ pub struct ProtonView {
 pub fn view(assessment: &Assessment, detection: Option<&Detection>, pending: bool) -> ProtonView {
     let detected_experimental = detection.is_some_and(|d| d.kind == Kind::Experimental);
     let (mut text, attention) = match (assessment.reason, detection) {
-        (Reason::DetectedExperimental, _) => (
-            tr("Detected as Proton Experimental. There is a report of a GPU failure when changing definitions live in this Proton; safe mode defers changes that would rebuild the effect chain until the next opening. For live tweaking, GE-Proton is the documented recommendation.").to_string(),
+        (Reason::DetectedExperimental, _) | (Reason::ManualOff, Some(Detection { kind: Kind::Experimental, .. })) => (
+            tr("Detected as Proton Experimental: definition changes apply live. They used to risk a GPU failure here; the cause was fixed, but if the game freezes after a change, turn safe mode on.").to_string(),
             true,
         ),
         (Reason::ManualOn, _) => (
             tr("Safe mode is on for this game (set by hand): changes that would rebuild the effect chain are saved now and apply on the next opening.").to_string(),
             false,
         ),
-        (Reason::ManualOff, _) if detected_experimental => (
-            tr("Detected as Proton Experimental, but safe mode is off for this game (set by hand): definition changes apply live. There is a report of a GPU failure when changing definitions live in this Proton.").to_string(),
-            true,
-        ),
         (Reason::ManualOff, _) => (String::new(), false),
-        (Reason::NotDetected, Some(d)) if d.kind == Kind::Unknown => (
-            tr("Could not detect which Proton this game uses. If it is Proton Experimental, turn safe mode on here: there is a report of a GPU failure when changing definitions live in that Proton.").to_string(),
-            false,
-        ),
+        (Reason::NotDetected, Some(d)) if d.kind == Kind::Unknown => (tr("Could not detect which Proton this game uses.").to_string(), false),
         (Reason::NotDetected, Some(d)) => (fmt("Detected as {}.", &[&tr_dyn(d.kind.label())]), false),
         (Reason::NotDetected, None) => (String::new(), false),
     };
@@ -57,7 +50,7 @@ pub fn view(assessment: &Assessment, detection: Option<&Detection>, pending: boo
     let macro_note = if assessment.active {
         Some(tr("Safe mode: changing definitions is saved now and applies on the next opening of the game.").to_string())
     } else if detected_experimental {
-        Some(tr("Detected as Proton Experimental: there is a report of a GPU failure when changing definitions live.").to_string())
+        Some(tr("Detected as Proton Experimental: if the game freezes after a change here, turn safe mode on.").to_string())
     } else {
         None
     };
@@ -75,22 +68,23 @@ mod tests {
     }
 
     #[test]
-    fn the_warning_says_detected_as_and_report_never_a_cause() {
+    fn automatic_warns_about_experimental_without_deferring_and_manual_on_defers() {
         let d = detection(Kind::Experimental);
         let v = view(&assess(SafeMode::Auto, &d), Some(&d), false);
-        assert!(v.active && v.attention);
-        assert!(v.text.contains("Detected as Proton Experimental"), "{}", v.text);
-        assert!(v.text.contains("report of a GPU failure"), "{}", v.text);
-        assert!(v.macro_note.as_deref().is_some_and(|n| n.contains("next opening")), "{:?}", v.macro_note);
-        let pending = view(&assess(SafeMode::Auto, &d), Some(&d), true);
+        assert!(!v.active && v.attention);
+        assert!(v.text.contains("Detected as Proton Experimental") && v.text.contains("apply live"), "{}", v.text);
+        assert!(v.macro_note.as_deref().is_some_and(|n| n.contains("turn safe mode on")), "{:?}", v.macro_note);
+        let on = view(&assess(SafeMode::On, &d), Some(&d), false);
+        assert!(on.active && on.macro_note.as_deref().is_some_and(|n| n.contains("next opening")), "{on:?}");
+        let pending = view(&assess(SafeMode::On, &d), Some(&d), true);
         assert!(pending.pending && pending.text.contains("pending"), "{}", pending.text);
     }
 
     #[test]
-    fn manual_off_on_experimental_still_warns_and_unknown_asks_for_the_switch() {
+    fn manual_off_on_experimental_still_warns_and_unknown_just_says_so() {
         let d = detection(Kind::Experimental);
         let v = view(&assess(SafeMode::Off, &d), Some(&d), false);
-        assert!(!v.active && v.attention && v.text.contains("safe mode is off"), "{}", v.text);
+        assert!(!v.active && v.attention && v.text.contains("apply live"), "{}", v.text);
         assert!(v.macro_note.is_some());
         let unknown = detection(Kind::Unknown);
         let v = view(&assess(SafeMode::Auto, &unknown), Some(&unknown), false);

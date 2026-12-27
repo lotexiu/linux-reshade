@@ -76,8 +76,8 @@ usage: lrctl <command> [options]
                                   evidence, and the safe mode (do not rebuild the effect chain
                                   while the game is open; changes apply on the next opening).
                                   With a value and --game, sets that game's safe mode: auto
-                                  follows the detection (Proton Experimental turns it on),
-                                  on/off are manual and win over the detection
+                                  (the default) leaves it off and only warns about Proton
+                                  Experimental; on/off set it by hand
 
 options:
   --game <id>                     the game for the 'preset' commands: edits the preset that applies to it

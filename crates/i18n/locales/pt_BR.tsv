@@ -51,7 +51,7 @@ As a fraction of the height.	Em fração da altura.
 As a fraction of the width.	Em fração da largura.
 Ask before deleting a preset	Perguntar antes de apagar um preset
 Automatic	Automático
-Automatic (detect Proton)	Automático (detectar o Proton)
+Automatic (off, only warns)	Automático (desligado, só avisa)
 Automatic (the layer chooses)	Automática (a layer escolhe)
 Back	Voltar
 Back to the preset's effect list	Voltar à lista de efeitos do preset
@@ -73,7 +73,7 @@ Compiled effects and compatibility analyses are kept. Forced clearing is for tes
 Compiles the effects of open games and registers the shortcuts	Compila os efeitos dos jogos abertos e registra os atalhos
 Compiling {} effects…	Compilando {} efeitos…
 Compiling… {}/{}	Compilando… {}/{}
-Could not detect which Proton this game uses. If it is Proton Experimental, turn safe mode on here: there is a report of a GPU failure when changing definitions live in that Proton.	Não deu para detectar qual Proton este jogo usa. Se for o Proton Experimental, ligue o modo seguro aqui: há relato de falha de GPU ao trocar definições ao vivo nesse Proton.
+Could not detect which Proton this game uses.	Não deu para detectar qual Proton este jogo usa.
 Could not install: {}	Não consegui instalar: {}
 Create	Criar
 CreateSession without session_handle	CreateSession sem session_handle
@@ -93,9 +93,8 @@ Depth in use: {}x{} {}, {}.	Profundidade em uso: {}x{} {}, {}.
 Depth multiplier	Multiplicador da profundidade
 Depth of the game not found yet: open a 3D scene and wait a moment.	Ainda não achei a profundidade do jogo: abra uma cena 3D e espere um instante.
 Depth…	Profundidade…
-Detected as Proton Experimental, but safe mode is off for this game (set by hand): definition changes apply live. There is a report of a GPU failure when changing definitions live in this Proton.	Detectado como Proton Experimental, mas o modo seguro está desligado para este jogo (na mão): as trocas de definições valem ao vivo. Há relato de falha de GPU ao trocar definições ao vivo nesse Proton.
-Detected as Proton Experimental. There is a report of a GPU failure when changing definitions live in this Proton; safe mode defers changes that would rebuild the effect chain until the next opening. For live tweaking, GE-Proton is the documented recommendation.	Detectado como Proton Experimental. Há relato de falha de GPU ao trocar definições ao vivo nesse Proton; o modo seguro adia as trocas que recriariam a cadeia de efeitos para a próxima abertura. Para ajustar ao vivo, a recomendação documentada é o GE-Proton.
-Detected as Proton Experimental: there is a report of a GPU failure when changing definitions live.	Detectado como Proton Experimental: há relato de falha de GPU ao trocar definições ao vivo.
+Detected as Proton Experimental: definition changes apply live. They used to risk a GPU failure here; the cause was fixed, but if the game freezes after a change, turn safe mode on.	Detectado como Proton Experimental: as trocas de definições valem ao vivo. Antes elas podiam derrubar a placa de vídeo; a causa foi corrigida, mas, se o jogo travar depois de uma troca, ligue o modo seguro.
+Detected as Proton Experimental: if the game freezes after a change here, turn safe mode on.	Detectado como Proton Experimental: se o jogo travar depois de uma troca aqui, ligue o modo seguro.
 Detected as {}.	Detectado como {}.
 Distance (in game units) treated as the background when linearizing.	Distância (em unidades do jogo) tratada como o fundo ao linearizar.
 Don't ask again (you can turn this back on in the settings)	Não perguntar novamente (dá para voltar a perguntar nas configurações)
@@ -198,12 +197,12 @@ Run later	Rodar depois
 SPIR-V with {} bytes	SPIR-V com {} bytes
 SPIR-V without the magic number	SPIR-V sem o magic number
 Safe mode	Modo seguro
-Safe mode automatic for {}: it follows the Proton detection.	Modo seguro automático para {}: segue a detecção de Proton.
+Safe mode automatic for {}: off, it only warns about Proton Experimental.	Modo seguro automático para {}: desligado, só avisa quando é o Proton Experimental.
 Safe mode is on for this game (set by hand): changes that would rebuild the effect chain are saved now and apply on the next opening.	O modo seguro está ligado para este jogo (na mão): trocas que recriariam a cadeia de efeitos são gravadas agora e valem na próxima abertura.
 Safe mode off for {}: pending changes apply now.	Modo seguro desligado para {}: mudanças pendentes valem agora.
 Safe mode on for {}: changes that would rebuild the effect chain will apply on the next opening.	Modo seguro ligado para {}: trocas que recriariam a cadeia de efeitos valem na próxima abertura.
 Safe mode: changing definitions is saved now and applies on the next opening of the game.	Modo seguro: trocar definições é gravado agora e vale na próxima abertura do jogo.
-Safe mode: do not rebuild the effect chain while this game is open; definition and preset changes apply on the next opening. Automatic turns it on when the game is detected as Proton Experimental.	Modo seguro: não recriar a cadeia de efeitos com este jogo aberto; trocas de definições e de preset valem na próxima abertura. O automático liga quando o jogo é detectado como Proton Experimental.
+Safe mode: do not rebuild the effect chain while this game is open; definition and preset changes apply on the next opening. Automatic leaves it off and only warns when the game is detected as Proton Experimental.	Modo seguro: não recriar a cadeia de efeitos com este jogo aberto; trocas de definições e de preset valem na próxima abertura. O automático o deixa desligado e só avisa quando o jogo é detectado como Proton Experimental.
 Saved.	Salvo.
 Saved. The daemon applies it within 2 s.	Salvo. O daemon aplica em até 2 s.
 Saved. The daemon restarts by itself; close and reopen the panel so it also uses the new value.	Salvo. O daemon reinicia sozinho; feche e abra o painel para ele também usar o novo valor.
@@ -276,7 +275,7 @@ all games	todos os jogos
 already read	já foi lido
 another Proton	outro Proton
 automatic	automático
-automatic (follows the Proton detection)	automático (segue a detecção de Proton)
+automatic (off; only warns about Proton Experimental)	automático (desligado; só avisa quando é o Proton Experimental)
 automatic depth	profundidade automática
 available: {}	existem: {}
 backend failure: {}	falha no backend: {}

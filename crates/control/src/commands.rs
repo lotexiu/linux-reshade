@@ -144,7 +144,7 @@ fn proton(game: Option<String>, mode: Option<preset::game::SafeMode>) -> ExitCod
         return match preset::game::set_safe_mode(&presets_dir, game, mode) {
             Ok(()) => {
                 println!("{}", fmt("safe mode for {}: {}", &[&game, &match mode {
-                    preset::game::SafeMode::Auto => tr("automatic (follows the Proton detection)"),
+                    preset::game::SafeMode::Auto => tr("automatic (off; only warns about Proton Experimental)"),
                     preset::game::SafeMode::On => tr("on (manual)"),
                     preset::game::SafeMode::Off => tr("off (manual)"),
                 }]));

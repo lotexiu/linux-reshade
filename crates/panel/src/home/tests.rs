@@ -382,7 +382,7 @@ fn the_proton_warning_pending_and_safe_mode_switch_reach_the_snapshot() {
     let (h, presets) = home(e, layers);
     let mut h = h.with_pending_dir(pending_dir.clone());
     let view = h.snapshot().proton.clone().expect("jogo escolhido tem vista de Proton");
-    assert!(view.active && view.attention && !view.pending, "{view:?}");
+    assert!(!view.active && view.attention && !view.pending, "{view:?}");
     assert!(view.text.contains("Detected as Proton Experimental"), "{}", view.text);
     assert!(view.macro_note.is_some());
 
@@ -392,12 +392,14 @@ fn the_proton_warning_pending_and_safe_mode_switch_reach_the_snapshot() {
     let view = h.snapshot().proton.clone().unwrap();
     assert!(view.pending && view.text.contains("pending"), "{view:?}");
 
-    // O interruptor manual grava no game.ini e manda sobre a detecção.
+    // O interruptor grava no game.ini, e só ele liga o modo seguro.
+    h.set_safe_mode(preset::game::SafeMode::On);
+    assert!(h.snapshot().proton.as_ref().is_some_and(|v| v.active));
     h.set_safe_mode(preset::game::SafeMode::Off);
     assert_eq!(preset::game::safe_mode(&presets, "Jogo"), preset::game::SafeMode::Off);
     let view = h.snapshot().proton.clone().unwrap();
     assert!(!view.active && view.setting == preset::game::SafeMode::Off, "{view:?}");
     h.set_safe_mode(preset::game::SafeMode::Auto);
     assert_eq!(preset::game::safe_mode(&presets, "Jogo"), preset::game::SafeMode::Auto);
-    assert!(h.snapshot().proton.as_ref().is_some_and(|v| v.active));
+    assert!(h.snapshot().proton.as_ref().is_some_and(|v| !v.active && v.attention));
 }

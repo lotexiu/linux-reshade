@@ -113,10 +113,9 @@ Uso do dia a dia: `lrctl on|off|toggle|status`, `lrctl layers` (jogos com a laye
   Proton Experimental também acontece num jogo Vulkan nativo, sem Proton. Vinha de a layer
   reenviar em todos os quadros os mesmos comandos, gravados uma vez. Desde 25/12/2026 ela os
   grava a cada quadro, e a falha não voltou nos testes (contagens em
-  `docs/arquitetura/depth.md`). O **modo seguro**, que no Proton Experimental deixa essas
-  trocas para a próxima abertura do jogo, continua ligando sozinho até a correção ter mais
-  tempo de uso; dá para desligá-lo por jogo, no painel ou com `lrctl proton`
-  (ver `docs/usuario/presets.md`).
+  `docs/arquitetura/depth.md`). O **modo seguro**, que deixa essas trocas para a
+  próxima abertura do jogo, não liga mais sozinho no Proton Experimental (o painel só avisa);
+  dá para ligá-lo por jogo, no painel ou com `lrctl proton` (ver `docs/usuario/presets.md`).
 - **Anti-cheat:** nenhuma garantia. A layer roda dentro do processo do jogo, não lê input
   e o depth é opt-in, mas isso não é uma whitelist. Leia
   [`docs/usuario/anti-cheat.md`](docs/usuario/anti-cheat.md) e, na dúvida, só offline.
@@ -208,5 +207,5 @@ VKD3D-Proton (D3D12) traduzem D3D para Vulkan, uma layer Vulkan vê jogos Vulkan
 
 - Nome definitivo do projeto, licença do código próprio e versão da primeira release
   (o `reshadefx` que o `fx2spv` usa é BSD-3; os efeitos de terceiros têm licenças próprias).
-- Por que o driver da NVIDIA erra com comandos gravados uma vez e reenviados (Xid 69): a layer deixou de fazer isso, mas o motivo dentro do driver é hipótese. Falta também decidir quando o modo seguro deixa de ligar sozinho no Proton Experimental.
+- Por que o driver da NVIDIA erra com comandos gravados uma vez e reenviados (Xid 69): a layer deixou de fazer isso, mas o motivo dentro do driver é hipótese.
 - Driver além do NVIDIA do autor (Mesa/AMD/Intel) em jogo real: não verificado.

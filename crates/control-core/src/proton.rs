@@ -4,16 +4,14 @@
 //! derrubar a GPU segundos depois (Xid 69 da NVIDIA) — a troca recria a cadeia de efeitos. Em
 //! 25/12/2026 a mesma falha apareceu num jogo nativo, sem Proton: vinha de a layer reenviar
 //! comandos gravados uma vez, e ela passou a gravá-los a cada quadro (ver "Xid 69" em
-//! `docs/arquitetura/depth.md`). O modo seguro foi feito antes disso, como mitigação, e continua
-//! ligando sozinho até a correção ter mais tempo de uso: com ele ativo, o vigia não publica plano
-//! que recriaria a cadeia com o jogo aberto; a mudança fica gravada no preset e vale na próxima
-//! abertura. Ajuste que não recria a cadeia (só valores de uniform, mesma lista de etapas)
-//! continua valendo ao vivo.
+//! `docs/arquitetura/depth.md`). O modo seguro foi feito antes disso, como mitigação. Desde
+//! 27/12/2026 ele não liga mais sozinho: só vale para o jogo em que a pessoa o ligar. Com ele
+//! ativo, o vigia não publica plano que recriaria a cadeia com o jogo aberto; a mudança fica
+//! gravada no preset e vale na próxima abertura. Ajuste que não recria a cadeia (só valores de
+//! uniform, mesma lista de etapas) continua valendo ao vivo.
 //!
-//! Quem decide: o interruptor manual por jogo (`safe_mode` no `game.ini`) manda; no
-//! automático, vale a detecção da layer ([`ipc::proton`]) quando ela diz Proton Experimental
-//! com confiança média para cima. Detecção desconhecida não liga nada — quem sabe que usa
-//! Experimental liga na mão.
+//! Quem decide é o interruptor por jogo (`safe_mode` no `game.ini`). A detecção da layer
+//! ([`ipc::proton`]) só serve para avisar que o jogo está no Proton Experimental.
 
 use ipc::proton::{Confidence, Detection, Kind};
 use ipc::LiveLayer;
@@ -27,7 +25,7 @@ pub enum Reason {
     ManualOn,
     /// A pessoa desligou na mão (`safe_mode=off`), mesmo detectado como Experimental.
     ManualOff,
-    /// Automático e detectado como Proton Experimental com confiança suficiente.
+    /// Automático (desligado) e detectado como Proton Experimental com confiança suficiente: só avisa.
     DetectedExperimental,
     /// Automático e não detectado como Experimental (inclui desconhecido).
     NotDetected,
@@ -40,12 +38,12 @@ pub struct Assessment {
     pub reason: Reason,
 }
 
-/// A decisão pura: interruptor manual × detecção.
+/// A decisão pura: só o interruptor liga; a detecção diz se há o que avisar.
 pub fn assess(setting: SafeMode, detection: &Detection) -> Assessment {
     let (active, reason) = match setting {
         SafeMode::On => (true, Reason::ManualOn),
         SafeMode::Off => (false, Reason::ManualOff),
-        SafeMode::Auto if detection.kind == Kind::Experimental && detection.confidence >= Confidence::Medium => (true, Reason::DetectedExperimental),
+        SafeMode::Auto if detection.kind == Kind::Experimental && detection.confidence >= Confidence::Medium => (false, Reason::DetectedExperimental),
         SafeMode::Auto => (false, Reason::NotDetected),
     };
     Assessment { setting, active, reason }
@@ -91,10 +89,12 @@ mod tests {
     }
 
     #[test]
-    fn automatic_needs_experimental_with_enough_confidence() {
-        assert!(assess(SafeMode::Auto, &detection(Kind::Experimental, Confidence::Medium)).active);
-        assert!(assess(SafeMode::Auto, &detection(Kind::Experimental, Confidence::High)).active);
-        // Confiança baixa, outro Proton, GE, Wine, nativo e desconhecido não ligam nada.
+    fn automatic_never_turns_it_on_and_only_marks_experimental_with_enough_confidence() {
+        for confidence in [Confidence::Medium, Confidence::High] {
+            let a = assess(SafeMode::Auto, &detection(Kind::Experimental, confidence));
+            assert!(!a.active && a.reason == Reason::DetectedExperimental, "{a:?}");
+        }
+        // Confiança baixa, outro Proton, GE, Wine, nativo e desconhecido não têm nem o que avisar.
         for d in [
             detection(Kind::Experimental, Confidence::Low),
             detection(Kind::OtherProton, Confidence::High),
@@ -118,6 +118,8 @@ mod tests {
             LiveLayer { id: format!("layer-{app}"), status }
         };
         let layers = [open("Jogo", Kind::Experimental), open("Outro", Kind::Ge)];
+        assert!(!defers_changes(&presets, &layers, "Jogo"), "no automático nada é adiado, nem no Experimental");
+        preset::game::set_safe_mode(&presets, "Jogo", SafeMode::On).unwrap();
         assert!(defers_changes(&presets, &layers, "jogo"));
         assert!(!defers_changes(&presets, &layers, "Outro"));
         assert!(!defers_changes(&presets, &layers, "Fechado"), "sem o jogo aberto não há o que adiar");

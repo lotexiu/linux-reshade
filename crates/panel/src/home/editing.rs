@@ -170,7 +170,7 @@ impl Home {
                 let notice = match mode {
                     preset::game::SafeMode::On => fmt("Safe mode on for {}: changes that would rebuild the effect chain will apply on the next opening.", &[&id]),
                     preset::game::SafeMode::Off => fmt("Safe mode off for {}: pending changes apply now.", &[&id]),
-                    preset::game::SafeMode::Auto => fmt("Safe mode automatic for {}: it follows the Proton detection.", &[&id]),
+                    preset::game::SafeMode::Auto => fmt("Safe mode automatic for {}: off, it only warns about Proton Experimental.", &[&id]),
                 };
                 self.done(Some(notice));
             }

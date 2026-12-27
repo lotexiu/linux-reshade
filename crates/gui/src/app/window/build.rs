@@ -36,9 +36,9 @@ impl Ui {
         depth_note.add_css_class("caption");
         depth_note.set_visible(false);
         depth_note.set_hexpand(true);
-        // Modo seguro do Proton Experimental: interruptor por jogo + aviso não-bloqueante.
-        let safe_mode = gtk::DropDown::from_strings(&[tr("Automatic (detect Proton)"), tr("On"), tr("Off")]);
-        safe_mode.set_tooltip_text(Some(tr("Safe mode: do not rebuild the effect chain while this game is open; definition and preset changes apply on the next opening. Automatic turns it on when the game is detected as Proton Experimental.")));
+        // Modo seguro (de antes da correção do Xid 69): interruptor por jogo + aviso não-bloqueante.
+        let safe_mode = gtk::DropDown::from_strings(&[tr("Automatic (off, only warns)"), tr("On"), tr("Off")]);
+        safe_mode.set_tooltip_text(Some(tr("Safe mode: do not rebuild the effect chain while this game is open; definition and preset changes apply on the next opening. Automatic leaves it off and only warns when the game is detected as Proton Experimental.")));
         let safe_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         safe_row.append(&caption(tr("Safe mode")));
         safe_row.append(&safe_mode);
