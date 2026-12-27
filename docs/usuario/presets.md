@@ -86,7 +86,7 @@ sozinho no Proton Experimental; com a causa corrigida, só liga se você pedir:
 
 - A layer detecta em qual Proton o próprio processo está (lendo `/proc/self`: ambiente,
   cmdline e bibliotecas carregadas) e publica a classificação com confiança e evidência;
-  o painel mostra "detectado como ..." no cabeçalho do jogo e `lrctl proton` lista todos
+  o painel mostra "Detectado como ..." ao lado do interruptor e `lrctl proton` lista todos
   os jogos abertos. Sem sinal suficiente, o resultado é "desconhecido", nunca um chute:
   cópia renomeada da ferramenta, por exemplo, não é reconhecida.
 - Detectado como Proton Experimental (confiança média para cima), o painel **só avisa**: as

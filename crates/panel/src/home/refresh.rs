@@ -102,6 +102,7 @@ impl Home {
         self.snapshot.depth_passes.clear();
         self.snapshot.depth_pick = ipc::DepthPick::Auto;
         self.snapshot.depth_diagnostic.clear();
+        self.snapshot.depth_details.clear();
         if let Some(id) = &self.game
             && let Some(layer) = self.snapshot.layers.iter().find(|l| l.status.game_id() == id)
         {
@@ -109,6 +110,7 @@ impl Home {
             self.snapshot.depth_clears = crate::depth_note::clears(layer);
             self.snapshot.depth_passes = crate::depth_note::passes(layer);
             self.snapshot.depth_pick = ipc::depth_pick(&layer.id);
+            self.snapshot.depth_details = crate::depth_note::details(layer);
             let diagnostic = ipc::DepthDiagnostic::from_status(layer.status.game_id(), &layer.status);
             self.snapshot.depth_diagnostic = match ipc::read_depth_diagnostic(&layer.id) {
                 Some(json) => format!("{}\n{}", diagnostic.to_human(), json),

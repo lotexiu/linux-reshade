@@ -73,6 +73,12 @@ impl EffectGroup {
     pub fn all_enabled(&self) -> bool {
         self.techniques.iter().all(|t| t.enabled)
     }
+
+    /// A segunda linha do efeito na lista: os rótulos das técnicas que dizem algo além do nome do arquivo (`None`: não há o que acrescentar).
+    pub fn caption(&self) -> Option<String> {
+        let labels: Vec<&str> = self.techniques.iter().map(|t| t.label.trim()).filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case(&self.name)).collect();
+        (!labels.is_empty()).then(|| labels.join(" · "))
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -108,6 +114,8 @@ pub struct HomeSnapshot {
     pub depth_clears: Vec<crate::DepthClear>,
     pub depth_passes: Vec<crate::DepthPass>,
     pub depth_pick: ipc::DepthPick,
+    /// As linhas técnicas da profundidade em uso, para quem investiga um problema.
+    pub depth_details: Vec<String>,
     /// O diagnóstico de depth copiável (legível + JSON) do jogo aberto.
     pub depth_diagnostic: String,
     /// Proton e modo seguro do jogo escolhido (`None`: preset global, sem jogo).

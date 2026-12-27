@@ -19,26 +19,40 @@ pub fn note(uses_depth: bool, layer: Option<&LiveLayer>) -> Option<DepthNote> {
         return uses_depth.then(|| DepthNote { text: tr("This preset has depth effects: they apply from the next time the game opens.").into(), attention: false });
     };
     let chosen = layer.status.depth.iter().find(|d| d.chosen);
-    let rule = [rule_line(layer), shadow_line(layer)].into_iter().flatten().map(|r| format!(" {r}")).collect::<String>();
     match (chosen, uses_depth) {
-        (Some(d), true) if d.sampled && d.layout != 0 => {
-            let orientation = match d.reversed {
-                Some(true) => tr("reversed"),
-                Some(false) => tr("normal"),
-                None => tr("unknown orientation"),
-            };
-            say(format!("{}{rule}", fmt("Depth in use: {}x{} {}, {}.", &[&d.width, &d.height, &depth_format_name(d.format), &orientation])), false)
-        }
+        (Some(d), true) if d.sampled && d.layout != 0 => say(in_use(layer, d), false),
         // A imagem original não pode ser amostrada (ou o layout ainda não se sabe), mas os efeitos já estão rodando: a layer entrega uma cópia da
         // profundidade (modo cópia), que não depende disso. Avisar para reabrir o jogo seria falso.
-        (Some(d), true) if layer.status.techniques.iter().any(|t| t.state == ipc::TechniqueState::Applied) => {
-            say(format!("{}{rule}", fmt("Depth in use: {}x{} {}, {}.", &[&d.width, &d.height, &depth_format_name(d.format), &match d.reversed { Some(true) => tr("reversed"), Some(false) => tr("normal"), None => tr("unknown orientation") }])), false)
-        }
+        (Some(d), true) if layer.status.techniques.iter().any(|t| t.state == ipc::TechniqueState::Applied) => say(in_use(layer, d), false),
         (Some(_), true) => say(tr("The game needs to be reopened for the effects to use depth (open it with the daemon running, or use LINUX_RESHADE_DEPTH=1).").into(), true),
         (None, true) => say(tr("Depth of the game not found yet: open a 3D scene and wait a moment.").into(), true),
-        (Some(d), false) => say(fmt("The game has depth available ({}x{} {}); no effect in the preset uses it.", &[&d.width, &d.height, &depth_format_name(d.format)]), false),
+        (Some(d), false) => say(fmt("Depth available ({}x{}), but no effect in the preset uses it.", &[&d.width, &d.height]), false),
         (None, false) => None,
     }
+}
+
+/// A linha curta da página principal: o tamanho da imagem em uso e quem a escolheu. O resto está em [`details`].
+fn in_use(layer: &LiveLayer, depth: &ipc::DepthStatus) -> String {
+    let size: [&dyn std::fmt::Display; 2] = [&depth.width, &depth.height];
+    match layer.status.depth_diag.as_ref().map(|d| d.state.as_str()) {
+        Some("manual") => fmt("Depth: {}x{}, chosen by hand.", &size),
+        Some("sticky" | "automatic") => fmt("Depth: {}x{}, automatic choice.", &size),
+        _ => fmt("Depth: {}x{}.", &size),
+    }
+}
+
+/// O que só interessa a quem investiga um problema (a página "Depth Buffer" mostra em "Technical details"), uma linha por assunto: a
+/// imagem em uso com o formato e a orientação, a regra que a escolheu e o que o decisor shadow faria.
+pub fn details(layer: &LiveLayer) -> Vec<String> {
+    let image = layer.status.depth.iter().find(|d| d.chosen).map(|d| {
+        let orientation = match d.reversed {
+            Some(true) => tr("reversed"),
+            Some(false) => tr("normal"),
+            None => tr("unknown orientation"),
+        };
+        fmt("Depth in use: {}x{} {}, {}.", &[&d.width, &d.height, &depth_format_name(d.format), &orientation])
+    });
+    [image, rule_line(layer), shadow_line(layer)].into_iter().flatten().collect()
 }
 
 /// Uma candidata de profundidade que a pessoa pode escolher.
@@ -330,7 +344,22 @@ mod tests {
     fn usable_depth_is_reported_with_its_orientation() {
         let n = note(true, Some(&layer(vec![candidate(true, 3)]))).unwrap();
         assert!(!n.attention);
-        assert!(n.text.contains("1920x1080") && n.text.contains("D32_SFLOAT_S8") && n.text.contains(tr("reversed")), "{}", n.text);
+        assert_eq!(n.text, fmt("Depth: {}x{}.", &[&1920, &1080]));
+        let details = details(&layer(vec![candidate(true, 3)]));
+        assert!(details.len() == 1 && details[0].contains("1920x1080") && details[0].contains("D32_SFLOAT_S8") && details[0].contains(tr("reversed")), "{details:?}");
+    }
+
+    #[test]
+    fn the_main_page_line_is_short_and_the_technical_text_goes_to_the_details() {
+        let mut game = layer(vec![candidate(true, 3)]);
+        let state = |text: &str| Some(ipc::DepthDiag { state: text.into(), capture: "clear:2".into(), shadow: Some(ipc::DepthShadow::default()), ..Default::default() });
+        for (name, expected) in [("automatic", "Depth: {}x{}, automatic choice."), ("sticky", "Depth: {}x{}, automatic choice."), ("manual", "Depth: {}x{}, chosen by hand.")] {
+            game.status.depth_diag = state(name);
+            assert_eq!(note(true, Some(&game)).unwrap().text, fmt(expected, &[&1920, &1080]), "{name}");
+        }
+        let details = details(&game);
+        assert!(details.len() == 3 && details[1].contains("clear:2") && details[2].contains("shadow"), "{details:?}");
+        assert!(super::details(&layer(Vec::new())).is_empty(), "sem profundidade não há o que detalhar");
     }
 
     #[test]

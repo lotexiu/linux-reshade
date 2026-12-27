@@ -18,6 +18,8 @@ pub struct ProtonView {
     pub pending: bool,
     /// O aviso do cabeçalho do jogo (vazio: nada a dizer).
     pub text: String,
+    /// Qual Proton foi detectado, para mostrar ao lado do interruptor (`None`: jogo fechado, ou o aviso já o diz).
+    pub detected: Option<String>,
     /// O aviso pede atenção (risco relatado ou pendente).
     pub attention: bool,
     /// A nota dentro do editor de definições, quando há o que avisar ali.
@@ -29,7 +31,7 @@ pub fn view(assessment: &Assessment, detection: Option<&Detection>, pending: boo
     let detected_experimental = detection.is_some_and(|d| d.kind == Kind::Experimental);
     let (mut text, attention) = match (assessment.reason, detection) {
         (Reason::DetectedExperimental, _) | (Reason::ManualOff, Some(Detection { kind: Kind::Experimental, .. })) => (
-            tr("Detected as Proton Experimental: definition changes apply live. They used to risk a GPU failure here; the cause was fixed, but if the game freezes after a change, turn safe mode on.").to_string(),
+            tr("Detected as Proton Experimental: definition changes apply live. If the game freezes after a change, turn safe mode on.").to_string(),
             true,
         ),
         (Reason::ManualOn, _) => (
@@ -37,10 +39,12 @@ pub fn view(assessment: &Assessment, detection: Option<&Detection>, pending: boo
             false,
         ),
         (Reason::ManualOff, _) => (String::new(), false),
-        (Reason::NotDetected, Some(d)) if d.kind == Kind::Unknown => (tr("Could not detect which Proton this game uses.").to_string(), false),
-        (Reason::NotDetected, Some(d)) => (fmt("Detected as {}.", &[&tr_dyn(d.kind.label())]), false),
-        (Reason::NotDetected, None) => (String::new(), false),
+        (Reason::NotDetected, _) => (String::new(), false),
     };
+    let detected = detection.filter(|d| d.kind != Kind::Experimental).map(|d| match d.kind {
+        Kind::Unknown => tr("Proton not identified").to_string(),
+        kind => fmt("Detected as {}.", &[&tr_dyn(kind.label())]),
+    });
     if pending {
         if !text.is_empty() {
             text.push(' ');
@@ -54,7 +58,7 @@ pub fn view(assessment: &Assessment, detection: Option<&Detection>, pending: boo
     } else {
         None
     };
-    ProtonView { setting: assessment.setting, active: assessment.active, pending, text, attention: attention || pending, macro_note }
+    ProtonView { setting: assessment.setting, active: assessment.active, pending, text, detected, attention: attention || pending, macro_note }
 }
 
 #[cfg(test)]
@@ -88,12 +92,13 @@ mod tests {
         assert!(v.macro_note.is_some());
         let unknown = detection(Kind::Unknown);
         let v = view(&assess(SafeMode::Auto, &unknown), Some(&unknown), false);
-        assert!(!v.active && v.text.contains("Could not detect"), "{}", v.text);
+        assert!(!v.active && v.text.is_empty() && v.detected.as_deref() == Some(tr("Proton not identified")), "{v:?}");
         let ge = detection(Kind::Ge);
         let v = view(&assess(SafeMode::Auto, &ge), Some(&ge), false);
-        assert!(!v.active && !v.attention && v.text.contains("GE-Proton") && v.macro_note.is_none(), "{v:?}");
+        assert!(!v.active && !v.attention && v.macro_note.is_none(), "{v:?}");
+        assert!(v.text.is_empty() && v.detected.as_deref().is_some_and(|d| d.contains("GE-Proton")), "nada a avisar: só ao lado do interruptor: {v:?}");
         // Jogo fechado e automático: nada a dizer, mas o interruptor continua existindo.
         let v = view(&assess(SafeMode::Auto, &unknown), None, false);
-        assert!(v.text.is_empty() && v.setting == SafeMode::Auto);
+        assert!(v.text.is_empty() && v.detected.is_none() && v.setting == SafeMode::Auto);
     }
 }

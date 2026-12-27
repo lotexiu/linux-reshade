@@ -50,12 +50,16 @@ impl Ui {
             if self.preset.selected() != active {
                 self.preset.set_selected(active);
             }
-            self.preset_note.set_text(&match (&s.preset, has_game) {
-                (Some(p), true) if p.inherited => fmt("This game uses the global preset ({}). The first change creates its own preset.", &[&p.name]),
-                (Some(p), _) => format!("{}", p.path.display()),
-                (None, true) => tr("This game has no preset. Add an effect to create one.").to_string(),
-                (None, false) => tr("There is no global preset yet. Add an effect to create it (it applies to games without their own preset).").to_string(),
-            });
+            // A nota só aparece quando há algo a saber; o caminho do arquivo fica na dica do seletor.
+            let note = match (&s.preset, has_game) {
+                (Some(p), true) if p.inherited => Some(fmt("This game uses the global preset ({}). The first change creates its own preset.", &[&p.name])),
+                (Some(_), _) => None,
+                (None, true) => Some(tr("This game has no preset. Add an effect to create one.").to_string()),
+                (None, false) => Some(tr("There is no global preset yet. Add an effect to create it (it applies to games without their own preset).").to_string()),
+            };
+            self.preset_note.set_visible(note.is_some());
+            self.preset_note.set_text(note.as_deref().unwrap_or(""));
+            self.preset.set_tooltip_text(s.preset.as_ref().map(|p| fmt("Preset file: {}", &[&p.path.display()])).as_deref());
 
             // Proton e modo seguro do jogo escolhido (some no preset global).
             match &s.proton {
@@ -76,6 +80,7 @@ impl Ui {
                         self.proton_note.remove_css_class("warning");
                     }
                     self.proton_note.set_visible(!v.text.is_empty());
+                    self.proton_detected.set_text(v.detected.as_deref().unwrap_or(""));
                     self.macros.set_note(v.macro_note.clone());
                 }
                 None => {
@@ -88,17 +93,17 @@ impl Ui {
             match &s.depth_note {
                 Some(n) => {
                     self.depth_note.set_text(&n.text);
-                    if n.attention {
-                        self.depth_note.add_css_class("warning");
-                    } else {
-                        self.depth_note.remove_css_class("warning");
-                    }
+                    // Só o que pede uma ação chama a atenção; o resto é informação, em cinza.
+                    let (on, off) = if n.attention { ("warning", "dim-label") } else { ("dim-label", "warning") };
+                    self.depth_note.add_css_class(on);
+                    self.depth_note.remove_css_class(off);
                     self.depth_note.set_visible(true);
                 }
                 None => self.depth_note.set_visible(false),
             }
 
             self.depth_button.set_visible(!s.depth_choices.is_empty());
+            self.depth_view.set_details(&s.depth_details);
             self.depth_view.set(&s.depth_choices, &s.depth_clears, &s.depth_passes, s.depth_pick, &s.depth_diagnostic, self.stack.visible_child_name().as_deref() == Some("depth"));
 
             // A página "Adicionar efeito" (só monta a lista enquanto está na tela).

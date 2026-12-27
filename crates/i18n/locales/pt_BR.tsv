@@ -73,7 +73,6 @@ Compiled effects and compatibility analyses are kept. Forced clearing is for tes
 Compiles the effects of open games and registers the shortcuts	Compila os efeitos dos jogos abertos e registra os atalhos
 Compiling {} effects…	Compilando {} efeitos…
 Compiling… {}/{}	Compilando… {}/{}
-Could not detect which Proton this game uses.	Não deu para detectar qual Proton este jogo usa.
 Could not install: {}	Não consegui instalar: {}
 Create	Criar
 CreateSession without session_handle	CreateSession sem session_handle
@@ -93,7 +92,7 @@ Depth in use: {}x{} {}, {}.	Profundidade em uso: {}x{} {}, {}.
 Depth multiplier	Multiplicador da profundidade
 Depth of the game not found yet: open a 3D scene and wait a moment.	Ainda não achei a profundidade do jogo: abra uma cena 3D e espere um instante.
 Depth…	Profundidade…
-Detected as Proton Experimental: definition changes apply live. They used to risk a GPU failure here; the cause was fixed, but if the game freezes after a change, turn safe mode on.	Detectado como Proton Experimental: as trocas de definições valem ao vivo. Antes elas podiam derrubar a placa de vídeo; a causa foi corrigida, mas, se o jogo travar depois de uma troca, ligue o modo seguro.
+Detected as Proton Experimental: definition changes apply live. If the game freezes after a change, turn safe mode on.	Detectado como Proton Experimental: as trocas de definições valem ao vivo. Se o jogo travar depois de uma troca, ligue o modo seguro.
 Detected as Proton Experimental: if the game freezes after a change here, turn safe mode on.	Detectado como Proton Experimental: se o jogo travar depois de uma troca aqui, ligue o modo seguro.
 Detected as {}.	Detectado como {}.
 Distance (in game units) treated as the background when linearizing.	Distância (em unidades do jogo) tratada como o fundo ao linearizar.
@@ -230,7 +229,7 @@ The automatic choice would not pick this image ({}). You can use it, but the res
 The capture key is in the Shortcuts tab. Each game with the layer open saves its own frame.	A tecla de captura fica na aba Atalhos. Cada jogo com a layer aberta grava o quadro dele.
 The choice lasts while the game is open. If the result gets worse, go back to Automatic.	A escolha vale enquanto o jogo estiver aberto. Se o resultado piorar, volte para Automática.
 The folders are kept in config.ini. An entry ending in /** includes the subfolders. Relative paths (./) count from the config.ini folder.	As pastas ficam no config.ini. Uma entrada com /** inclui as subpastas. O que é relativo (./) conta a partir da pasta do config.ini.
-The game has depth available ({}x{} {}); no effect in the preset uses it.	O jogo tem profundidade disponível ({}x{} {}); nenhum efeito do preset a usa.
+Depth available ({}x{}), but no effect in the preset uses it.	Profundidade disponível ({}x{}), mas nenhum efeito do preset a usa.
 The game needs to be reopened for the effects to use depth (open it with the daemon running, or use LINUX_RESHADE_DEPTH=1).	O jogo precisa ser reaberto para os efeitos usarem a profundidade (abra-o com o daemon rodando, ou use LINUX_RESHADE_DEPTH=1).
 The game stores depth on a logarithmic scale.	O jogo guarda a profundidade em escala logarítmica.
 The global preset has no effects.	O preset global não tem efeitos.
@@ -745,3 +744,9 @@ nothing	nada
 could not write {}: {}	não consegui gravar {}: {}
 running	rodando
 none\n	nenhum\n
+Depth: {}x{}.	Profundidade: {}x{}.
+Depth: {}x{}, automatic choice.	Profundidade: {}x{}, escolha automática.
+Depth: {}x{}, chosen by hand.	Profundidade: {}x{}, escolhida à mão.
+Proton not identified	Proton não identificado
+Preset file: {}	Arquivo do preset: {}
+Technical details	Detalhes técnicos

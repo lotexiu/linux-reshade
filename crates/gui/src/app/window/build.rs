@@ -35,13 +35,26 @@ impl Ui {
         depth_note.set_wrap(true);
         depth_note.add_css_class("caption");
         depth_note.set_visible(false);
-        depth_note.set_hexpand(true);
         // Modo seguro (de antes da correção do Xid 69): interruptor por jogo + aviso não-bloqueante.
         let safe_mode = gtk::DropDown::from_strings(&[tr("Automatic (off, only warns)"), tr("On"), tr("Off")]);
         safe_mode.set_tooltip_text(Some(tr("Safe mode: do not rebuild the effect chain while this game is open; definition and preset changes apply on the next opening. Automatic leaves it off and only warns when the game is detected as Proton Experimental.")));
         let safe_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        safe_row.append(&caption(tr("Safe mode")));
+        // Os rótulos da primeira coluna têm todos a largura do maior: os campos começam no mesmo lugar em todas as linhas.
+        let captions = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+        let first_column = |text: &str| {
+            let label = caption(text);
+            captions.add_widget(&label);
+            label
+        };
+        safe_row.append(&first_column(tr("Safe mode")));
         safe_row.append(&safe_mode);
+        let proton_detected = gtk::Label::new(None);
+        proton_detected.set_xalign(0.0);
+        proton_detected.set_hexpand(true);
+        proton_detected.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        proton_detected.add_css_class("dim-label");
+        proton_detected.add_css_class("caption");
+        safe_row.append(&proton_detected);
         let proton_note = gtk::Label::new(None);
         proton_note.set_halign(gtk::Align::Start);
         proton_note.set_xalign(0.0);
@@ -50,6 +63,7 @@ impl Ui {
         proton_note.set_visible(false);
         let preset_note = gtk::Label::new(None);
         preset_note.set_halign(gtk::Align::Start);
+        preset_note.set_xalign(0.0);
         preset_note.set_wrap(true);
         preset_note.add_css_class("dim-label");
         preset_note.add_css_class("caption");
@@ -105,10 +119,16 @@ impl Ui {
 
         let line = |caption_text: &str, widgets: &[&gtk::Widget]| {
             let b = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            b.append(&caption(caption_text));
+            b.append(&first_column(caption_text));
             for w in widgets {
                 b.append(*w);
             }
+            b
+        };
+        // Uma nota fica sob o campo de que fala, e a linha dela some junto quando não há o que dizer.
+        let note_line = |note: &gtk::Label| {
+            let b = line("", &[note.upcast_ref()]);
+            note.bind_property("visible", &b, "visible").sync_create().build();
             b
         };
         let page = gtk::Box::new(gtk::Orientation::Vertical, 10);
@@ -128,16 +148,18 @@ impl Ui {
         });
         page.append(&line(tr("Game"), &[game.upcast_ref(), flatpak_button.upcast_ref(), launch_button.upcast_ref()]));
         page.append(&line(tr("Preset"), &[preset.upcast_ref(), new_preset.upcast_ref(), delete_preset.upcast_ref()]));
-        page.append(&preset_note);
+        page.append(&note_line(&preset_note));
         page.append(&safe_row);
-        page.append(&proton_note);
-        // Definições do pré-processador e profundidade na mesma linha, com a profundidade em uso à direita dos botões.
-        macros.button.set_size_request(230, -1);
+        page.append(&note_line(&proton_note));
+        // Definições do pré-processador e profundidade dividem a linha; a profundidade em uso fica embaixo (ao lado, um texto longo esticava
+        // os dois botões).
+        macros.button.set_hexpand(true);
+        depth_button.set_hexpand(true);
         let depth_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         depth_line.append(&macros.button);
         depth_line.append(&depth_button);
-        depth_line.append(&depth_note);
         page.append(&depth_line);
+        page.append(&depth_note);
         let tools = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         tools.append(&search);
         tools.append(&add_button);
@@ -250,6 +272,7 @@ impl Ui {
             safe_row,
             safe_mode,
             proton_note,
+            proton_detected,
             depth_note: depth_note.clone(),
             depth_view: depth_view.clone(),
             depth_button: depth_button.clone(),

@@ -229,15 +229,24 @@ impl EffectRow {
         let title = gtk::Label::new(Some(&g.name));
         title.set_halign(gtk::Align::Start);
         title.set_xalign(0.0);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         title.add_css_class("heading");
-        let subtitle = gtk::Label::new(Some(&g.file));
-        subtitle.set_halign(gtk::Align::Start);
-        subtitle.add_css_class("dim-label");
-        subtitle.add_css_class("caption");
         let names = gtk::Box::new(gtk::Orientation::Vertical, 0);
         names.set_hexpand(true);
+        names.set_valign(gtk::Align::Center);
         names.append(&title);
-        names.append(&subtitle);
+        // O nome já é o do arquivo: a segunda linha só existe quando as técnicas têm um rótulo próprio.
+        let caption = g.caption();
+        if let Some(text) = &caption {
+            let subtitle = gtk::Label::new(Some(text));
+            subtitle.set_halign(gtk::Align::Start);
+            subtitle.set_xalign(0.0);
+            subtitle.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            subtitle.add_css_class("dim-label");
+            subtitle.add_css_class("caption");
+            names.append(&subtitle);
+        }
+        names.set_tooltip_text(Some(&caption.map_or_else(|| g.file.clone(), |text| format!("{}\n{text}", g.file))));
 
         // A bolinha à esquerda do nome mostra o estado e o ícone de alerta à direita traz o texto, quando há (ver `apply_status`).
         let dot = gtk::Label::new(Some("●"));

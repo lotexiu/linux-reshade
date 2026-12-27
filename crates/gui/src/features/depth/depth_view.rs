@@ -22,6 +22,9 @@ pub struct DepthView {
     /// O que muda a todo quadro (os números dos textos): atualizado no lugar, sem refazer a lista (refazer tira o clique do botão de opção).
     live: RefCell<Vec<Box<dyn Fn(&[DepthChoice], &[DepthClear], &[DepthPass])>>>,
     diagnostic: RefCell<String>,
+    /// As linhas para quem investiga um problema (formato, regra, margens), fechadas por padrão.
+    technical: gtk::Expander,
+    technical_text: gtk::Label,
 }
 
 impl DepthView {
@@ -54,7 +57,19 @@ impl DepthView {
         root.append(&top);
         root.append(&intro);
         root.append(&scroller);
-        let view = Rc::new(Self { root, list, on_change: RefCell::new(None), building: Cell::new(false), signature: RefCell::new(String::new()), rows: Cell::new(0), live: RefCell::new(Vec::new()), diagnostic: RefCell::new(String::new()) });
+        let technical_text = gtk::Label::new(None);
+        technical_text.set_wrap(true);
+        technical_text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        technical_text.set_xalign(0.0);
+        technical_text.set_selectable(true);
+        technical_text.set_margin_top(6);
+        technical_text.add_css_class("dim-label");
+        technical_text.add_css_class("caption");
+        let technical = gtk::Expander::new(Some(tr("Technical details")));
+        technical.set_child(Some(&technical_text));
+        technical.set_visible(false);
+        root.append(&technical);
+        let view = Rc::new(Self { technical, technical_text, root, list, on_change: RefCell::new(None), building: Cell::new(false), signature: RefCell::new(String::new()), rows: Cell::new(0), live: RefCell::new(Vec::new()), diagnostic: RefCell::new(String::new()) });
         // Copiar o diagnóstico estruturado (legível + JSON) para mandar junto de um relato.
         let copy = gtk::Button::with_label(tr("Copy depth diagnostic"));
         copy.set_tooltip_text(Some(tr("Copies the structured depth diagnostic (candidates, capture point, margin, snapshot age) to paste into a report.")));
@@ -77,6 +92,25 @@ impl DepthView {
     /// Quantas opções a lista tem agora (para o roteiro automático).
     pub fn rows_built(&self) -> usize {
         self.rows.get()
+    }
+
+    /// As linhas técnicas da profundidade em uso (vazio: a seção some).
+    pub fn set_details(&self, lines: &[String]) {
+        let text = lines.join("\n");
+        if self.technical_text.text() != text {
+            self.technical_text.set_text(&text);
+        }
+        self.technical.set_visible(!lines.is_empty());
+    }
+
+    /// Abre ou fecha os detalhes técnicos (para o roteiro automático).
+    pub fn open_details(&self, open: bool) {
+        self.technical.set_expanded(open);
+    }
+
+    /// O texto dos detalhes técnicos está na tela (para o roteiro automático).
+    pub fn is_details_text_shown(&self) -> bool {
+        self.technical_text.is_mapped() && !self.technical_text.text().is_empty()
     }
 
     /// Mostra as candidatas e o pedido atual. Só refaz a lista se algo mudou e a página está na tela.

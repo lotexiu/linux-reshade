@@ -51,6 +51,8 @@ pub struct Ui {
     safe_row: gtk::Box,
     safe_mode: gtk::DropDown,
     proton_note: gtk::Label,
+    /// Ao lado do interruptor: qual Proton foi detectado, quando não há aviso a dar.
+    proton_detected: gtk::Label,
     depth_note: gtk::Label,
     depth_view: Rc<DepthView>,
     depth_button: gtk::Button,

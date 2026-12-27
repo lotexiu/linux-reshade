@@ -103,6 +103,20 @@ impl Ui {
         if self.depth_view.rows_built() < 6 {
             problems.push(format!("a lista da profundidade tem só {} opções", self.depth_view.rows_built()));
         }
+        // Os detalhes técnicos: fechados ao entrar, aparecem ao abrir e somem quando não há dados.
+        let details = ["Depth in use: 1920x1080 D24_UNORM_S8, normal.".to_string(), "Rule: automatic; capture clear:2; margin 425 draws; snapshot age 0 frame(s).".to_string()];
+        self.depth_view.set_details(&details);
+        step(200).await;
+        if self.depth_view.is_details_text_shown() {
+            problems.push("os detalhes técnicos da profundidade vieram abertos".to_string());
+        }
+        self.depth_view.open_details(true);
+        self.depth_view.set_details(&details);
+        step(400).await;
+        if !self.depth_view.is_details_text_shown() {
+            problems.push("abrir os detalhes técnicos não mostrou o texto".to_string());
+        }
+        self.depth_view.open_details(false);
         self.depth_view.set(&choices, &clears, &passes, ipc::DepthPick::Clear(1), "", true);
         step(300).await;
         self.depth_view.set(&choices, &clears, &passes, ipc::DepthPick::Candidate(2), "", true);
