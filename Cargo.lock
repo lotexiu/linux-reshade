@@ -235,7 +235,7 @@ dependencies = [
 
 [[package]]
 name = "config"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ini",
  "paths",
@@ -243,7 +243,7 @@ dependencies = [
 
 [[package]]
 name = "control-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "config",
  "fx-bundle",
@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "fx-bundle"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "i18n",
  "serde",
@@ -737,7 +737,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "i18n"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "config",
  "ini",
@@ -746,7 +746,7 @@ dependencies = [
 
 [[package]]
 name = "image-file"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "i18n",
  "jpeg-decoder",
@@ -765,11 +765,11 @@ dependencies = [
 
 [[package]]
 name = "ini"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "ipc"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "i18n",
  "rustix",
@@ -822,7 +822,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "linux-reshade-control"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "config",
  "control-core",
@@ -838,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "linux-reshade-gui"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "config",
  "control-core",
@@ -853,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "linux-reshade-layer"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ash",
  "fx-bundle",
@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "panel"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "config",
  "control-core",
@@ -957,7 +957,7 @@ checksum = "f38d5652c16fde515bb1ecef450ab0f6a219d619a7274976324d5e377f7dceba"
 
 [[package]]
 name = "paths"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "pin-project-lite"
@@ -1011,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "postfx"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ash",
  "fx-bundle",
@@ -1019,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "preset"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "i18n",
  "ini",
@@ -1157,14 +1157,14 @@ dependencies = [
 
 [[package]]
 name = "shortcuts"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "i18n",
 ]
 
 [[package]]
 name = "shortcuts-portal"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "i18n",
  "shortcuts",
@@ -1371,7 +1371,7 @@ checksum = "03c2856837ef78f57382f06b2b8563a2f512f7185d732608fd9176cb3b8edf0e"
 
 [[package]]
 name = "vk-layer"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ash",
 ]

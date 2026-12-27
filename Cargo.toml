@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 # MSRV real, medido compilando: o código pede 1.88 (let-chains, edition 2024) e o uuid do
 # zbus (atalhos) pede 1.89; o painel (crates/gui) pede 1.92 pela pilha do GTK4. O 1.99 do
