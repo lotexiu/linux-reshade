@@ -137,6 +137,8 @@ pub struct ColorAttachment {
     pub to_screen: bool,
     /// Anexo de resolve (MSAA resolvido neste anexo), quando a renderização dinâmica o declara.
     pub resolve: bool,
+    /// A imagem do anexo (0 = não sei): diz se dois passes pintam no mesmo lugar.
+    pub image: u64,
 }
 
 /// De onde veio o viewport registrado num passe.
@@ -615,6 +617,25 @@ pub struct ClearEvent {
     pub splittable: bool,
     /// Apaga a profundidade. Uma limpeza só de estêncil conta na sequência (e no número dela), mas a profundidade segue como estava.
     pub depth: bool,
+    /// Pega a imagem toda, e não um retângulo dela.
+    pub whole: bool,
+}
+
+/// Menos que isto depois da última limpeza não é uma cena: são os retângulos de tela cheia que o jogo desenha no fim do quadro.
+const SECOND_SCENE_DRAWS: u32 = 8;
+
+/// Depois de apagar a profundidade da cena escolhida, o jogo desenha outra coisa, com teste de profundidade, na mesma imagem de cor? Ela pode
+/// ser a interface em 3D ou uma cena que esconde a primeira: quem diz é a tela que ela cobre (ver `coverage`). `total` = desenhos do quadro na
+/// imagem de profundidade. Outra imagem de cor seria um espelho ou um mapa, que não está por cima de nada.
+pub fn second_scene(events: &[ClearEvent], passes: &[PassRecord], total: u32) -> bool {
+    let SceneDepth::Before(scene) = scene_depth(events) else { return false };
+    let Some(erased) = events.iter().rposition(|e| e.depth && e.whole).filter(|index| index + 1 >= scene as usize) else { return false };
+    if total.saturating_sub(events[..=erased].iter().map(|e| e.draws_before).sum()) < SECOND_SCENE_DRAWS {
+        return false;
+    }
+    let colors = |p: &PassRecord| p.colors.map(|c| c.image);
+    let (Some(first), Some(second)) = (passes.iter().max_by_key(|p| p.draws), passes.iter().rfind(|p| p.greater + p.less > 0)) else { return false };
+    colors(second).iter().any(|image| *image != 0 && colors(first).contains(image))
 }
 
 /// O que as limpezas de um quadro dizem da profundidade da cena (a regra automática).
@@ -676,11 +697,12 @@ pub struct AutoClear {
 
 impl AutoClear {
     /// Um quadro. `draws`: os desenhos dele na imagem. Devolve `(antes, agora)` quando a escolha muda.
-    pub fn step(&mut self, signature: ipc::DepthSignature, events: &[ClearEvent], draws: u32, switch_frames: u32, forget_frames: u32) -> Option<(Option<u32>, Option<u32>)> {
+    /// `covered`: uma segunda cena enche a tela por cima da primeira (ver `coverage`), e a profundidade que vale é a do fim do quadro.
+    pub fn step(&mut self, signature: ipc::DepthSignature, events: &[ClearEvent], covered: bool, draws: u32, switch_frames: u32, forget_frames: u32) -> Option<(Option<u32>, Option<u32>)> {
         if self.signature != Some(signature) {
             *self = Self { signature: Some(signature), ..Self::default() };
         }
-        let best = scene_depth(events);
+        let best = if covered { SceneDepth::Kept } else { scene_depth(events) };
         let adopted = self.adopted;
         let next = match (adopted, best) {
             // Já é a do quadro atual, e nada pede outra coisa.
@@ -755,7 +777,7 @@ pub fn scene_pass(passes: &[PassRecord]) -> Option<u32> {
 mod tests {
     /// `(desenhos antes, dá para partir)` de cada limpeza, todas apagando a profundidade.
     fn erasing(events: &[(u32, bool)]) -> Vec<ClearEvent> {
-        events.iter().map(|&(draws_before, splittable)| ClearEvent { draws_before, splittable, depth: true }).collect()
+        events.iter().map(|&(draws_before, splittable)| ClearEvent { draws_before, splittable, depth: true, whole: true }).collect()
     }
 
     fn scene_clear(events: &[(u32, bool)]) -> Option<u32> {
@@ -767,6 +789,49 @@ mod tests {
 
     fn clear_still_holds(events: &[(u32, bool)], adopted: u32, total: u32) -> bool {
         super::clear_still_holds(&erasing(events), adopted, total)
+    }
+
+    /// Passes de um quadro: `(desenhos, com teste de profundidade, imagem de cor)`.
+    fn painted(passes: &[(u32, u32, u64)]) -> Vec<PassRecord> {
+        passes
+            .iter()
+            .map(|&(draws, less, image)| {
+                let mut pass = PassRecord { draws, less, ..PassRecord::default() };
+                pass.colors[0].image = image;
+                pass
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_second_scene_is_what_is_painted_over_the_first_after_its_depth_is_erased() {
+        // A Hat in Time, gravados no jogo (27/12/2026): `(desenhos antes, apaga a profundidade)`.
+        let frame = |events: &[(u32, bool)]| events.iter().map(|&(draws_before, depth)| ClearEvent { draws_before, splittable: true, depth, whole: true }).collect::<Vec<_>>();
+        let (scene, over) = (0xA, 0xA);
+        let passes = painted(&[(349, 349, scene), (1, 0, 0xC), (230, 230, scene), (12, 12, over), (13, 0, 0xF)]);
+        let selection = frame(&[(0, true), (893, true), (47, false)]);
+        assert!(second_scene(&selection, &passes, 942), "a seleção de save: 49 desenhos depois da última limpeza da profundidade");
+        let game = frame(&[(0, true), (482, false), (10, false), (20, false), (61, true)]);
+        assert!(second_scene(&game, &passes, 588), "a interface em 3D do jogo também: quem separa as duas é a cobertura");
+        let title = frame(&[(0, true), (1810, false), (6, false), (32, true)]);
+        assert!(!second_scene(&title, &passes, 1852), "4 desenhos no fim não são uma cena");
+        // Só o estêncil, só um pedaço da imagem, ou outra imagem de cor (um espelho, um mapa): nada está por cima da cena.
+        assert!(!second_scene(&frame(&[(0, true), (893, false), (47, false)]), &passes, 942));
+        assert!(!second_scene(&frame(&[(0, true), (893, true)]).into_iter().map(|e| ClearEvent { whole: e.draws_before == 0, ..e }).collect::<Vec<_>>(), &passes, 942));
+        assert!(!second_scene(&selection, &painted(&[(349, 349, scene), (12, 12, 0xB)]), 942));
+        assert!(!second_scene(&selection, &painted(&[(349, 349, 0), (12, 12, 0)]), 942), "sem saber a imagem de cor não se afirma nada");
+    }
+
+    #[test]
+    fn a_covered_scene_gives_way_to_the_end_of_the_frame_and_comes_back() {
+        let signature = ImageInfo { width: 1920, height: 1080, format: 129, samples: 1, sampled: true, usage: 0, mip_levels: 1, array_layers: 1 }.signature();
+        let events = erasing(&[(0, true), (893, true)]);
+        let mut state = AutoClear::default();
+        let mut run = |covered: bool, frames: u32| (0..frames).filter_map(|_| state.step(signature, &events, covered, 942, 8, 600)).collect::<Vec<_>>();
+        assert_eq!(run(false, 20), [(None, Some(2))]);
+        assert_eq!(run(true, 7), [], "a troca espera, como qualquer outra");
+        assert_eq!(run(true, 20), [(Some(2), None)]);
+        assert_eq!(run(false, 20), [(None, Some(2))]);
     }
 
     #[test]
@@ -812,7 +877,7 @@ mod tests {
         let signature = ipc::DepthSignature::parse("sig1:1920x1080:f129:s1:u39:m1:l1#1").unwrap();
         let (play, wipe) = (stencil_after_the_first(&[(0, true), (268, false)]), erasing(&[(0, true), (239, false), (161, true)]));
         let mut state = AutoClear::default();
-        let mut run = |events: &[ClearEvent], frames: u32| (0..frames).filter_map(|_| state.step(signature, events, 500, 8, 600)).collect::<Vec<_>>();
+        let mut run = |events: &[ClearEvent], frames: u32| (0..frames).filter_map(|_| state.step(signature, events, false, 500, 8, 600)).collect::<Vec<_>>();
         // Em jogo vale a imagem do quadro atual, desde o primeiro quadro.
         assert_eq!(run(&play, 50), []);
         // Rocket League na troca de tela de um gol: uma limpeza de verdade aparece; só entra depois de 8 quadros seguidos.
@@ -1030,7 +1095,7 @@ mod tests {
         let mut p = pass(1, 50, 5000);
         p.area_offset = (0, 120);
         p.viewport = ViewportInfo { x: 0.0, y: 1080.0, width: 1920.0, height: -1080.0, source: ViewportSource::Dynamic, changes: 2 };
-        p.colors[0] = ColorAttachment { format: 44, load: LoadOp::Clear, store: StoreOp::Store, to_screen: true, resolve: false };
+        p.colors[0] = ColorAttachment { format: 44, load: LoadOp::Clear, store: StoreOp::Store, to_screen: true, resolve: false, image: 0 };
         p.color_count = 1;
         p.greater = 40;
         p.less = 5;

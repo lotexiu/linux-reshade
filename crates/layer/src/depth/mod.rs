@@ -10,6 +10,7 @@
 
 mod change_log;
 mod characterization;
+mod coverage;
 mod hooks;
 pub mod observe;
 mod resolve;
@@ -533,6 +534,9 @@ pub struct Depth {
     pub(crate) clear_counter: AtomicU32,
     pub(crate) auto_clear: Mutex<observe::AutoClear>,
     pub(crate) auto_scene: Mutex<observe::AutoPass>,
+    /// A segunda cena do quadro, quando há uma: quanto da tela ela cobre, e o buffer por onde se mede (ver `coverage`).
+    pub(crate) coverage: Mutex<coverage::Watch>,
+    pub(crate) probe: Mutex<Option<coverage::Probe>>,
     pub(crate) diag: Mutex<String>,
     /// A última mudança da profundidade que reconstruiu a cadeia (diagnóstico).
     pub(crate) last_key_change: Mutex<String>,
@@ -711,6 +715,8 @@ impl Depth {
             clear_counter: AtomicU32::new(0),
             auto_clear: Mutex::new(observe::AutoClear::default()),
             auto_scene: Mutex::new(observe::AutoPass::default()),
+            coverage: Mutex::new(coverage::Watch::default()),
+            probe: Mutex::new(None),
             diag: Mutex::new(String::new()),
             last_key_change: Mutex::new(String::new()),
             diag_frames: AtomicU32::new(0),

@@ -27,7 +27,7 @@ mod tests {
 
     /// A regra da limpeza sobre `(desenhos antes, dá para partir)`, todas apagando a profundidade.
     fn scene_clear(events: &[(u32, bool)]) -> Option<u32> {
-        let events: Vec<ClearEvent> = events.iter().map(|&(draws_before, splittable)| ClearEvent { draws_before, splittable, depth: true }).collect();
+        let events: Vec<ClearEvent> = events.iter().map(|&(draws_before, splittable)| ClearEvent { draws_before, splittable, depth: true, whole: true }).collect();
         match scene_depth(&events) {
             SceneDepth::Before(n) => Some(n),
             _ => None,

@@ -259,7 +259,7 @@ fn attachments_of<A>(attachments: &[A], get: impl Fn(&A) -> (i32, LoadOp, StoreO
     let mut out = [super::ColorAttachment::default(); 8];
     for (slot, a) in out.iter_mut().zip(attachments.iter()) {
         let (format, load, store) = get(a);
-        *slot = super::ColorAttachment { format, load, store, to_screen: false, resolve: false };
+        *slot = super::ColorAttachment { format, load, store, to_screen: false, resolve: false, image: 0 };
     }
     (out, attachments.len().min(8) as u8)
 }

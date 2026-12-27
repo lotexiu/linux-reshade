@@ -308,22 +308,25 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
     // As limpezas que a regra atual enxerga, da imagem escolhida, por execução (submissão):
     // o mesmo conjunto de antes (ver `ClearRecord::counted`), agora atribuído ao quadro certo.
     let clear_events: Vec<ClearEvent> = match &active {
-        Some(c) => stats.clears.iter().filter(|e| e.image == c.image && e.counted).map(|e| ClearEvent { draws_before: e.draws_before, splittable: e.splittable, depth: e.depth }).collect(),
+        Some(c) => stats.clears.iter().filter(|e| e.image == c.image && e.counted).map(|e| ClearEvent { draws_before: e.draws_before, splittable: e.splittable, depth: e.depth, whole: !e.partial }).collect(),
         None => Vec::new(),
     };
     let clear_count = clear_events.len();
     let mut chosen = None;
     data.depth.snapshot_pass.store(0, Ordering::Relaxed);
     data.depth.snapshot_clear.store(0, Ordering::Relaxed);
+    // Uma segunda cena no quadro, que a cópia da hora dos efeitos mede. Só importa para a escolha automática.
+    let second = active.as_ref().filter(|c| c.samples <= 1 && pick.pass.is_none() && pick.clear.is_none() && crate::depth::observe::second_scene(&clear_events, stats.passes_of(c.image), c.draws));
+    let covered = data.depth.coverage.lock_recover().step(second.map(|c| c.signature));
     if let Some(c) = &active {
         // A regra automática da limpeza (como o "copiar antes de limpar" do ReShade): entre as limpezas da profundidade do
         // quadro, a primeira que apaga uma parte relevante deles é a da cena (a de mais desenhos vem depois, e o índice dela varia). O número da limpeza é estável de um quadro para o outro (o de
         // passes não é: o DXVK os divide como quer), e a escolha só muda depois de vários quadros discordando.
         let auto_clear = || {
             let mut state = data.depth.auto_clear.lock_recover();
-            if let Some((from, to)) = state.step(c.signature, &clear_events, c.draws, AUTO_CLEAR_SWITCH_FRAMES, AUTO_SCENE_FORGET_FRAMES) {
+            if let Some((from, to)) = state.step(c.signature, &clear_events, covered, c.draws, AUTO_CLEAR_SWITCH_FRAMES, AUTO_SCENE_FORGET_FRAMES) {
                 let name = |clear: Option<u32>| clear.map_or_else(|| "a do quadro atual".to_string(), |n| format!("antes da limpeza {n}"));
-                crate::log::log!("profundidade: a escolha automática mudou de {} para {} (desenhos antes de cada limpeza: {:?})", name(from), name(to), clear_events.iter().map(|e| e.draws_before).collect::<Vec<_>>());
+                crate::log::log!("profundidade: a escolha automática mudou de {} para {} (desenhos antes de cada limpeza: {:?}; cobertura do fim do quadro: {})", name(from), name(to), clear_events.iter().map(|e| e.draws_before).collect::<Vec<_>>(), data.depth.coverage.lock_recover().text());
             }
             // O quadro pode ter menos limpezas que o número escolhido (o Rocket League alterna entre 2 e 3, por exemplo): o pedido vale pelo que o
             // último quadro teve (a última limpeza que existe), e a foto continua sendo gravada todo quadro. Antes a regra não copiava nesses quadros,
@@ -345,8 +348,10 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         let no_snapshot = !data.depth.snapshot_on();
         let wanted_clear = if no_snapshot || pick.pass.is_some() || (msaa && !resolve_fits) { None } else { pick.clear.or_else(auto_clear) };
         let auto_pass = || {
-            let kept = crate::depth::observe::scene_depth(&clear_events) == crate::depth::observe::SceneDepth::Kept;
-            data.depth.auto_scene.lock_recover().step(c.signature, crate::depth::observe::scene_pass(stats.passes_of(c.image)), kept, AUTO_SCENE_FORGET_FRAMES)
+            let kept = covered || crate::depth::observe::scene_depth(&clear_events) == crate::depth::observe::SceneDepth::Kept;
+            // Com a segunda cena por cima, o passe que recomeça a imagem é o começo dela, e não o fim da que interessa.
+            let restart = if covered { None } else { crate::depth::observe::scene_pass(stats.passes_of(c.image)) };
+            data.depth.auto_scene.lock_recover().step(c.signature, restart, kept, AUTO_SCENE_FORGET_FRAMES)
         };
         let wanted_pass = if no_snapshot || wanted_clear.is_some() {
             None
@@ -390,7 +395,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         && data.depth.diag_frames.fetch_add(1, Ordering::Relaxed).is_multiple_of(90)
     {
         *data.depth.diag.lock_recover() = format!(
-            "trocas da imagem: {}, reconstruções da cadeia: {}; um quadro: {} desenhos ({} em passes com profundidade), limpezas de profundidade fora de passe: {} de anexos e {} de imagens; limpeza escolhida: {} de {} [desenhos antes de cada uma: {}]; última mudança que reconstruiu: {}; presents sem efeito/com efeito: {}/{}; passes partidos/pulados: {}/{}; resolves MSAA: {}; orientação: {}",
+            "trocas da imagem: {}, reconstruções da cadeia: {}; um quadro: {} desenhos ({} em passes com profundidade), limpezas de profundidade fora de passe: {} de anexos e {} de imagens; limpeza escolhida: {} de {} [desenhos antes de cada uma: {}]; última mudança que reconstruiu: {}; presents sem efeito/com efeito: {}/{}; passes partidos/pulados: {}/{}; resolves MSAA: {}; orientação: {}; cobertura do fim do quadro: {}",
             data.depth.image_changes.load(Ordering::Relaxed),
             data.depth.chain_rebuilds.load(Ordering::Relaxed),
             frame_draws,
@@ -407,6 +412,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             data.depth.splits_skipped.load(Ordering::Relaxed),
             data.depth.msaa_resolves.load(Ordering::Relaxed),
             orientation_text(data, c),
+            data.depth.coverage.lock_recover().text(),
         );
         let text = passes_text(data, &stats, c, &screen_passes);
         if data.depth.passes_logged.lock_recover().due(&text, u64::from(data.depth.diag_frames.load(Ordering::Relaxed))) {

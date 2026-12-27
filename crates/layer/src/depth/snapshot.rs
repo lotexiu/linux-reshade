@@ -9,7 +9,7 @@ use crate::state::DeviceData;
 use ash::vk::{self, Handle};
 use vk_layer::guard::MutexRecover as _;
 
-fn aspect(format: vk::Format) -> vk::ImageAspectFlags {
+pub(super) fn aspect(format: vk::Format) -> vk::ImageAspectFlags {
     if postfx::effect::depth_has_stencil(format) { vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL } else { vk::ImageAspectFlags::DEPTH }
 }
 
@@ -300,71 +300,87 @@ pub enum PresentCopy {
 /// # Safety
 /// `data.device` válido; chamado na thread do present, depois de esperar a fence do índice `index` (que protege o command buffer).
 pub(crate) unsafe fn copy_for_present(data: &DeviceData, family: u32, index: usize) -> PresentCopy {
+    unsafe { super::coverage::collect(data, index) };
+    let live = *data.depth.live.lock_recover();
+    let needed = copy_needed(data, live);
+    let probe = super::coverage::due(data, index).filter(|_| live.is_some_and(|l| l.samples <= 1));
+    // Sem a cópia os efeitos ficam sem profundidade; sem a medição, só se espera a próxima.
+    let without = if needed { PresentCopy::Unavailable } else { PresentCopy::NotNeeded };
+    if !needed && probe.is_none() {
+        return without;
+    }
+    let Some(live) = live else { return without };
+    let layout = data.depth.image_layouts.lock_recover().get(&live.image).copied().unwrap_or(0);
+    let photo = data.depth.snapshot.lock_recover().as_ref().map(|s| (s.image, s.format));
+    let fits = photo.is_some_and(|(_, format)| format.as_raw() == super::resolve::photo_format(live.samples, live.format, super::resolve::fits_game_commands(data)));
+    if layout == 0 || layout == vk::ImageLayout::UNDEFINED.as_raw() || !fits {
+        return without;
+    }
+    let Some((dst, _)) = photo else { return without };
+    let source = Source { image: vk::Image::from_raw(live.image), layout: vk::ImageLayout::from_raw(layout), format: vk::Format::from_raw(live.format), samples: live.samples, width: live.width, height: live.height };
+    let device = &data.device;
+    unsafe {
+        let Some(cb) = frame_commands(data, family, index) else { return without };
+        if device.reset_command_buffer(cb, vk::CommandBufferResetFlags::empty()).is_err() || device.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).is_err() {
+            return without;
+        }
+        let copied = needed && record(data, cb, &source, dst);
+        if let Some(signature) = probe {
+            super::coverage::record(data, cb, &source, signature, index);
+        }
+        if device.end_command_buffer(cb).is_err() || (needed && !copied) {
+            return without;
+        }
+        if copied {
+            data.depth.snapshot_written.store(true, std::sync::atomic::Ordering::Relaxed);
+            data.depth.copied_frame.store(true, std::sync::atomic::Ordering::Relaxed);
+            data.depth.snapshot_stamp.store(data.depth.frame_seq.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
+        }
+        PresentCopy::Recorded(cb, live.image)
+    }
+}
+
+/// A foto precisa ser copiada agora, na hora dos efeitos?
+fn copy_needed(data: &DeviceData, live: Option<super::Live>) -> bool {
     if data.depth.copied_frame.load(std::sync::atomic::Ordering::Relaxed) {
-        return PresentCopy::NotNeeded;
+        return false;
     }
     // A imagem é MSAA? Então esta é a reserva: o ponto de captura (último passe conhecido)
     // não chegou neste quadro e o resolve sai aqui, uma vez, em vez de a foto ficar velha.
-    let live = *data.depth.live.lock_recover();
     let msaa = live.is_some_and(|l| l.samples > 1);
     if !msaa && !data.depth.copy_on() {
-        return PresentCopy::NotNeeded;
+        return false;
     }
     // Uma regra de ponto (limpeza ou passe) está ativa e a foto já existe: se a regra não copiou neste quadro (o jogo teve menos passes ou
     // limpezas), a foto do quadro anterior vale mais que a profundidade viva de agora, que já passou pelo que a regra quer evitar (a UI, outra
     // câmera, o "quadrado" do Haste). A cópia viva só preenche a primeira vez ou quando nenhuma regra vale. O passe de uma imagem MSAA não é
     // regra: é só o último conhecido.
     let rule_active = data.depth.snapshot_clear.load(std::sync::atomic::Ordering::Relaxed) != 0 || (!msaa && data.depth.snapshot_pass.load(std::sync::atomic::Ordering::Relaxed) != 0);
-    if rule_active && data.depth.snapshot_written.load(std::sync::atomic::Ordering::Relaxed) {
-        return PresentCopy::NotNeeded;
-    }
-    let Some(live) = live else { return PresentCopy::Unavailable };
-    let layout = data.depth.image_layouts.lock_recover().get(&live.image).copied().unwrap_or(0);
-    let Some((dst, format)) = data.depth.snapshot.lock_recover().as_ref().map(|s| (s.image, s.format)) else { return PresentCopy::Unavailable };
-    if layout == 0 || layout == vk::ImageLayout::UNDEFINED.as_raw() || format.as_raw() != super::resolve::photo_format(live.samples, live.format, super::resolve::fits_game_commands(data)) {
-        return PresentCopy::Unavailable;
-    }
+    !(rule_active && data.depth.snapshot_written.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// O command buffer da imagem `index` do swapchain para o que a layer grava antes dos efeitos.
+unsafe fn frame_commands(data: &DeviceData, family: u32, index: usize) -> Option<vk::CommandBuffer> {
     let device = &data.device;
     let mut slot = data.depth.frame_copier.lock_recover();
     unsafe {
-        if slot.as_ref().is_some_and(|c| c.family != family) {
-            if let Some(old) = slot.take() {
-                device.destroy_command_pool(old.pool, None);
-            }
+        if let Some(old) = slot.take_if(|c| c.family != family) {
+            device.destroy_command_pool(old.pool, None);
         }
         if slot.is_none() {
-            let Ok(pool) = device.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(family).flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER), None) else {
-                return PresentCopy::Unavailable;
-            };
+            let pool = device.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(family).flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER), None).ok()?;
             *slot = Some(FrameCopier { pool, family, buffers: Vec::new() });
         }
-        let copier = slot.as_mut().expect("criado acima");
+        let copier = slot.as_mut()?;
         while copier.buffers.len() <= index {
-            let Ok(cbs) = device.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(copier.pool).command_buffer_count(1)) else {
-                return PresentCopy::Unavailable;
-            };
+            let cbs = device.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(copier.pool).command_buffer_count(1)).ok()?;
             if (data.set_loader_data)(device.handle(), cbs[0].as_raw() as *mut std::ffi::c_void) != vk::Result::SUCCESS {
                 device.free_command_buffers(copier.pool, &cbs);
-                return PresentCopy::Unavailable;
+                return None;
             }
             copier.buffers.push(cbs[0]);
         }
-        let cb = copier.buffers[index];
-        if device.reset_command_buffer(cb, vk::CommandBufferResetFlags::empty()).is_err() || device.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).is_err() {
-            return PresentCopy::Unavailable;
-        }
-        let source = Source { image: vk::Image::from_raw(live.image), layout: vk::ImageLayout::from_raw(layout), format: vk::Format::from_raw(live.format), samples: live.samples, width: live.width, height: live.height };
-        if !record(data, cb, &source, dst) {
-            let _ = device.end_command_buffer(cb);
-            return PresentCopy::Unavailable;
-        }
-        if device.end_command_buffer(cb).is_err() {
-            return PresentCopy::Unavailable;
-        }
-        data.depth.snapshot_written.store(true, std::sync::atomic::Ordering::Relaxed);
-        data.depth.copied_frame.store(true, std::sync::atomic::Ordering::Relaxed);
-        data.depth.snapshot_stamp.store(data.depth.frame_seq.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
-        PresentCopy::Recorded(cb, live.image)
+        Some(copier.buffers[index])
     }
 }
 
@@ -382,5 +398,8 @@ pub(super) unsafe fn destroy(data: &DeviceData) {
     if let Some(copier) = data.depth.frame_copier.lock_recover().take() {
         unsafe { data.device.destroy_command_pool(copier.pool, None) };
     }
-    unsafe { super::resolve::destroy_resolver(data) };
+    unsafe {
+        super::coverage::destroy(data);
+        super::resolve::destroy_resolver(data);
+    }
 }

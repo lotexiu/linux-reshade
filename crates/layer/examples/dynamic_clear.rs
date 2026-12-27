@@ -14,7 +14,8 @@
 //! `DYN_KEEP_STATE` (depois da cena, outro passe apaga a cor e desenha sem ligar nada de novo, como o DXVK: o que a layer grava entre os
 //! dois não pode trocar o pipeline, o viewport nem os descritores do aplicativo; readback do pixel final) e `DYN_WINDING=cw|ccw` (a cena só
 //! na metade de cima, com os triângulos à vista no sentido horário ou, como a Unity numa textura, no anti-horário; no fim lê de volta o que o
-//! efeito deixou em cima e embaixo da imagem apresentada).
+//! efeito deixou em cima e embaixo da imagem apresentada) e `DYN_SECOND_SCENE=full|corner|flat` (depois da cena, outro passe apaga a
+//! profundidade e desenha por cima, na mesma cor: na tela toda, num canto, ou na tela toda com uma profundidade só).
 //!
 //! `DYN_SESSIONS=N` roda tudo N vezes no mesmo processo, criando e destruindo a instância Vulkan a cada vez, como o Roblox ao entrar numa
 //! experiência. Com `DYN_PLAN_TEMPLATE` o app faz também o papel do app de controle: publica em cada sessão um plano com uma etapa a mais
@@ -406,6 +407,7 @@ unsafe fn run(session: usize) {
         // A profundidade do segundo passe de `DYN_KEEP_STATE`: outra imagem, com um desenho só, para o ponto de captura da layer continuar
         // sendo o fim da cena.
         let overlay = keep_state.then(&create_depth);
+        let second_scene = std::env::var("DYN_SECOND_SCENE").ok();
         for frame in 0..FRAMES {
             if frame == 5 {
                 publish_plan(session);
@@ -524,6 +526,21 @@ unsafe fn run(session: usize) {
                 }
                 if let Some(query_pool) = query_pool {
                     device.cmd_end_query(cb, query_pool, 0);
+                }
+                device.cmd_end_rendering(cb);
+            }
+            if let Some(second) = &second_scene {
+                let (color_layout, depth_layout) = (vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+                device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier(color, vk::ImageAspectFlags::COLOR, color_layout, color_layout), barrier(depth_image, depth_aspect, depth_layout, depth_layout)]);
+                let over = [vk::RenderingAttachmentInfo { load_op: vk::AttachmentLoadOp::LOAD, ..color_attachment[0] }];
+                device.cmd_begin_rendering(cb, &vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&over).depth_attachment(&depth_attachment));
+                // Dezesseis colunas, cada uma com a sua profundidade.
+                let size = if second == "corner" { vk::Extent2D { width: SIZE.width / 4, height: SIZE.height / 4 } } else { SIZE };
+                for column in 0..16 {
+                    let depth = if second == "flat" { 0.5 } else { (column + 1) as f32 / 20.0 };
+                    device.cmd_set_viewport(cb, 0, &[vk::Viewport { min_depth: depth, max_depth: depth, ..viewport }]);
+                    device.cmd_set_scissor(cb, 0, &[vk::Rect2D { offset: vk::Offset2D { x: (column * size.width / 16) as i32, y: 0 }, extent: vk::Extent2D { width: size.width / 16, height: size.height } }]);
+                    device.cmd_draw(cb, 3, 1, 0, 0);
                 }
                 device.cmd_end_rendering(cb);
             }

@@ -40,7 +40,10 @@ pub(super) fn start_pass(data: &DeviceData, cmd: vk::CommandBuffer, render_pass:
             break;
         }
         let mut color = *a;
-        color.to_screen = views.as_ref().and_then(|v| v.get(i)).is_some_and(|view| data.depth.screen.is_view(*view));
+        if let Some(view) = views.as_ref().and_then(|v| v.get(i)) {
+            color.to_screen = data.depth.screen.is_view(*view);
+            color.image = data.depth.all_views.lock_recover().get(view).map_or(0, |(image, _)| *image);
+        }
         colors[color_count as usize] = color;
         color_count += 1;
     }
@@ -334,8 +337,10 @@ pub(super) unsafe extern "system" fn cmd_begin_rendering(cmd: vk::CommandBuffer,
                                 truncated = true;
                                 break;
                             }
+                            let (color_image, format) = data.depth.all_views.lock_recover().get(&c.image_view.as_raw()).copied().unwrap_or_default();
                             colors[color_count as usize] = super::ColorAttachment {
-                                format: data.depth.all_views.lock_recover().get(&c.image_view.as_raw()).map_or(0, |(_, f)| *f),
+                                format,
+                                image: color_image,
                                 load: load_op(c.load_op),
                                 store: store_op(c.store_op),
                                 to_screen: data.depth.screen.is_view(c.image_view.as_raw()),

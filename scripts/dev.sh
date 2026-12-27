@@ -803,6 +803,21 @@ cmd_smoke_dynamic() {
     outu="$(env LINUX_RESHADE_AUTO_UPSIDE=1 $case LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_BUNDLE="$ROOT/build/bundles/DepthView-{W}x{H}" LINUX_RESHADE_STATE_DIR="$tu" LINUX_RESHADE_LOG="$tu/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
     check "orientação da profundidade pelo sentido dos triângulos ($case)" 'grep -q "$expected" <<<"$outu" && ! grep -qE "VUID|Validation Error" <<<"$outu"'
   done
+  # Depois da cena, o app apaga a profundidade e desenha por cima, na mesma cor. Se o que veio depois enche a tela e tem relevo (a seleção de save
+  # do A Hat in Time), é a profundidade dele que vale; num canto (a interface em 3D do mesmo jogo) ou lisa (um painel), a da cena.
+  local second
+  for second in full corner flat "full DYN_DEPTH_FORMAT=d24" "full DYN_DEPTH_FORMAT=d16" "corner DYN_DEPTH_FORMAT=d24"; do
+    local te oute; te="$(mktemp -d)"
+    LINUX_RESHADE_STATE_DIR="$te" "$ROOT/target/release/lrctl" on >/dev/null
+    # shellcheck disable=SC2086
+    oute="$(env DYN_SECOND_SCENE=$second LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_BUNDLE="$ROOT/build/bundles/DepthView-{W}x{H}" LINUX_RESHADE_STATE_DIR="$te" LINUX_RESHADE_LOG="$te/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+    local changed='de antes da limpeza 2 para a do quadro atual .*cobertura do fim do quadro: 144 de 144 pontos, 16 valores'
+    local measured='cobertura do fim do quadro: [0-9]* de 144 pontos'
+    case "$second" in
+      full*) check "segunda cena na tela toda ($second): vale a profundidade dela, e a validation layer não reclamou" 'grep -q "dynamic_clear: 150 quadros" <<<"$oute" && grep -qE "$changed" "$te/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$oute"' ;;
+      *) check "segunda cena que não esconde a primeira ($second): medida, e vale a da cena" 'grep -q "dynamic_clear: 150 quadros" <<<"$oute" && grep -qE "$measured" "$te/log.txt" && ! grep -q "para a do quadro atual" "$te/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$oute"' ;;
+    esac
+  done
   # Um app que destrói a instância Vulkan e cria outra no mesmo processo (o Roblox, ao entrar numa experiência) ganha outro nome de layer, e o app
   # de controle passa a escrever noutro canal. A layer tem de o seguir: sem isso, nada do que se muda no painel chega aos efeitos dali em diante.
   local tv outv; tv="$(mktemp -d)"

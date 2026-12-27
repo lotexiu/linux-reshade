@@ -436,16 +436,25 @@ A regra automática só adota uma limpeza que apaga pelo menos 32 desenhos. No m
 escolha era esquecida, e os efeitos liam a profundidade de depois da limpeza, vazia, até a cena crescer. Agora uma limpeza **já adotada** continua
 valendo enquanto apaga mais do que se desenha depois da última limpeza do quadro. Adotar uma do zero ainda exige os 32 desenhos.
 
-## Uma cena escondida no mesmo quadro (2026-12-25, em aberto)
+## Uma cena escondida no mesmo quadro (2026-12-25, resolvido em 2026-12-27)
 
-Na seleção de save do A Hat in Time a profundidade entregue aos efeitos é a de outra cena. O jogo continua desenhando a do título (876 desenhos),
-limpa a **mesma** imagem de profundidade e desenha a personagem por cima (43 desenhos). A regra "o trecho com mais desenhos" fica com a primeira,
-que ninguém vê. No título e no jogo a escolha está certa.
+Na seleção de save do A Hat in Time a profundidade entregue aos efeitos era a de outra cena. O jogo continua desenhando a do título (893
+desenhos), limpa a **mesma** imagem de profundidade e desenha a personagem e a sala por cima (49 desenhos). A regra "a primeira limpeza que
+apaga uma parte relevante" fica com a primeira cena, que ninguém vê.
 
-- O decisor em shadow mode erra igual: `segment=clear:2`, decidido, com margem 1,8.
-- "O último trecho" não serve de regra: no jogo, o último tem 16 desenhos, da interface em 3D, e a cena está no anterior.
-- À mão funciona (`lrctl depth pick pass 10`), mas a escolha vale para o jogo inteiro, não por tela.
-- O que decidiria é seguir a cor: a segunda cena cobre a tela toda, opaca. O shadow já coleta parte disso e ainda não usa para o segmento.
+- **Por que contar desenhos não resolve:** no jogo o quadro tem o mesmo formato. Depois da cena ele apaga a profundidade e desenha a interface
+  em 3D (15 desenhos), com os mesmos tipos de passe. "O último trecho" erraria ali.
+- **O que separa é a tela coberta.** Quando há uma segunda cena candidata (`observe::second_scene`: a profundidade toda é apagada depois da cena
+  escolhida, vêm 8 desenhos ou mais, com teste de profundidade, na **mesma imagem de cor**), a layer lê 144 pontos da profundidade do fim do
+  quadro (`coverage.rs`). Com 90% deles desenhados e pelo menos 12 valores diferentes, a segunda cena é a que se vê, e a cópia passa a ser a do
+  fim do quadro. Ela deixa de valer abaixo de 70%.
+- **Relevo** (os 12 valores) existe para não confundir um painel da interface, que enche a tela com uma profundidade só, com uma cena.
+- **A mesma imagem de cor** existe para um espelho ou um mapa, desenhado depois numa textura à parte, não tomar o lugar da cena.
+- **Custo:** a leitura vai no command buffer da layer, junto dos efeitos, a cada 4 quadros, e só com a segunda cena presente. O resultado é lido
+  quando a imagem do swapchain volta, sem esperar a GPU. A troca leva 8 quadros, como as outras.
+- **Fora da regra:** imagem com MSAA, e a escolha feita à mão, que continua mandando.
+- **Testes:** `smoke-dynamic` com `DYN_SECOND_SCENE` (tela toda, canto e painel liso, em D32, D24 e D16, com a validation layer), e os quadros
+  gravados no jogo em `observe.rs`. O diagnóstico mostra "cobertura do fim do quadro".
 
 ## Rocket League: um quadro de atraso, por duas causas (2026-12-26)
 

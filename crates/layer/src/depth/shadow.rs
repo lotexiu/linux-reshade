@@ -1166,7 +1166,7 @@ mod tests {
         atlas.viewport.changes = 4;
         atlas.viewport.source = super::super::observe::ViewportSource::Dynamic;
         let mut scene = pass(2, 200, 100_000);
-        scene.colors[0] = ColorAttachment { format: 44, load: LoadOp::Clear, store: super::super::observe::StoreOp::Store, to_screen: true, resolve: false };
+        scene.colors[0] = ColorAttachment { format: 44, load: LoadOp::Clear, store: super::super::observe::StoreOp::Store, to_screen: true, resolve: false, image: 0 };
         scene.color_count = 1;
         let c = inputs(&[atlas, scene], &infos, &[], &[], (1920, 1080));
         let mut d = ShadowDecider::default();
@@ -1183,7 +1183,7 @@ mod tests {
         assert_eq!(out.candidate.state, State::Abstain, "pré-passe × cena sem cor: margem pequena demais {out:?}");
         // Cena escreve cor na tela, pré-passe não: a cena decide.
         let mut scene = pass(2, 200, 150_000);
-        scene.colors[0] = ColorAttachment { format: 44, load: LoadOp::Load, store: super::super::observe::StoreOp::Store, to_screen: true, resolve: false };
+        scene.colors[0] = ColorAttachment { format: 44, load: LoadOp::Load, store: super::super::observe::StoreOp::Store, to_screen: true, resolve: false, image: 0 };
         scene.color_count = 1;
         let c = inputs(&[pass(1, 300, 200_000), scene], &infos, &[], &[], (1920, 1080));
         let mut d = ShadowDecider::default();
@@ -1337,9 +1337,9 @@ mod tests {
     #[test]
     fn the_interface_on_screen_does_not_prove_the_orientation_of_the_scene() {
         let (mut scene, mut ui) = (pass(1, 350, 1_500_000), pass(2, 20, 500));
-        scene.colors[0] = ColorAttachment { format: 97, load: LoadOp::DontCare, store: super::super::observe::StoreOp::Store, to_screen: false, resolve: false };
+        scene.colors[0] = ColorAttachment { format: 97, load: LoadOp::DontCare, store: super::super::observe::StoreOp::Store, to_screen: false, resolve: false, image: 0 };
         scene.color_count = 1;
-        ui.colors[0] = ColorAttachment { format: 50, load: LoadOp::Load, store: super::super::observe::StoreOp::Store, to_screen: true, resolve: false };
+        ui.colors[0] = ColorAttachment { format: 50, load: LoadOp::Load, store: super::super::observe::StoreOp::Store, to_screen: true, resolve: false, image: 0 };
         ui.color_count = 1;
         // A Unity copia a profundidade da cena para os próprios efeitos.
         let engine_copy = TransferRecord { kind: "copy", src: 1, dst: 9, src_is_depth: true, ..Default::default() };
