@@ -323,7 +323,9 @@ impl Writer {
             map.params().reset();
             map.selection().reset();
             state.version.store(VERSION, Ordering::Relaxed);
-            state.flags.store(0, Ordering::Relaxed);
+            // Nasce com os efeitos ligados: o arquivo some quando o computador é desligado, e com a chave desligada quem escolhia um efeito
+            // (ou já tinha um preset) não via nada acontecer no jogo. Sem efeito escolhido, ligado não muda nada.
+            state.flags.store(FLAG_EFFECTS_ENABLED, Ordering::Relaxed);
             state.magic.store(MAGIC, Ordering::Release);
         } else if state.version.load(Ordering::Relaxed) != VERSION {
             return Err(io::Error::other(tr("incompatible state version; delete the file")));

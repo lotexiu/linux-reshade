@@ -145,6 +145,8 @@ fn reader_follows_writer() {
     let path = temp_path("follow");
     let writer = Writer::create_at(&path).unwrap();
     let reader = Reader::open_at(&path).unwrap().expect("arquivo existe");
+    assert!(reader.effects_enabled(), "o estado nasce com os efeitos ligados");
+    writer.set_effects_enabled(false);
     assert!(!reader.effects_enabled());
     writer.set_effects_enabled(true);
     assert!(reader.effects_enabled());
@@ -205,7 +207,7 @@ fn an_old_smaller_state_file_is_upgraded() {
     let path = temp_path("old");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut old = Vec::new();
-    for word in [MAGIC, 1u32, FLAG_EFFECTS_ENABLED] {
+    for word in [MAGIC, 1u32, 0] {
         old.extend_from_slice(&word.to_ne_bytes());
     }
     fs::write(&path, &old).unwrap();
@@ -215,7 +217,7 @@ fn an_old_smaller_state_file_is_upgraded() {
     let writer = Writer::create_at(&path).unwrap();
     writer.publish_params(1, &[5; 4]).unwrap();
     let reader = Reader::open_at(&path).unwrap().expect("agora é do tamanho certo");
-    assert!(!reader.effects_enabled(), "o arquivo antigo é reinicializado");
+    assert!(reader.effects_enabled(), "o arquivo antigo é reinicializado");
     assert_eq!(reader.read_params(1, &mut [0u8; 4]), Some(4));
 }
 
