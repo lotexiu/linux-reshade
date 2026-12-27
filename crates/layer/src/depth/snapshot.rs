@@ -340,6 +340,14 @@ pub(crate) unsafe fn copy_for_present(data: &DeviceData, family: u32, index: usi
     }
 }
 
+/// Conta, para o diagnóstico, os quadros em que os efeitos vão ler a foto de um quadro anterior.
+pub(crate) fn note_photo_age(data: &DeviceData) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if data.depth.snapshot_stamp.load(Relaxed) != data.depth.frame_seq.load(Relaxed) {
+        data.depth.stale_photos.fetch_add(1, Relaxed);
+    }
+}
+
 /// A foto precisa ser copiada agora, na hora dos efeitos?
 fn copy_needed(data: &DeviceData, live: Option<super::Live>) -> bool {
     if data.depth.copied_frame.load(std::sync::atomic::Ordering::Relaxed) {
@@ -351,12 +359,29 @@ fn copy_needed(data: &DeviceData, live: Option<super::Live>) -> bool {
     if !msaa && !data.depth.copy_on() {
         return false;
     }
+    // O ponto escolhido não deu para copiar neste quadro (uma consulta aberta no passe, no Rocket League), mas as limpezas provam que a cena
+    // chegou inteira até aqui: a imagem do jogo é a mesma profundidade, e do quadro certo. Sem isto os efeitos ficavam com a foto parada
+    // pelos quadros que a escolha automática leva para mudar.
+    if live.is_some_and(|l| scene_is_whole(data, l.image)) {
+        return true;
+    }
     // Uma regra de ponto (limpeza ou passe) está ativa e a foto já existe: se a regra não copiou neste quadro (o jogo teve menos passes ou
     // limpezas), a foto do quadro anterior vale mais que a profundidade viva de agora, que já passou pelo que a regra quer evitar (a UI, outra
     // câmera, o "quadrado" do Haste). A cópia viva só preenche a primeira vez ou quando nenhuma regra vale. O passe de uma imagem MSAA não é
     // regra: é só o último conhecido.
     let rule_active = data.depth.snapshot_clear.load(std::sync::atomic::Ordering::Relaxed) != 0 || (!msaa && data.depth.snapshot_pass.load(std::sync::atomic::Ordering::Relaxed) != 0);
     !(rule_active && data.depth.snapshot_written.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// As limpezas deste quadro dizem que a profundidade da cena está inteira na imagem? Só para a escolha automática: um passe ou uma limpeza que
+/// a pessoa pediu é outro ponto do quadro.
+fn scene_is_whole(data: &DeviceData, image: u64) -> bool {
+    let pick = *data.depth.pick.lock_recover();
+    if pick.pass.is_some() || pick.clear.is_some() {
+        return false;
+    }
+    let events = data.depth.frame.lock_recover().clear_events(image);
+    super::observe::scene_depth(&events) == super::observe::SceneDepth::Kept
 }
 
 /// O command buffer da imagem `index` do swapchain para o que a layer grava antes dos efeitos.

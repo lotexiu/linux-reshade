@@ -361,6 +361,11 @@ pub struct FrameStats {
 }
 
 impl FrameStats {
+    /// As limpezas de uma imagem que a regra automática enxerga, por execução (ver `ClearRecord::counted`).
+    pub fn clear_events(&self, image: u64) -> Vec<ClearEvent> {
+        self.clears.iter().filter(|e| e.image == image && e.counted).map(|e| ClearEvent { draws_before: e.draws_before, splittable: e.splittable, depth: e.depth, whole: !e.partial }).collect()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.images.is_empty()
     }

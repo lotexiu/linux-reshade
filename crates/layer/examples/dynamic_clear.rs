@@ -3,7 +3,8 @@
 //! (`scripts/dev.sh smoke-dynamic`): confere que partir o passe numa limpeza (fechar, copiar a profundidade, reabrir)
 //! não gera erros de validação nem corrompe os anexos.
 //!
-//! Variantes (variáveis de ambiente): `DYN_QUERY` (consulta aberta: não partir), `DYN_DONTCARE` (profundidade
+//! Variantes (variáveis de ambiente): `DYN_QUERY` (consulta aberta: não partir; `bursts`: só em 6 de cada 20 quadros), `DYN_STENCIL_CLEAR`
+//! (as limpezas no meio do passe só apagam o estêncil, como as do Rocket League), `DYN_DONTCARE` (profundidade
 //! `DONT_CARE`), `DYN_MSAA=N`, `DYN_COLOR_DONTCARE` (cor `DONT_CARE` + readback do pixel que só a primeira metade
 //! desenha), `DYN_ATTACH_PNEXT` (estrutura encadeada que a layer não conhece no anexo de cor: não partir), `DYN_FEEDBACK_LOOP`
 //! (`VkAttachmentFeedbackLoopInfoEXT` em todos os anexos, como o DXVK 3: partir e repeti-la), `DYN_LOCAL_READ` (a flag de passe
@@ -344,9 +345,10 @@ unsafe fn run(session: usize) {
         ];
         let blend_attachments = [vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::RGBA)];
         let color_formats = [COLOR];
-        let stencil_dontcare = flag("DYN_STENCIL_DONTCARE");
+        let stencil_clear = flag("DYN_STENCIL_CLEAR");
+        let stencil_attached = stencil_clear || flag("DYN_STENCIL_DONTCARE");
         let mut rendering = vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats).depth_attachment_format(depth_format());
-        if stencil_dontcare {
+        if stencil_attached {
             rendering = rendering.stencil_attachment_format(depth_format());
         }
         let dynamic = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
@@ -402,6 +404,7 @@ unsafe fn run(session: usize) {
 
         // `DYN_QUERY=1`: uma consulta de oclusão aberta atravessa as limpezas (partir o passe ali seria inválido: a layer não deve partir).
         let query = std::env::var_os("DYN_QUERY").is_some_and(|v| v != "0");
+        let query_bursts = std::env::var("DYN_QUERY").is_ok_and(|v| v == "bursts");
         let query_pool = if query { Some(device.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::OCCLUSION).query_count(1), None).expect("pool de consultas")) } else { None };
         let recreate = recreate_every();
         // A profundidade do segundo passe de `DYN_KEEP_STATE`: outra imagem, com um desenho só, para o ponto de captura da layer continuar
@@ -487,7 +490,7 @@ unsafe fn run(session: usize) {
                 .store_op(vk::AttachmentStoreOp::DONT_CARE)
                 .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } });
             let mut rendering_info = vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&color_attachment).depth_attachment(&depth_attachment);
-            if stencil_dontcare {
+            if stencil_attached {
                 rendering_info = rendering_info.stencil_attachment(&stencil_attachment);
             }
             if read_flag {
@@ -501,8 +504,9 @@ unsafe fn run(session: usize) {
                 device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
                 device.cmd_set_viewport(cb, 0, &[viewport]);
                 device.cmd_set_scissor(cb, 0, &[scene]);
-                let clear_depth = [vk::ClearAttachment { aspect_mask: vk::ImageAspectFlags::DEPTH, color_attachment: 0, clear_value: vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } } }];
+                let clear_depth = [vk::ClearAttachment { aspect_mask: if stencil_clear { vk::ImageAspectFlags::STENCIL } else { vk::ImageAspectFlags::DEPTH }, color_attachment: 0, clear_value: vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 0.0, stencil: 0 } } }];
                 let rect = [vk::ClearRect { rect: area, base_array_layer: 0, layer_count: 1 }];
+                let query_pool = query_pool.filter(|_| !query_bursts || frame % 20 >= 14);
                 if let Some(query_pool) = query_pool {
                     device.cmd_begin_query(cb, query_pool, 0, vk::QueryControlFlags::empty());
                 }

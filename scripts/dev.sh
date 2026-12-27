@@ -712,6 +712,14 @@ cmd_smoke_dynamic() {
   # que dá para partir antes dela (a 1, fora do passe): a foto sai dali, nunca de dentro do passe com a consulta.
   check "consulta aberta: a layer não partiu o passe e avisou" 'grep -q "passe não partido" "$tq/log.txt" && grep -q "foto da profundidade gravada antes da limpeza 1" "$tq/log.txt" && ! grep -q "antes da limpeza 2" "$tq/log.txt"'
   check "consulta aberta: a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" <<<"$outq"'
+  # Como no Rocket League: as limpezas só apagam o estêncil e a consulta aparece em rajadas mais curtas que a histerese da escolha. Nos quadros
+  # dela a cópia no meio do passe não sai, e os efeitos têm de receber a profundidade do quadro atual, não a foto parada.
+  local tb outb; tb="$(mktemp -d)"
+  LINUX_RESHADE_STATE_DIR="$tb" "$ROOT/target/release/lrctl" on >/dev/null
+  outb="$(DYN_QUERY=bursts DYN_STENCIL_CLEAR=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_BUNDLE="$ROOT/build/bundles/DepthView-{W}x{H}" LINUX_RESHADE_STATE_DIR="$tb" LINUX_RESHADE_LOG="$tb/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "consulta em rajadas: os passes sem ela são partidos na limpeza 2 e os com ela não" 'grep -q "dynamic_clear: 150 quadros" <<<"$outb" && grep -q "foto da profundidade gravada antes da limpeza 2" "$tb/log.txt" && grep -qE "partidos/pulados: [1-9][0-9]*/[1-9]" "$tb/log.txt"'
+  check "consulta em rajadas: nenhum quadro ficou com a foto de outro" 'grep -q "quadros com a foto de outro quadro: 0;" <<<"$(grep "partidos/pulados" "$tb/log.txt" | tail -1)"'
+  check "consulta em rajadas: a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" <<<"$outb"'
   local td outd; td="$(mktemp -d)"
   outd="$(DYN_DONTCARE=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$td" LINUX_RESHADE_LOG="$td/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
   check "storeOp DONT_CARE: o passe foi partido e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$td/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outd"'

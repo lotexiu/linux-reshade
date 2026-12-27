@@ -308,7 +308,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
     // As limpezas que a regra atual enxerga, da imagem escolhida, por execução (submissão):
     // o mesmo conjunto de antes (ver `ClearRecord::counted`), agora atribuído ao quadro certo.
     let clear_events: Vec<ClearEvent> = match &active {
-        Some(c) => stats.clears.iter().filter(|e| e.image == c.image && e.counted).map(|e| ClearEvent { draws_before: e.draws_before, splittable: e.splittable, depth: e.depth, whole: !e.partial }).collect(),
+        Some(c) => stats.clear_events(c.image),
         None => Vec::new(),
     };
     let clear_count = clear_events.len();
@@ -395,7 +395,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
         && data.depth.diag_frames.fetch_add(1, Ordering::Relaxed).is_multiple_of(90)
     {
         *data.depth.diag.lock_recover() = format!(
-            "trocas da imagem: {}, reconstruções da cadeia: {}; um quadro: {} desenhos ({} em passes com profundidade), limpezas de profundidade fora de passe: {} de anexos e {} de imagens; limpeza escolhida: {} de {} [desenhos antes de cada uma: {}]; última mudança que reconstruiu: {}; presents sem efeito/com efeito: {}/{}; passes partidos/pulados: {}/{}; resolves MSAA: {}; orientação: {}; cobertura do fim do quadro: {}",
+            "trocas da imagem: {}, reconstruções da cadeia: {}; um quadro: {} desenhos ({} em passes com profundidade), limpezas de profundidade fora de passe: {} de anexos e {} de imagens; limpeza escolhida: {} de {} [desenhos antes de cada uma: {}]; última mudança que reconstruiu: {}; presents sem efeito/com efeito: {}/{}; passes partidos/pulados: {}/{}; quadros com a foto de outro quadro: {}; resolves MSAA: {}; orientação: {}; cobertura do fim do quadro: {}",
             data.depth.image_changes.load(Ordering::Relaxed),
             data.depth.chain_rebuilds.load(Ordering::Relaxed),
             frame_draws,
@@ -410,6 +410,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
             data.depth.fx_presents[1].load(Ordering::Relaxed),
             data.depth.splits_done.load(Ordering::Relaxed),
             data.depth.splits_skipped.load(Ordering::Relaxed),
+            data.depth.stale_photos.load(Ordering::Relaxed),
             data.depth.msaa_resolves.load(Ordering::Relaxed),
             orientation_text(data, c),
             data.depth.coverage.lock_recover().text(),
