@@ -2,6 +2,24 @@
 
 use rustix::fs::{FlockOperation, flock};
 use std::fs::File;
+use std::path::{Path, PathBuf};
+
+fn lock_path() -> PathBuf {
+    super::state_dir().join("daemon.lock")
+}
+
+/// Abre a trava só para perguntar, sem criar nada. Aceita permissões largas, ao contrário de `open_private_read`: os daemons de antes
+/// da série de segurança a criavam 0644, e recusá-la fazia o programa novo achar que não havia daemon (o antigo seguia rodando). O que
+/// se lê daqui é só um carimbo para comparar, o dono continua conferido e o diretório é 0700.
+fn open_to_ask(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(path)?;
+    super::check_private_file(path, &file.metadata()?)?;
+    Ok(file)
+}
 
 fn open() -> std::io::Result<File> {
     let dir = super::state_dir();
@@ -31,11 +49,15 @@ pub fn publish(file: &File, stamp: &str) {
 
 /// O carimbo que o daemon em execução publicou (vazio: um daemon de antes de existir o carimbo). `None` se não há daemon.
 pub fn running_stamp() -> Option<String> {
-    if !is_running() {
+    stamp_at(&lock_path())
+}
+
+fn stamp_at(path: &Path) -> Option<String> {
+    if !is_held(path) {
         return None;
     }
     // Leitura limitada e sem seguir symlink: o carimbo tem dezenas de bytes.
-    let text = super::open_private_read(&super::state_dir().join("daemon.lock"))
+    let text = open_to_ask(path)
         .and_then(|file| {
             use std::io::Read;
             let mut text = String::new();
@@ -60,8 +82,45 @@ pub fn holder_pid() -> Option<u32> {
 
 /// Há um daemon rodando?
 pub fn is_running() -> bool {
+    is_held(&lock_path())
+}
+
+fn is_held(path: &Path) -> bool {
     // Só pergunta: não cria diretório nem arquivo como efeito colateral.
-    let Ok(file) = super::open_private_read(&super::state_dir().join("daemon.lock")) else { return false };
+    let Ok(file) = open_to_ask(path) else { return false };
     // Se a trava compartilhada vem, ninguém a segura de forma exclusiva: não há daemon.
     flock(&file, FlockOperation::NonBlockingLockShared).is_err()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Um daemon da versão de novembro segura uma trava 0644: o programa novo tem de vê-lo e ler o carimbo, senão não o troca.
+    #[test]
+    fn a_lock_left_by_an_older_daemon_with_wide_permissions_is_seen() {
+        let dir = std::env::temp_dir().join(format!("lr-daemon-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("daemon.lock");
+        std::fs::write(&path, "123:456").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_held(&path), "ninguém a segura ainda");
+        assert_eq!(stamp_at(&path), None);
+
+        let held = File::options().read(true).write(true).open(&path).unwrap();
+        flock(&held, FlockOperation::NonBlockingLockExclusive).unwrap();
+        assert!(is_held(&path));
+        assert_eq!(stamp_at(&path).as_deref(), Some("123:456"));
+
+        drop(held);
+        assert!(!is_held(&path), "o daemon saiu");
+
+        // Um symlink plantado no lugar dela continua sem valer.
+        let link = dir.join("link.lock");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(!is_held(&link));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
