@@ -1,8 +1,8 @@
-//! Instalar o linux-reshade na máquina de quem o usa pelo AppImage (ou de qualquer instalação que não seja a do repositório): a camada do
+//! Instalar o linux-reshade na máquina de quem o usa por um pacote (AppImage, .deb, .rpm ou .tar.gz), e não pelo repositório: a camada do
 //! Vulkan (a biblioteca fica numa pasta fixa e um manifesto a anuncia ao carregador do Vulkan) e o início do daemon com a sessão.
 //!
 //! O AppImage monta numa pasta diferente a cada execução; por isso a biblioteca é COPIADA para a pasta de dados e o manifesto aponta
-//! para a cópia (que se atualiza quando o programa muda).
+//! para a cópia (que se atualiza quando o programa muda). Os outros pacotes fazem igual: uma camada só, a do usuário, seja qual for a origem.
 
 use std::path::{Path, PathBuf};
 use i18n::{fmt, tr};
@@ -23,11 +23,24 @@ pub fn resource_root() -> Option<PathBuf> {
         return Some(dir);
     }
     let exe = std::env::current_exe().ok()?;
-    let installed = exe.parent()?.join("../share/linux-reshade");
-    if installed.is_dir() {
-        return installed.canonicalize().ok().or(Some(installed));
-    }
-    exe.ancestors().nth(3).map(Path::to_path_buf)
+    packaged_resources(&exe).or_else(|| exe.ancestors().nth(3).map(Path::to_path_buf))
+}
+
+/// A pasta de recursos de um programa instalado por pacote. Só com a `effects` dentro: para um `lrctl` copiado para `~/.local/bin`, a
+/// `../share/linux-reshade` é a pasta de DADOS do usuário.
+fn packaged_resources(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?.join("../share/linux-reshade");
+    dir.join("effects").is_dir().then(|| dir.canonicalize().unwrap_or(dir))
+}
+
+/// Este programa veio de um pacote (AppImage, .deb, .rpm, .tar.gz), e não do repositório?
+pub fn is_packaged() -> bool {
+    std::env::var_os("APPIMAGE").is_some_and(|a| !a.is_empty()) || std::env::current_exe().is_ok_and(|exe| packaged_resources(&exe).is_some())
+}
+
+/// Uma ferramenta que vem ao lado do programa (`fx2spv`, `spirv-opt`).
+pub(crate) fn bundled_tool(name: &str) -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join(name)).filter(|p| p.is_file())
 }
 
 /// Primeira execução fora do repositório: cria a pasta de dados (Shaders, Textures, Presets, config.ini) e, se os Shaders estão vazios,
@@ -295,6 +308,19 @@ pub fn start_daemon_if_needed() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_data_folder_of_the_user_is_not_taken_for_the_resources_of_a_package() {
+        let root = std::env::temp_dir().join(format!("lr-packaged-{}", std::process::id()));
+        let (bin, share) = (root.join("bin"), root.join("share/linux-reshade"));
+        std::fs::create_dir_all(&bin).unwrap();
+        // `~/.local/bin/lrctl` com a pasta de dados ao lado (`~/.local/share/linux-reshade`).
+        std::fs::create_dir_all(share.join("Shaders")).unwrap();
+        assert_eq!(packaged_resources(&bin.join("lrctl")), None);
+        std::fs::create_dir_all(share.join("effects")).unwrap();
+        assert_eq!(packaged_resources(&bin.join("lrctl")), Some(share.canonicalize().unwrap()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn the_manifest_names_the_installed_copy_and_the_enable_variable() {

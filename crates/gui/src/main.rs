@@ -148,10 +148,10 @@ fn main() -> glib::ExitCode {
             shared::icons::install();
             // Analisa os efeitos em segundo plano (compila cada um uma vez): a lista de adicionar mostra os incompatíveis.
             let _ = panel::start_analysis();
-            // Quem abre o painel não precisa abrir um terminal: no AppImage a camada do Vulkan é instalada para o usuário (a biblioteca vai
+            // Quem abre o painel não precisa abrir um terminal: num pacote a camada do Vulkan é instalada para o usuário (a biblioteca vai
             // para uma pasta fixa, pois o AppImage monta noutra a cada execução) e o daemon é iniciado se não há um rodando.
             if !options.is_test_run() {
-                if std::env::var_os("APPIMAGE").is_some() {
+                if control_core::install::is_packaged() {
                     let _ = control_core::install::first_run();
                     if !control_core::install::layer_installed() {
                         let _ = control_core::install::install_layer();

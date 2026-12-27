@@ -34,7 +34,7 @@ pub(super) fn optimizer() -> Option<&'static Path> {
         if !Config::load().optimize_shaders {
             return None;
         }
-        let candidate = std::env::var_os("LINUX_RESHADE_SPIRV_OPT").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("spirv-opt"));
+        let candidate = std::env::var_os("LINUX_RESHADE_SPIRV_OPT").map(PathBuf::from).or_else(|| crate::install::bundled_tool("spirv-opt")).unwrap_or_else(|| PathBuf::from("spirv-opt"));
         Command::new(&candidate).arg("--version").output().ok().filter(|o| o.status.success()).map(|_| candidate)
     })
     .as_deref()
@@ -57,7 +57,8 @@ fn quiet_crashes(command: &mut Command) {
 pub(super) fn optimize_bundle(dir: &Path, tool: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "spv")).collect();
-    let validator = Command::new("spirv-val").arg("--version").output().ok().filter(|o| o.status.success()).is_some();
+    let validator_tool = crate::install::bundled_tool("spirv-val").unwrap_or_else(|| PathBuf::from("spirv-val"));
+    let validator = Command::new(&validator_tool).arg("--version").output().ok().filter(|o| o.status.success()).is_some();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8);
     std::thread::scope(|scope| {
@@ -80,7 +81,7 @@ pub(super) fn optimize_bundle(dir: &Path, tool: &Path) {
                         command.output().is_ok_and(|o| o.status.success())
                     };
                     let optimized = run(&["-O"]) || run(&[]);
-                    let valid = optimized && (!validator || Command::new("spirv-val").arg("--target-env").arg("vulkan1.0").arg(&out).output().is_ok_and(|o| o.status.success()));
+                    let valid = optimized && (!validator || Command::new(&validator_tool).arg("--target-env").arg("vulkan1.0").arg(&out).output().is_ok_and(|o| o.status.success()));
                     if valid {
                         let _ = std::fs::rename(&out, file);
                     } else {

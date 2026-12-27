@@ -174,6 +174,7 @@ impl Compiler {
 
         let fx2spv = std::env::var_os("LINUX_RESHADE_FX2SPV")
             .map(PathBuf::from)
+            .or_else(|| crate::install::bundled_tool("fx2spv"))
             .or_else(|| in_repo("build/fx2spv/fx2spv"))
             .ok_or(tr("could not find fx2spv: run 'scripts/dev.sh fx-tool' or set LINUX_RESHADE_FX2SPV"))?;
 
