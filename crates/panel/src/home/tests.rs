@@ -159,7 +159,7 @@ fn the_effect_analysis_shows_up_in_the_snapshot_as_the_worker_saves_it() {
     let e = env("analysis");
     let compiler_root = e.root.clone();
     let (mut h, _) = home(e, vec![]);
-    assert_eq!(h.snapshot().analysis, (0, 1));
+    assert_eq!(h.snapshot().analysis, (0, 0), "nada em andamento: o painel não pode dizer que está analisando");
     assert!(h.snapshot().infos.is_empty());
     // O worker (aqui, à mão) analisa o efeito e salva.
     let c = Compiler { fx2spv: compiler_root.join("fake-fx2spv"), effects: vec![config::SearchPath::flat(compiler_root.join("effects"))], includes: vec![], textures: vec![], cache: compiler_root.join("cache") };

@@ -126,7 +126,7 @@ impl Home {
     /// Relê as análises dos efeitos quando o worker salvou mais alguma.
     pub(super) fn refresh_analysis(&mut self) -> bool {
         let Ok(compiler) = &self.compiler else { return false };
-        let before = (self.snapshot.infos.len(), self.snapshot.effects.len());
+        let before = self.snapshot.analysis;
         let saved = analysis::count_saved(compiler);
         // Só lê as análises que faltam (cada leitura é um arquivo e uma checagem do `.fx`; são mais de mil).
         let incomplete = self.snapshot.infos.len() < self.snapshot.effects.len() && self.analysis_checked.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1));
@@ -143,7 +143,7 @@ impl Home {
             }
             self.analysis_seen = Some(saved);
         }
-        self.snapshot.analysis = (self.snapshot.infos.len(), self.snapshot.effects.len());
+        self.snapshot.analysis = (self.snapshot.infos.len(), self.snapshot.infos.len() + super::background::pending());
         before != self.snapshot.analysis
     }
 

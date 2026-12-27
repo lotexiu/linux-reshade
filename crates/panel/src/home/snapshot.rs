@@ -103,7 +103,7 @@ pub struct HomeSnapshot {
     pub folders: HashMap<String, String>,
     /// O que se sabe de cada efeito (compatibilidade e características), conforme a análise em segundo plano avança.
     pub infos: HashMap<String, EffectInfo>,
-    /// Andamento da análise: efeitos analisados e total.
+    /// Andamento da análise em segundo plano: efeitos analisados, e quantos serão quando ela acabar (iguais: não há nada em andamento).
     pub analysis: (usize, usize),
     pub layers: Vec<LiveLayer>,
     /// O que dizer sobre a profundidade do jogo escolhido (`None`: nada a dizer).
