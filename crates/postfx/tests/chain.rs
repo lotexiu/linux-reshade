@@ -158,7 +158,10 @@ fn techniques_are_found_by_name() {
 /// Um bundle de teste que pede mipmaps na textura do frame, o que o runtime ainda não faz.
 fn mipmap_bundle() -> Bundle {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/Invert");
-    let dst = std::env::temp_dir().join(format!("chain-mip-{}", std::process::id()));
+    // Dois testes montam este bundle, e o cargo os roda ao mesmo tempo: cada chamada precisa da sua pasta.
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dst = std::env::temp_dir().join(format!("chain-mip-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dst);
     std::fs::create_dir_all(&dst).unwrap();
     for entry in std::fs::read_dir(&src).unwrap().flatten() {
