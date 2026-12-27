@@ -158,6 +158,27 @@ export APPIMAGE_EXTRACT_AND_RUN=1 DEPLOY_GTK_VERSION=4 NO_STRIP=1 PATH="$TOOLS:$
   --library "$APPDIR/usr/lib/liblinux_reshade_layer.so" \
   --desktop-file "$APPDIR/usr/share/applications/linux-reshade.desktop" --icon-file packaging/linux-reshade.svg --plugin gtk
 
+# Bibliotecas que o linuxdeploy deixa de fora por supor que todo sistema as tem, e que faltam numa instalação enxuta (um Arch sem outro
+# programa GTK, por exemplo). Vão cada uma na sua pasta, e o AppRun só usa a que faltar: com a do sistema presente, vale a do sistema, que
+# combina com o FreeType e o Fontconfig dele.
+say "bibliotecas de reserva"
+SPARE=(libharfbuzz.so.0 libfribidi.so.0 libgmp.so.10 libgpg-error.so.0 libcom_err.so.2)
+for lib in "${SPARE[@]}"; do
+  path="$(ldconfig -p | awk -v lib="$lib" '$1==lib && /x86-64|AArch64/{print $NF; exit}')"
+  [ -n "$path" ] || { echo "appimage: não achei $lib nesta máquina" >&2; exit 1; }
+  dir="$APPDIR/usr/lib/reserva/$lib"; mkdir -p "$dir"; cp -L "$path" "$dir/$lib"
+  # As dependências dela que não são da glibc, não estão na lista e não vieram com o GTK.
+  ldd "$path" | awk '$3 ~ /^\//{print $1, $3}' | while read -r dep file; do
+    case " ${SPARE[*]} libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 libresolv.so.2 libstdc++.so.6 libgcc_s.so.1 libfreetype.so.6 libz.so.1 " in *" $dep "*) continue ;; esac
+    [ -e "$APPDIR/usr/lib/$dep" ] || cp -L "$file" "$dir/$dep"
+  done
+  # O aviso de licença de quem as distribui (nos sistemas Debian e Ubuntu, onde o AppImage público é montado).
+  if command -v dpkg-query >/dev/null; then
+    package="$(dpkg-query -S "$(readlink -f "$path")" 2>/dev/null || dpkg-query -S "*/$(basename "$(readlink -f "$path")")")"; package="${package%%:*}"
+    mkdir -p "$APPDIR/usr/share/doc/$package"; cp -L "/usr/share/doc/$package/copyright" "$APPDIR/usr/share/doc/$package/"
+  fi
+done
+
 # O AppRun próprio (o do linuxdeploy só abre um executável).
 rm -f "$APPDIR/AppRun"
 install -m755 packaging/AppRun "$APPDIR/AppRun"

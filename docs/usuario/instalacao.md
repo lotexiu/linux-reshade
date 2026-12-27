@@ -35,7 +35,7 @@ No AppImage, a linha de comando é `./linux-reshade-*.AppImage --lrctl <comando>
 
 Os pacotes levam os efeitos do projeto (nitidez, cor, vinheta, LUT, contador de FPS, iluminação). Os do
 [repositório oficial do ReShade](https://github.com/crosire/reshade-shaders) têm licenças próprias, e várias não deixam que outro programa os
-distribua. Por isso o painel os **baixa de lá na primeira vez que abre** (uns 20 MB), para `Shaders/reshade-shaders` na pasta de dados. O
+distribua. Por isso o painel os **baixa de lá na primeira vez que abre** (uns 9 MB), para `Shaders/reshade-shaders` na pasta de dados. O
 rodapé mostra quando está baixando.
 
 - **Sem internet**, o painel abre com os efeitos do projeto e tenta de novo na próxima vez. À mão: `lrctl effects download`.

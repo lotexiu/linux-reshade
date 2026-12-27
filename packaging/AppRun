@@ -5,6 +5,12 @@ HERE="$(dirname "$(readlink -f "${0}")")"
 export APPDIR="${APPDIR:-$HERE}"
 export PATH="$HERE/usr/bin:$PATH"
 export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# Uma biblioteca que este sistema não tem e que o AppImage leva de reserva (ver scripts/appimage.sh).
+if [ -d "$HERE/usr/lib/reserva" ]; then
+  for lib in $(ldd "$HERE/usr/bin/lrpanel" 2>/dev/null | awk '/not found/{print $1}' | sort -u); do
+    [ -d "$HERE/usr/lib/reserva/$lib" ] && LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$HERE/usr/lib/reserva/$lib"
+  done
+fi
 export LINUX_RESHADE_RESOURCES="$HERE/usr/share/linux-reshade"
 export LINUX_RESHADE_FX2SPV="$HERE/usr/bin/fx2spv"
 export LINUX_RESHADE_LAYER_LIB="$HERE/usr/lib/liblinux_reshade_layer.so"
