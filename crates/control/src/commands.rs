@@ -685,6 +685,7 @@ fn flatpak(action: cli::FlatpakAction) -> ExitCode {
             Err(e) => Err(e),
         },
         cli::FlatpakAction::Set { app, on: false } => flatpak::disable(&app).map(|()| println!("{}", fmt("undone for {}", &[&app]))),
+        cli::FlatpakAction::ExportExtension { version, dir } => flatpak::export_extension(&version, &dir).map(|()| println!("{}", dir.display())),
         cli::FlatpakAction::Global(true) => flatpak::enable_global().map(|()| println!("{}", tr("enabled for all Flatpak apps"))),
         cli::FlatpakAction::Global(false) => flatpak::disable_global().map(|()| println!("{}", tr("undone for all Flatpak apps"))),
     };

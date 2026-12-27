@@ -221,6 +221,28 @@ fn remote_name(version: &str) -> String {
     format!("lr-local-{version}")
 }
 
+/// Escreve em `dir` a árvore da extensão da layer para a versão `version` do runtime, como o `flatpak build-export` a espera.
+fn write_extension(lib: &Path, version: &str, dir: &Path) -> Result<(), String> {
+    let (libs, manifests) = (dir.join("files/lib"), dir.join("files/share/vulkan/implicit_layer.d"));
+    std::fs::create_dir_all(&libs).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&manifests).map_err(|e| e.to_string())?;
+    std::fs::copy(lib, libs.join(LAYER_LIB)).map_err(|e| fmt("copying the layer: {}", &[&e]))?;
+    std::fs::write(
+        dir.join("metadata"),
+        format!("[Runtime]\nname={EXTENSION_ID}\nruntime=org.freedesktop.Platform/x86_64/{version}\nsdk=org.freedesktop.Sdk/x86_64/{version}\n\n[ExtensionOf]\nref=runtime/org.freedesktop.Platform/x86_64/{version}\n"),
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(manifests.join(LAYER_MANIFEST), extension_manifest("VK_LAYER_LOTEXIU_linux_reshade")).map_err(|e| e.to_string())
+}
+
+/// A árvore da extensão numa pasta nova, para quem monta os pacotes (`scripts/package.sh`). Não instala nada.
+pub fn export_extension(version: &str, dir: &Path) -> Result<(), String> {
+    if dir.exists() {
+        return Err(fmt("{} already exists", &[&dir.display()]));
+    }
+    write_extension(&layer_library()?, version, dir)
+}
+
 /// Garante a extensão da layer instalada para a versão `version` do runtime (empacota e instala se falta ou se a layer mudou).
 pub fn ensure_extension(version: &str) -> Result<(), String> {
     let lib = layer_library()?;
@@ -235,15 +257,7 @@ pub fn ensure_extension(version: &str) -> Result<(), String> {
     let ext = base.join(format!("ext-{version}"));
     let repo = base.join(format!("repo-{version}"));
     let _ = std::fs::remove_dir_all(&ext);
-    std::fs::create_dir_all(ext.join("files/lib")).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(ext.join("files/share/vulkan/implicit_layer.d")).map_err(|e| e.to_string())?;
-    std::fs::copy(&lib, ext.join("files/lib").join(LAYER_LIB)).map_err(|e| fmt("copying the layer: {}", &[&e]))?;
-    std::fs::write(
-        ext.join("metadata"),
-        format!("[Runtime]\nname={EXTENSION_ID}\nruntime=org.freedesktop.Platform/x86_64/{version}\nsdk=org.freedesktop.Sdk/x86_64/{version}\n\n[ExtensionOf]\nref=runtime/org.freedesktop.Platform/x86_64/{version}\n"),
-    )
-    .map_err(|e| e.to_string())?;
-    std::fs::write(ext.join("files/share/vulkan/implicit_layer.d").join(LAYER_MANIFEST), extension_manifest("VK_LAYER_LOTEXIU_linux_reshade")).map_err(|e| e.to_string())?;
+    write_extension(&lib, version, &ext)?;
     // Um repositório novo a cada vez: reaproveitar o antigo deixava o flatpak instalando o commit velho ("nada a atualizar").
     let _ = flatpak(&["--user", "uninstall", "-y", &ref_name]);
     let remote = remote_name(version);

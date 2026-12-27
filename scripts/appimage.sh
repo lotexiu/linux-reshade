@@ -5,10 +5,13 @@
 #
 # Uso: scripts/appimage.sh [--appdir-only] [--strict]
 #   --appdir-only  monta só a pasta AppDir, sem baixar nada nem empacotar (testar o AppRun)
-#   --strict       conteúdo fixo de release: exige spirv-opt/spirv-val e os reshade-shaders nos
-#                  commits fixados (tools/fx2spv/deps.sh); sem eles, falha em vez de montar um
-#                  AppImage diferente do de outra máquina. Sem --strict, a ausência é avisada e
-#                  registrada no CONTEUDO.txt dentro do AppImage.
+#   --strict       conteúdo de release, o que pode ser redistribuído: os efeitos do projeto e o ReShade.fxh (CC0) do commit fixado
+#                  (tools/fx2spv/deps.sh), com spirv-opt e spirv-val; se falta algo, falha. Sem --strict vão também os outros efeitos do
+#                  reshade-shaders que estiverem em third_party/: vários têm licença que não deixa distribuir, então esse AppImage é só
+#                  para uso próprio. A ausência é avisada e registrada no CONTEUDO.txt.
+#
+# LINUX_RESHADE_TREE=<pasta>: usa os programas já compilados daí (bin/, lib/ e share/doc/), em vez de compilar (scripts/package.sh).
+# LINUX_RESHADE_APPIMAGE_TOOLS=<pasta>: onde guardar o linuxdeploy e o appimagetool (padrão: dist/tools).
 # As ferramentas de empacotamento são fixadas por versão+sha256 (scripts/appimage-tools.sh) e a
 # arquitetura vem da máquina. Os carimbos de tempo do AppDir são normalizados para
 # SOURCE_DATE_EPOCH (padrão: data do commit HEAD) e a lista de conteúdo vai ordenada no
@@ -39,22 +42,31 @@ for arg in "$@"; do
   esac
 done
 VERSION="$(awk -F'"' '/^version/{print $2; exit}' Cargo.toml)"
-DIST="$ROOT/dist"; APPDIR="$DIST/AppDir"; TOOLS="$DIST/tools"
+DIST="$ROOT/dist"; APPDIR="$DIST/AppDir"; TOOLS="${LINUX_RESHADE_APPIMAGE_TOOLS:-$DIST/tools}"
+TREE="${LINUX_RESHADE_TREE:-}"
 mkdir -p "$TOOLS"
 
-say "compilando (release)"
-cargo build --release -p linux-reshade-control -p linux-reshade-gui -p linux-reshade-layer
-[ -x build/fx2spv/fx2spv ] || tools/fx2spv/build.sh
+if [ -z "$TREE" ]; then
+  say "compilando (release)"
+  cargo build --release -p linux-reshade-control -p linux-reshade-gui -p linux-reshade-layer
+  [ -x build/fx2spv/fx2spv ] || tools/fx2spv/build.sh
+fi
 
 say "AppDir"
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/share/linux-reshade/effects" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/scalable/apps"
-install -m755 target/release/lrpanel target/release/lrctl "$APPDIR/usr/bin/"
-install -m755 build/fx2spv/fx2spv "$APPDIR/usr/bin/fx2spv"
-install -m755 "target/release/liblinux_reshade_layer.so" "$APPDIR/usr/lib/"
+if [ -n "$TREE" ]; then
+  install -m755 "$TREE"/bin/lrpanel "$TREE"/bin/lrctl "$TREE"/bin/fx2spv "$APPDIR/usr/bin/"
+  install -m755 "$TREE/lib/liblinux_reshade_layer.so" "$APPDIR/usr/lib/"
+  mkdir -p "$APPDIR/usr/share/doc"; cp -r "$TREE"/share/doc/. "$APPDIR/usr/share/doc/"
+else
+  install -m755 target/release/lrpanel target/release/lrctl "$APPDIR/usr/bin/"
+  install -m755 build/fx2spv/fx2spv "$APPDIR/usr/bin/fx2spv"
+  install -m755 "target/release/liblinux_reshade_layer.so" "$APPDIR/usr/lib/"
+fi
 # Conteúdo que antes dependia da máquina: spirv-opt (otimização) e os reshade-shaders de
-# third_party/ (fora do git). No modo --strict os dois são obrigatórios e os shaders têm de
-# estar nos commits fixados; fora dele, a ausência é avisada e anotada no CONTEUDO.txt.
+# third_party/ (fora do git). No modo --strict o spirv-opt e o ReShade.fxh do commit fixado são
+# obrigatórios; fora dele, a ausência é avisada e anotada no CONTEUDO.txt.
 CONTENT_NOTES=()
 for tool in spirv-opt spirv-val; do
   if command -v "$tool" >/dev/null; then
@@ -79,26 +91,30 @@ head_commit() {
     *) printf '%s' "$head" ;;
   esac
 }
+if [ "$STRICT" -eq 1 ]; then
+  src=third_party/reshade-shaders-slim; actual="$(head_commit "$src")"
+  if [ "$actual" != "$SHADERS_SLIM_COMMIT" ] || ! grep -q 'SPDX-License-Identifier: CC0-1.0' "$src/Shaders/ReShade.fxh"; then
+    echo "appimage --strict: preciso do ReShade.fxh (CC0) do reshade-shaders $SHADERS_SLIM_COMMIT em $src" >&2; exit 1
+  fi
+  mkdir -p "$APPDIR/usr/share/linux-reshade/$src/Shaders"
+  install -m644 "$src/Shaders/ReShade.fxh" "$APPDIR/usr/share/linux-reshade/$src/Shaders/"
+  CONTENT_NOTES+=("reshade-shaders-slim: só o ReShade.fxh ($actual)")
+else
 for branch in slim legacy; do
   src="third_party/reshade-shaders-$branch"
   pinned="$SHADERS_SLIM_COMMIT"; [ "$branch" = legacy ] && pinned="$SHADERS_LEGACY_COMMIT"
   if [ ! -d "$src/Shaders" ]; then
-    if [ "$STRICT" -eq 1 ]; then
-      echo "appimage --strict: falta $src (baixe os reshade-shaders no commit $pinned)" >&2; exit 1
-    fi
-    warn "sem $src: AppImage sem os efeitos da comunidade (use --strict para release)"
+    warn "sem $src: AppImage sem os efeitos da comunidade"
     CONTENT_NOTES+=("reshade-shaders-$branch: AUSENTE")
     continue
   fi
   actual="$(head_commit "$src")"
-  if [ "$actual" != "$pinned" ] && [ "$STRICT" -eq 1 ]; then
-    echo "appimage --strict: $src está em ${actual:-?}, o fixado é $pinned" >&2; exit 1
-  fi
   [ "$actual" = "$pinned" ] || warn "$src em ${actual:-commit desconhecido}, diferente do fixado $pinned"
   CONTENT_NOTES+=("reshade-shaders-$branch: ${actual:-desconhecido}")
   mkdir -p "$APPDIR/usr/share/linux-reshade/$src"
   for part in Shaders Textures; do [ -d "$src/$part" ] && cp -r "$src/$part" "$APPDIR/usr/share/linux-reshade/$src/"; done
 done
+fi
 # Lista de conteúdo ordenada e determinística (sem o próprio arquivo na lista de hashes).
 {
   echo "linux-reshade $VERSION $ARCH"

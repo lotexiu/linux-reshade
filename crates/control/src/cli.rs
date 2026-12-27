@@ -150,6 +150,8 @@ pub enum FlatpakAction {
     List,
     /// Liga (`true`) ou desfaz (`false`) a configuração de um app.
     Set { app: String, on: bool },
+    /// Escreve a árvore da extensão da layer numa pasta nova (é o `scripts/package.sh` que usa; fora da ajuda).
+    ExportExtension { version: String, dir: PathBuf },
     /// Liga (`true`) ou desfaz (`false`) a configuração global (todos os apps).
     Global(bool),
 }
@@ -329,6 +331,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             [x, app] if x == "enable" => Ok(Command::Flatpak(FlatpakAction::Set { app: app.clone(), on: true })),
             [x, app] if x == "disable" => Ok(Command::Flatpak(FlatpakAction::Set { app: app.clone(), on: false })),
             [x, y] if x == "global" && (y == "on" || y == "off") => Ok(Command::Flatpak(FlatpakAction::Global(y == "on"))),
+            [x, version, dir] if x == "export-extension" => Ok(Command::Flatpak(FlatpakAction::ExportExtension { version: version.clone(), dir: PathBuf::from(dir) })),
             _ => Err("uso: lrctl flatpak [list] | enable <app-id> | disable <app-id> | global on|off".to_string()),
         },
         "stats" => match tail {
