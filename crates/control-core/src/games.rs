@@ -169,40 +169,44 @@ impl Games {
     }
 
     /// Marca (em `dir`) os jogos cujo preset tem algum efeito que usa profundidade, e desmarca os outros: a layer arma a
-    /// observação da profundidade ao abrir o jogo se o marcador existe. Devolve os jogos marcados.
-    pub fn sync_depth_arm(&self, compiler: &Compiler, dir: &std::path::Path, may_compile: bool) -> Vec<String> {
-        let mut armed = Vec::new();
+    /// observação da profundidade ao abrir o jogo se o marcador existe. O que vale para todos (o preset global ou, sem ele, o efeito
+    /// `chosen` do `lrctl use`) marca todos: um jogo que nunca teve preset não tem pasta aqui. Devolve os jogos marcados pelo preset deles.
+    pub fn sync_depth_arm(&self, compiler: &Compiler, dir: &std::path::Path, chosen: Option<&str>, may_compile: bool) -> Vec<String> {
         // Compilar para analisar trava o vigia: só se permitido, e um efeito por vez.
         let mut budget = usize::from(may_compile);
-        let Ok(entries) = std::fs::read_dir(&self.presets_dir) else { return armed };
-        for entry in entries.flatten() {
+        let mut reads_depth = |name: &str| {
+            if !valid_name(name) {
+                return false;
+            }
+            match analysis::load(compiler, name) {
+                Some(info) => info.has(Feature::Depth),
+                None if budget > 0 => {
+                    budget -= 1;
+                    analysis::ensure(compiler, name).has(Feature::Depth)
+                }
+                None => false,
+            }
+        };
+        let mut preset_reads_depth = |path: &std::path::Path| {
+            let Ok(bytes) = std::fs::read(path) else { return false };
+            let preset = Preset::parse(&String::from_utf8_lossy(&bytes));
+            game_plan::enabled_order(&preset).iter().filter_map(|id| id.file.as_deref()).any(|file| reads_depth(file.strip_suffix(".fx").unwrap_or(file)))
+        };
+        let mut armed = Vec::new();
+        for entry in std::fs::read_dir(&self.presets_dir).into_iter().flatten().flatten() {
             let Some(game) = entry.file_name().to_str().map(str::to_string) else { continue };
             if !entry.path().is_dir() || !preset::game::valid_game_id(&game) {
                 continue;
             }
-            let needs = preset::game::find(&self.presets_dir, &game).is_some_and(|found| {
-                let Ok(bytes) = std::fs::read(&found.path) else { return false };
-                let preset = Preset::parse(&String::from_utf8_lossy(&bytes));
-                game_plan::enabled_order(&preset).iter().filter_map(|id| id.file.as_deref()).any(|file| {
-                    let name = file.strip_suffix(".fx").unwrap_or(file);
-                    if !valid_name(name) {
-                        return false;
-                    }
-                    match analysis::load(compiler, name) {
-                        Some(info) => info.has(Feature::Depth),
-                        None if budget > 0 => {
-                            budget -= 1;
-                            analysis::ensure(compiler, name).has(Feature::Depth)
-                        }
-                        None => false,
-                    }
-                })
-            });
+            let needs = preset::game::find(&self.presets_dir, &game).is_some_and(|found| found.source == preset::game::Source::Game && preset_reads_depth(&found.path));
             let _ = ipc::set_depth_arm_in(dir, &game, needs);
             if needs {
                 armed.push(game);
             }
         }
+        let global = self.presets_dir.join(preset::game::GLOBAL_PRESET);
+        let all = if global.is_file() { preset_reads_depth(&global) } else { chosen.is_some_and(&mut reads_depth) };
+        let _ = ipc::set_depth_arm_all_in(dir, all);
         armed
     }
 
@@ -699,17 +703,38 @@ mod tests {
         let dir = e.f.root.join("arm-dir");
         let games = Games::new(e.presets.clone());
         // Sem análise guardada e sem licença para compilar, nada é marcado (o vigia não pode travar).
-        assert!(games.sync_depth_arm(&e.f.compiler, &dir, false).is_empty());
+        assert!(games.sync_depth_arm(&e.f.compiler, &dir, None, false).is_empty());
         for name in ["Depth", "Sepia"] {
             analysis::ensure(&e.f.compiler, name);
         }
-        assert_eq!(games.sync_depth_arm(&e.f.compiler, &dir, false), ["ComProf"]);
+        assert_eq!(games.sync_depth_arm(&e.f.compiler, &dir, None, false), ["ComProf"]);
         assert!(ipc::depth_arm_wanted_in(&dir, "ComProf") && !ipc::depth_arm_wanted_in(&dir, "SemProf"));
 
         // Trocar o preset desmarca (e o marcador não sobra).
         fs::write(e.presets.join("ComProf/P.ini"), "Techniques=Sepia@Sepia.fx\n").unwrap();
-        assert!(games.sync_depth_arm(&e.f.compiler, &dir, false).is_empty());
+        assert!(games.sync_depth_arm(&e.f.compiler, &dir, None, false).is_empty());
         assert!(!ipc::depth_arm_wanted_in(&dir, "ComProf"));
+    }
+
+    /// Antes, um jogo sem preset próprio (que segue o global) nunca era marcado: o painel mandava reabrir o jogo, e reabrir não adiantava.
+    #[test]
+    fn depth_in_what_is_chosen_for_all_games_arms_a_game_without_a_preset() {
+        let e = env("games-arm-all");
+        let dir = e.f.root.join("arm-dir");
+        let games = Games::new(e.presets.clone());
+        for name in ["Depth", "Sepia"] {
+            analysis::ensure(&e.f.compiler, name);
+        }
+        let armed = |chosen| {
+            assert!(games.sync_depth_arm(&e.f.compiler, &dir, chosen, false).is_empty());
+            ipc::depth_arm_wanted_in(&dir, "NuncaVisto")
+        };
+        assert!(!armed(None) && armed(Some("Depth")) && !armed(Some("Sepia")), "o efeito escolhido para todos");
+        fs::create_dir_all(&e.presets).unwrap();
+        fs::write(e.presets.join(preset::game::GLOBAL_PRESET), "Techniques=Depth@Depth.fx\n").unwrap();
+        assert!(armed(None), "o preset global");
+        fs::write(e.presets.join(preset::game::GLOBAL_PRESET), "Techniques=Sepia@Sepia.fx\n").unwrap();
+        assert!(!armed(Some("Depth")), "o preset global manda sobre o efeito escolhido");
     }
 
     #[test]

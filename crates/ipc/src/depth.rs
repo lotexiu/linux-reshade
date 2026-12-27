@@ -9,21 +9,33 @@ fn depth_arm_file(dir: &std::path::Path, game: &str) -> Option<PathBuf> {
     (!game.is_empty() && !game.starts_with('.') && !game.contains(['/', '\\', '\0'])).then(|| dir.join(format!("depth-arm-{game}")))
 }
 
+/// O aviso que vale para todos os jogos: o preset global usa profundidade. (Um id de jogo não começa com ponto.)
+const DEPTH_ARM_ALL: &str = ".todos.depth";
+
+/// O jogo deve abrir com a profundidade armada: pelo preset dele, ou pelo que vale para todos.
 pub fn depth_arm_wanted_in(dir: &std::path::Path, game: &str) -> bool {
-    depth_arm_file(dir, game).is_some_and(|f| private_file_exists(&f))
+    depth_arm_file(dir, game).is_some_and(|f| private_file_exists(&f)) || private_file_exists(&dir.join(DEPTH_ARM_ALL))
 }
 
 pub fn depth_arm_wanted(game: &str) -> bool {
     depth_arm_wanted_in(&state_dir(), game)
 }
 
-/// Cria ou remove o marcador; não mexe no disco se já está como se pede.
+/// Cria ou remove o marcador de um jogo; não mexe no disco se já está como se pede.
 pub fn set_depth_arm_in(dir: &std::path::Path, game: &str, on: bool) -> io::Result<()> {
-    let Some(file) = depth_arm_file(dir, game) else { return Ok(()) };
-    match (on, private_file_exists(&file)) {
+    depth_arm_file(dir, game).map_or(Ok(()), |file| set_marker(dir, &file, on))
+}
+
+/// O mesmo, para todos os jogos.
+pub fn set_depth_arm_all_in(dir: &std::path::Path, on: bool) -> io::Result<()> {
+    set_marker(dir, &dir.join(DEPTH_ARM_ALL), on)
+}
+
+fn set_marker(dir: &std::path::Path, file: &std::path::Path, on: bool) -> io::Result<()> {
+    match (on, private_file_exists(file)) {
         (true, false) => {
             ensure_private_dir(dir)?;
-            write_private_file(&file, b"")
+            write_private_file(file, b"")
         }
         (false, true) => fs::remove_file(file),
         _ => Ok(()),

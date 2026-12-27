@@ -226,7 +226,8 @@ pub fn run(compiler: &Compiler, state: &ipc::Writer, presets_dir: Option<std::pa
             {
                 last_arm = Some(std::time::Instant::now());
                 // Só compila para analisar quando nenhum jogo está esperando o vigia.
-                g.sync_depth_arm(compiler, &ipc::state_dir(), layers.is_empty());
+                let chosen = if let SelectionRead::Path(template) = state.selection() { compiler.name_from_template(&template) } else { None };
+                g.sync_depth_arm(compiler, &ipc::state_dir(), chosen.as_deref(), layers.is_empty());
             }
             if last_prune.elapsed() >= PRUNE_EVERY {
                 last_prune = std::time::Instant::now();

@@ -3,6 +3,7 @@
 # abrir um programa Vulkan com a layer e aplicar um efeito nele. Sem placa de vídeo (lavapipe) e sem tela (Xvfb): não prova GPU nem jogo real.
 #
 # Uso: scripts/package-test.sh [distro...]   (padrão: todas; ver a lista em `case` abaixo). Deixa os registros em dist/package-test/.
+# LINUX_RESHADE_RELEASE=<pasta>: testa os pacotes daí, em vez dos de dist/release.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ "${1:-}" = "--dentro" ]; then
@@ -37,15 +38,15 @@ if [ "${1:-}" = "--dentro" ]; then
   ok "baixou os efeitos do ReShade" '[ "$(ls $data/Shaders/reshade-shaders/*.fx | wc -l)" -ge 20 ]'
   ok "lista os efeitos do projeto e os baixados" 'lrctl effects >/tmp/efeitos.txt; grep -q "^BasicSharpen " /tmp/efeitos.txt && grep -q "^LR_GI " /tmp/efeitos.txt && grep -q "^Deband " /tmp/efeitos.txt'
   ok "a ajuda e o doctor respondem" 'lrctl doctor >/tmp/doctor.txt 2>&1; [ "$(wc -l </tmp/doctor.txt)" -ge 5 ]'
-  game() { LINUX_RESHADE=1 LINUX_RESHADE_LOG=/tmp/layer$1.log vkcube --wsi xcb >/tmp/vkcube.log 2>&1 & game=$!; sleep 3; }
-  applied() { for _ in $(seq 40); do lrctl layers | grep "vkcube.*$1" | grep -qv falhou && return; sleep 0.5; done; return 1; }
+  game() { LINUX_RESHADE=1 LINUX_RESHADE_LOG=/tmp/layer$1.log vkcube >/tmp/vkcube.log 2>&1 & game=$!; sleep 3; }
+  applied() { for _ in $(seq 40); do lrctl layers | grep -qE "^vkcube .* pronto" && grep -q "bundle carregado: .*/$1-" /tmp/layer$2.log && return; sleep 0.5; done; return 1; }
   game 1
   ok "a layer entrou no programa" 'lrctl layers | grep -qi vkcube'
   lrctl on >/dev/null; lrctl use BasicSharpen >/dev/null
-  ok "aplicou o BasicSharpen (compilado aqui)" 'applied BasicSharpen'
+  ok "aplicou o BasicSharpen (compilado aqui)" 'applied BasicSharpen 1'
   # O Deband lê a profundidade: escolhido com o programa aberto, passa a valer quando ele é reaberto (o painel avisa isso).
-  lrctl use Deband >/dev/null; sleep 2; kill $game; wait $game 2>/dev/null || true; game 2
-  ok "aplicou o Deband, baixado e com profundidade, ao reabrir" 'applied Deband'
+  lrctl use Deband >/dev/null; sleep 2; kill $game; wait $game 2>/dev/null || true; sleep 4; game 2
+  ok "aplicou o Deband, baixado e com profundidade, ao reabrir" 'applied Deband 2'
   ok "nenhum pânico" '! grep -hE "panicked|PÂNICO|SINAL [0-9]" /tmp/painel.log /tmp/layer[12].log'
   panel --wait 2500 --screenshot /saida/painel-$kind-$ID$VERSION_ID.png >/tmp/foto.log 2>&1 || true
   ok "o painel desenha a janela" '[ -s /saida/painel-$kind-$ID$VERSION_ID.png ]'
@@ -68,7 +69,7 @@ for distro in "$@"; do
     arch-tar) image=docker.io/library/archlinux:latest kind=tar ;;
     *) echo "distro desconhecida: $distro" >&2; exit 2 ;;
   esac
-  "$ENGINE" run --rm --init --security-opt label=disable -v "$ROOT/dist/release:/pacotes:ro" -v "$OUT:/saida" -v "$ROOT/scripts:/scripts:ro" "$image" \
+  "$ENGINE" run --rm --init --security-opt label=disable -v "${LINUX_RESHADE_RELEASE:-$ROOT/dist/release}:/pacotes:ro" -v "$OUT:/saida" -v "$ROOT/scripts:/scripts:ro" "$image" \
     timeout 420 bash /scripts/package-test.sh --dentro "$kind" >"$OUT/$distro.log" 2>&1 & pids+=($!)
 done
 code=0; for pid in "${pids[@]}"; do wait "$pid" || code=1; done
