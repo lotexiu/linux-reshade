@@ -532,6 +532,8 @@ pub struct Depth {
     pub(crate) picked_image: Mutex<(u32, Option<ipc::DepthSignature>)>,
     pub(crate) snapshot_clear: AtomicU32,
     pub(crate) clear_counter: AtomicU32,
+    /// A cópia antes da limpeza escolhida não deu neste quadro, e a profundidade da cena ainda está na imagem: a próxima que der serve.
+    pub(crate) clear_owed: AtomicBool,
     pub(crate) auto_clear: Mutex<observe::AutoClear>,
     pub(crate) auto_scene: Mutex<observe::AutoPass>,
     /// A segunda cena do quadro, quando há uma: quanto da tela ela cobre, e o buffer por onde se mede (ver `coverage`).
@@ -715,6 +717,7 @@ impl Depth {
             picked_image: Mutex::new((0, None)),
             snapshot_clear: AtomicU32::new(0),
             clear_counter: AtomicU32::new(0),
+            clear_owed: AtomicBool::new(false),
             auto_clear: Mutex::new(observe::AutoClear::default()),
             auto_scene: Mutex::new(observe::AutoPass::default()),
             coverage: Mutex::new(coverage::Watch::default()),

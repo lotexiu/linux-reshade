@@ -721,6 +721,13 @@ cmd_smoke_dynamic() {
   check "consulta em rajadas: os passes sem ela são partidos na limpeza 2 e os com ela não" 'grep -q "dynamic_clear: 150 quadros" <<<"$outb" && grep -qE "limpeza escolhida: 2 de 3 .*partidos/pulados: [1-9][0-9]*/[1-9]" "$tb/log.txt"'
   check "consulta em rajadas: nenhum quadro ficou com a foto de outro" 'grep -qE "com efeito: [0-9]+/[1-9][0-9]*;.*quadros com a foto de outro quadro: 0;" <<<"$(grep "partidos/pulados" "$tb/log.txt" | tail -1)"'
   check "consulta em rajadas: a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" <<<"$outb"'
+  # O gol do Rocket League: além disso, um passe seguinte apaga a profundidade. A imagem do fim do quadro não serve mais, e a cópia tem de sair
+  # no último momento antes de ela ser apagada.
+  local tg outg; tg="$(mktemp -d)"
+  LINUX_RESHADE_STATE_DIR="$tg" "$ROOT/target/release/lrctl" on >/dev/null
+  outg="$(DYN_QUERY=bursts DYN_STENCIL_CLEAR=1 DYN_SECOND_SCENE=corner LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_BUNDLE="$ROOT/build/bundles/DepthView-{W}x{H}" LINUX_RESHADE_STATE_DIR="$tg" LINUX_RESHADE_LOG="$tg/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
+  check "rajadas e a profundidade apagada depois: nenhum quadro ficou com a foto de outro" 'grep -q "dynamic_clear: 150 quadros" <<<"$outg" && grep -qE "com efeito: [0-9]+/[1-9][0-9]*;.*partidos/pulados: [1-9][0-9]*/[1-9][0-9]*; quadros com a foto de outro quadro: 0;" <<<"$(grep "partidos/pulados" "$tg/log.txt" | tail -1)"'
+  check "rajadas e a profundidade apagada depois: a validation layer não reclamou de nada" '! grep -qE "VUID|Validation Error" <<<"$outg"'
   local td outd; td="$(mktemp -d)"
   outd="$(DYN_DONTCARE=1 LINUX_RESHADE=1 LINUX_RESHADE_DEPTH=1 LINUX_RESHADE_STATE_DIR="$td" LINUX_RESHADE_LOG="$td/log.txt" VK_LOADER_LAYERS_ENABLE='*validation*' timeout 120 "$ROOT/target/release/examples/dynamic_clear" 2>&1)"
   check "storeOp DONT_CARE: o passe foi partido e a validation layer não reclamou" 'grep -q "foto da profundidade gravada antes da limpeza 2" "$td/log.txt" && ! grep -qE "VUID|Validation Error" <<<"$outd"'

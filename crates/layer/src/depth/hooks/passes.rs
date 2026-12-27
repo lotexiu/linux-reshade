@@ -383,7 +383,7 @@ pub(super) unsafe extern "system" fn cmd_begin_rendering(cmd: vk::CommandBuffer,
                         state.current = Some(record);
                     }
                     // Um passe que recomeça a profundidade (`Clear` ou `DontCare`) é uma limpeza dela; copia antes, fora do passe.
-                    if matches!(load, LoadOp::Clear | LoadOp::DontCare) && register_clear_event(&data, image) {
+                    if matches!(load, LoadOp::Clear | LoadOp::DontCare) && register_clear_event(&data, image, true, true) {
                         snapshot_now(&data, cmd, image, a.image_layout);
                     }
                     remember_rendering(&data, cmd, info, image);

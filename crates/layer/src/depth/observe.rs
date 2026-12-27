@@ -655,9 +655,9 @@ pub enum SceneDepth {
 }
 
 /// A primeira limpeza que vem depois de uma parte relevante dos desenhos do quadro (1/8 da maior ou mais, e pelo menos 32), entre as aceitas.
-fn first_relevant(events: &[ClearEvent], accepted: impl Fn(&ClearEvent) -> bool) -> Option<usize> {
-    let threshold = (events.iter().filter(|e| accepted(e)).map(|e| e.draws_before).max()? / 8).max(32);
-    events.iter().position(|e| accepted(e) && e.draws_before >= threshold)
+fn first_relevant(events: &[ClearEvent], accepted: impl Fn(usize) -> bool) -> Option<usize> {
+    let threshold = (events.iter().enumerate().filter(|(i, _)| accepted(*i)).map(|(_, e)| e.draws_before).max()? / 8).max(32);
+    events.iter().enumerate().position(|(i, e)| accepted(i) && e.draws_before >= threshold)
 }
 
 /// Qual limpeza da profundidade delimita a cena, pelas limpezas do quadro.
@@ -667,7 +667,9 @@ pub fn scene_depth(events: &[ClearEvent]) -> SceneDepth {
     // camadas, e o número de limpezas pequenas no meio varia muito de um quadro para o outro (no A Hat in Time, 16, 15 ou 39 por quadro),
     // então o índice da maior não é estável, o da primeira relevante é (a limpeza 2 em todos os quadros). Ela vale mesmo só de estêncil: a
     // do A Hat in Time é, e marca sempre o mesmo ponto do quadro, enquanto a que apaga a profundidade muda de número.
-    if let Some(index) = first_relevant(events, |e| e.splittable) {
+    // Se não dá para copiar bem ali, serve a próxima em que der, desde que nenhuma apague a profundidade antes (ver `register_clear_event`).
+    let reachable = |index: usize| events[index..].iter().find(|e| e.splittable || e.depth).is_some_and(|e| e.splittable);
+    if let Some(index) = first_relevant(events, reachable) {
         return before(index);
     }
     let Some(relevant) = first_relevant(events, |_| true) else { return SceneDepth::Unknown };
@@ -865,9 +867,12 @@ mod tests {
         // Rocket League num replay (26/12/2026, 151 amostras): a profundidade só é apagada no começo do quadro; as outras são de estêncil.
         assert_eq!(scene_depth(&stencil_after_the_first(&[(0, true), (403, false), (2, false), (2, false)])), SceneDepth::Kept);
         assert_eq!(scene_depth(&stencil_after_the_first(&[(0, true), (219, false)])), SceneDepth::Kept);
-        // Se depois dela a profundidade é apagada, a cena não chega ao fim: volta a do começo do quadro.
+        // Se depois dela a profundidade é apagada, a cena não chega ao fim. Se dá para copiar antes de apagar, o ponto segue sendo a 2 (a cópia
+        // sai na próxima que der); se nem ali dá, volta a do começo do quadro.
         let mut events = stencil_after_the_first(&[(0, true), (276, false), (2, true)]);
         events[2].depth = true;
+        assert_eq!(scene_depth(&events), SceneDepth::Before(2));
+        events[2].splittable = false;
         assert_eq!(scene_depth(&events), SceneDepth::Before(1));
         // Uma relevante que dá para partir segue sendo o ponto da cópia, de estêncil ou não: no A Hat in Time é a 2, e a que apaga a
         // profundidade muda de número (13, 7, 11...).
@@ -878,6 +883,23 @@ mod tests {
     }
 
     #[test]
+    fn a_goal_that_erases_the_depth_does_not_move_the_automatic_choice() {
+        // Rocket League, gravados numa partida (27/12/2026): no gol a limpeza 2 é de estêncil num passe com consulta aberta, e a 3 apaga a
+        // profundidade num ponto em que dá para copiar. Antes a escolha ia da 2 para a 3 e voltava, com a foto parada nos quadros da troca.
+        let signature = ipc::DepthSignature::parse("sig1:1920x1080:f129:s1:u39:m1:l1#1").unwrap();
+        let frame = |events: &[(u32, bool, bool)]| events.iter().map(|&(draws_before, splittable, depth)| ClearEvent { draws_before, splittable, depth, whole: true }).collect::<Vec<_>>();
+        let play = frame(&[(0, true, true), (474, true, false), (2, true, false)]);
+        let mut state = AutoClear::default();
+        let mut run = |events: &[ClearEvent], frames: u32| (0..frames).filter_map(|_| state.step(signature, events, false, 700, 8, 600)).collect::<Vec<_>>();
+        assert_eq!(run(&play, 20), [(None, Some(2))]);
+        for goal in [[(0, true, true), (185, false, false), (315, true, true)], [(0, true, true), (179, false, false), (237, true, true)]] {
+            assert_eq!(scene_depth(&frame(&goal)), SceneDepth::Before(2));
+            assert_eq!(run(&frame(&goal), 60), [], "{goal:?}");
+        }
+        assert_eq!(run(&play, 20), []);
+    }
+
+    #[test]
     fn the_automatic_clear_changes_only_after_several_frames_asking_for_the_same() {
         let signature = ipc::DepthSignature::parse("sig1:1920x1080:f129:s1:u39:m1:l1#1").unwrap();
         let (play, wipe) = (stencil_after_the_first(&[(0, true), (268, false)]), erasing(&[(0, true), (239, false), (161, true)]));
@@ -885,7 +907,7 @@ mod tests {
         let mut run = |events: &[ClearEvent], frames: u32| (0..frames).filter_map(|_| state.step(signature, events, false, 500, 8, 600)).collect::<Vec<_>>();
         // Em jogo vale a imagem do quadro atual, desde o primeiro quadro.
         assert_eq!(run(&play, 50), []);
-        // Rocket League na troca de tela de um gol: uma limpeza de verdade aparece; só entra depois de 8 quadros seguidos.
+        // Uma limpeza de verdade aparece (e a 2 também apaga a profundidade): só entra depois de 8 quadros seguidos.
         assert_eq!(run(&wipe, 7), []);
         assert_eq!(run(&play, 1), [], "um quadro diferente recomeça a conta");
         assert_eq!(run(&wipe, 7), []);

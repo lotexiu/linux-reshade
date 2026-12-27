@@ -3,13 +3,19 @@
 use super::*;
 use crate::depth::{AttachmentCopy, AttachmentStructs, Blocked};
 
-/// Conta uma limpeza (ou recomeço) da imagem observada. Devolve se é a que a pessoa (ou a regra automática) quer copiar.
-pub(super) fn register_clear_event(data: &DeviceData, image: u64) -> bool {
+/// Conta uma limpeza (ou recomeço) da imagem observada. Devolve se é para copiar antes dela: é a que a pessoa (ou a regra automática) quer, ou
+/// a primeira que dá para copiar depois que a escolhida não deu (uma consulta aberta no passe) e só apagou o estêncil. Nesse caso a
+/// profundidade da cena segue na imagem até uma limpeza que a apague (`erases`), e esse é o último momento de pegá-la: no gol do Rocket League
+/// o jogo a apaga logo depois, e a cópia da hora dos efeitos acharia a imagem vazia. Só na escolha automática (ver `observe::scene_depth`).
+pub(super) fn register_clear_event(data: &DeviceData, image: u64, splittable: bool, erases: bool) -> bool {
     if image == 0 || image != data.depth.watched_image.load(Ordering::Relaxed) {
         return false;
     }
     let ordinal = data.depth.clear_counter.fetch_add(1, Ordering::Relaxed) + 1;
-    ordinal == data.depth.snapshot_clear.load(Ordering::Relaxed)
+    let due = ordinal == data.depth.snapshot_clear.load(Ordering::Relaxed) || data.depth.clear_owed.load(Ordering::Relaxed);
+    let owed = due && !splittable && !erases && data.depth.pick.lock_recover().clear.is_none();
+    data.depth.clear_owed.store(owed, Ordering::Relaxed);
+    due && splittable
 }
 
 /// A cópia para a foto pode ser gravada num command buffer do jogo, com o que se sabe agora? Partir o passe sem copiar é só risco
@@ -323,7 +329,8 @@ pub(super) unsafe extern "system" fn cmd_clear_attachments(cmd: vk::CommandBuffe
                     None => log!("passe não partido: há consulta, renderização condicional ou transform feedback aberto nele ({scopes}); a cópia da hora dos efeitos cobre"),
                 }
             }
-            if image != 0 && register_clear_event(&data, image) && allow && let Some(copy) = copy {
+            let erases = std::slice::from_raw_parts(p_attachments, count as usize).iter().any(|a| a.aspect_mask.contains(vk::ImageAspectFlags::DEPTH));
+            if register_clear_event(&data, image, allow, erases) && let Some(copy) = copy {
                 // Só parte (e só conta) se a cópia vai acontecer: sem foto, ou com formato/tamanho que não confere,
                 // fechar e reabrir o passe do jogo seria risco sem benefício.
                 if split_rendering(&data, cmd, &copy) {
@@ -382,7 +389,7 @@ pub(super) unsafe extern "system" fn cmd_clear_depth_stencil_image(
                     }
                 }
                 // Fora de um passe: dá para copiar logo antes.
-                if register_clear_event(&data, image.as_raw()) {
+                if register_clear_event(&data, image.as_raw(), true, true) {
                     snapshot_now(&data, cmd, image.as_raw(), layout);
                 }
             }

@@ -215,6 +215,7 @@ pub fn end_frame(data: &DeviceData, frame: (u32, u32)) {
     unsafe { crate::depth::snapshot::reap_retired(data) };
     data.depth.pass_counter.store(0, Ordering::Relaxed);
     data.depth.clear_counter.store(0, Ordering::Relaxed);
+    data.depth.clear_owed.store(false, Ordering::Relaxed);
     // Idade da foto neste present (regra anti-ghosting: idade declarada; degradar é fase 5).
     let frame_now = data.depth.frame_seq.load(Ordering::Relaxed);
     let stamp = data.depth.snapshot_stamp.load(Ordering::Relaxed);
